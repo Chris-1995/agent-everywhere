@@ -1,0 +1,65 @@
+# Architecture
+
+## The path of a sentence
+
+```
+device (phone, desktop, car)
+   │  audio + context card
+   ▼
+bridge on the Pi  ──►  opencode service (agent general, knowledge base)
+   │  answer, sentence by sentence
+   ▼
+device speaks
+```
+
+No vendor in between, no eight-second limit, no cloud that sees the audio.
+
+## The three channels
+
+| Channel | Inputs | Outputs | Form of the answer |
+|---|---|---|---|
+| notebook | microphone, camera, gestures | audio, screen | detailed, details on the screen |
+| phone | microphone, camera when held | audio, small screen | short, one thing at a time |
+| car | microphone via speakerphone (narrowband) | audio only | at most two sentences, no lists |
+
+## Context card
+
+Every sentence carries a short card so the agent picks the right form:
+
+```
+[context card channel: car | inputs: microphone:narrowband | outputs: speaker |
+ rules: at most two sentences; no lists, no tables; ask only when needed]
+```
+
+The card is chosen when a session starts or resumes, not guessed from sensors. It lives as
+a small file next to the session, because opencode has no field of its own for it. When a
+sentence is sent, the bridge puts the card in front of it.
+
+## Waiting
+
+Measured on the Pi: a short answer without tools 3.3 seconds, an answer with two looks at
+the knowledge base about 30 seconds. So the channel does not stay silent, it accompanies:
+
+1. Receipt: "I am looking into it."
+2. After about ten seconds, an interim update.
+3. The answer, spoken sentence by sentence while the rest is still being produced.
+
+## Sessions
+
+The app is one way into all sessions that exist on the machine. List, create, resume,
+delete. In the car without a screen through fixed call-outs ("new session", "continue",
+"the third one"), which are caught before the agent.
+
+## Building blocks
+
+| Block | Where | Language |
+|---|---|---|
+| Bridge | Pi | Python, standard library |
+| App for phone and desktop | device | Kotlin, Compose Multiplatform |
+| Car module | device | Kotlin, Android for Cars App Library |
+| Recognition | Pi | Vosk, German model |
+| Voice | Pi | Piper, German voice |
+
+The car module cannot be shared: Android Auto only allows Google's template UI, and that
+exists only for Android. The shared UI is therefore the one for phone and desktop; the car
+gets its own small view against the same HTTP interface.

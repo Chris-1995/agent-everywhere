@@ -1,53 +1,54 @@
 # Agent Everywhere
 
-Mit dem eigenen Agenten sprechen, egal wo man gerade ist: am Schreibtisch, am Laufband,
-unterwegs am Handy, im Auto über die Freisprechanlage. Der Agent bleibt derselbe, nur der
-Kanal wechselt.
+Talk to your own agent wherever you are: at the desk, on the treadmill, on the phone while
+walking, in the car through the speakerphone. The agent stays the same, only the channel
+changes.
 
-Das Gehirn ist der laufende opencode-Dienst auf dem Raspberry Pi samt Agent `general` und
-Wissensdatenbank. Dieses Repository enthält die Vermittlungsschicht dazwischen: einen kleinen
-Dienst auf dem Pi, die App, und das projektbezogene Wissen.
+The brain is the running opencode service on the Raspberry Pi with agent `general` and the
+knowledge base. This repository holds the layer in between: a small service on the Pi, the
+app, and the project knowledge.
 
-## Stand
+## State
 
-| Teil | Zustand |
+| Part | State |
 |---|---|
-| Brücke auf dem Pi (`pi/bridge.py`) | läuft: Sitzungen auflisten, anlegen, löschen, Kanal setzen, Satz abschicken |
-| Antwort auslesen | offen, siehe `wissen/opencode-api.md` |
-| Spracherkennung und Stimme auf dem Pi | geplant, Vosk und Piper |
-| App (Kotlin, Compose Multiplatform) | geplant |
-| Auto-Modul (Android Auto, Templates) | geplant |
-| Wissensdatenbank mit MCP-Server | vorhanden, `wissen/` |
+| Bridge (`bridge.py`) | running: list, create and delete sessions, set the channel, send a sentence |
+| Reading the answer | open, see `docs/opencode-api.md` |
+| Speech recognition and voice on the Pi | planned, Vosk and Piper |
+| App (Kotlin, Compose Multiplatform) | planned |
+| Car module (Android Auto, templates) | planned |
+| Documentation with MCP server | present, `docs/` and `tools/mcp/` |
 
-## Aufbau
+## Layout
 
 ```
 agent-everywhere/
-  pi/        Brücke zwischen App und opencode-Dienst
-  app/       App für Handy, Rechner und Auto
-  docs/      Architektur, Entscheidungen, Betrieb
-  wissen/    Projektwissen für Agenten, mit eigenem MCP-Server
+  bridge.py    bridge between the app and the opencode service
+  app/         app for phone, desktop and car
+  docs/        architecture, decisions, operations, project knowledge
+  tools/       the knowledge search for agents, as an MCP server
+  tests/       unit tests
 ```
 
-## Brücke starten
+## Starting the bridge
 
 ```bash
-python3 pi/bridge.py --port 8787
+python3 bridge.py --port 8787
 curl localhost:8787/health
 curl "localhost:8787/sessions?limit=5"
 ```
 
-Die Brücke spricht den Dienst über `opencode api` an. Das bringt die Anmeldung mit und kostet
-rund eine halbe Sekunde je Aufruf. Ein eigener Agentenprozess (`opencode run`) braucht dagegen
-rund vierzig Sekunden nur zum Starten und ist für ein Gespräch unbrauchbar.
+The bridge talks to the service through `opencode api`. That brings the login along and
+costs about half a second per call. A separate agent process (`opencode run`) needs about
+forty seconds just to start and is unusable for a conversation.
 
-## Warum kein Alexa-Skill
+## Why no Alexa skill
 
-Ein eigener Alexa-Skill wäre der offizielle Weg, hat aber drei harte Nachteile: acht Sekunden
-Zeit für die Antwort, keine freie Formulierung ohne gepflegtes Sprachmodell, und ein
-Entwicklerkonto bei Amazon plus einen von außen erreichbaren Endpunkt. Für ein Gespräch mit
-einem Agenten, der in die Wissensdatenbank schaut, ist das der falsche Rahmen.
+A dedicated Alexa skill would be the official path, but it has three hard drawbacks: eight
+seconds for the answer, no free wording without a maintained language model, and an Amazon
+developer account plus an endpoint reachable from the internet. For a conversation with an
+agent that consults the knowledge base, that is the wrong frame.
 
-## Lizenz
+## License
 
-Noch nicht festgelegt.
+MIT, see `LICENSE`.

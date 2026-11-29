@@ -1,48 +1,48 @@
-# Die App
+# The app
 
-Status: geplant. Hier entsteht der Kotlin-Teil mit Compose Multiplatform.
+Status: planned. This is where the Kotlin part with Compose Multiplatform will live.
 
-## Was hineinkommt
+## What goes in
 
-**Gemeinsam (Android und Rechner)**
+**Shared (Android and desktop)**
 
-- Sitzungsliste mit Titel, Zeit, Kanal
-- Chat-Ansicht der gewählten Sitzung
-- Sprechknopf: halten, sprechen, loslassen
-- Kanalwahl: Mikrofon, Kamera, Ausgabe
-- Anbindung an die Brücke auf dem Pi über HTTP
+- session list with title, time, channel
+- chat view of the selected session
+- talk button: hold, speak, release
+- channel choice: microphone, camera, output
+- connection to the bridge on the Pi over HTTP
 
-**Nur Android**
+**Android only**
 
-- Auto-Modul mit der Android for Cars App Library
-- Kategorie `androidx.car.app.category.MESSAGING`
-- `ConversationItem` je Sitzung in einer `ListTemplate`
-- Antworten per Zuruf über `RemoteInput`
-- Benachrichtigungen im `MessagingStyle`, damit Android Auto sie annimmt
+- car module with the Android for Cars App Library
+- category `androidx.car.app.category.MESSAGING`
+- `ConversationItem` per session in a `ListTemplate`
+- replies by voice through `RemoteInput`
+- notifications in `MessagingStyle` so Android Auto accepts them
 
-## Warum das Auto-Modul nicht teilbar ist
+## Why the car module cannot be shared
 
-Android Auto erlaubt nur die Templates von Google. Sie sind Android und Kotlin, es gibt keine
-Umsetzung für andere Oberflächen-Werkzeuge. Die Auto-Ansicht ist deshalb eine eigene, kleine
-Schnittstelle gegen dieselbe HTTP-Anbindung.
+Android Auto only allows Google's templates. They are Android and Kotlin; there is no
+implementation for other UI toolkits. The car view is therefore its own small interface
+against the same HTTP connection.
 
-## Vorgaben, die aus den Entscheidungen folgen
+## Constraints that follow from the decisions
 
-- Android zuerst, Rechner danach (`docs/entscheidungen.md`, E7)
-- Kotlin mit Compose Multiplatform (E8)
-- Paket direkt installieren, kein Store (E10)
-- Bau bei GitHub Actions (E9)
+- Android first, desktop after (`docs/decisions.md`, E7)
+- Kotlin with Compose Multiplatform (E8)
+- install the package directly, no store (E10)
+- build on GitHub Actions (E9)
 
-## Was die App von der Brücke braucht
+## What the app needs from the bridge
 
-| Aufruf | Zweck |
+| Call | Purpose |
 |---|---|
-| `GET /sessions` | Liste |
-| `POST /sessions` | neue Sitzung, Titel aus dem ersten Satz |
-| `POST /sessions/<id>/say` | Satz abschicken |
-| `GET /sessions/<id>/kanal` | Kanal lesen |
-| `POST /sessions/<id>/kanal` | Kanal setzen |
-| `DELETE /sessions/<id>` | Sitzung löschen |
+| `GET /sessions` | list |
+| `POST /sessions` | new session, title from the first sentence |
+| `POST /sessions/<id>/say` | send a sentence |
+| `GET /sessions/<id>/channel` | read the channel |
+| `POST /sessions/<id>/channel` | set the channel |
+| `DELETE /sessions/<id>` | delete the session |
 
-Der Verlauf einer Sitzung fehlt noch. Sobald geklärt ist, wo der Antworttext liegt
-(`wissen/opencode-api.md`), kommt `GET /sessions/<id>/verlauf` dazu.
+The history of a session is still missing. Once it is clear where the answer text lives
+(`docs/opencode-api.md`), `GET /sessions/<id>/history` follows.
