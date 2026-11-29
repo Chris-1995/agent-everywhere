@@ -1,0 +1,9 @@
+secrets.env
+__pycache__/
+*.pyc
+.gradle/
+build/
+local.properties
+.idea/
+**/build/
+*.log
