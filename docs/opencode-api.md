@@ -22,14 +22,23 @@ the truth, not this file.
 
 ## Pitfalls
 
-**`prompt` alone produces no answer.** The call stores the sentence as a message
-(`"delivery": "steer"`) and answers immediately. The answer only arises through `generate`
-or through a running agent. Whoever sends only `prompt` waits forever for text.
+**`prompt` starts the turn but returns no answer.** The call stores the sentence and starts
+the agent; what comes back is the user message. The answer is read from the history: an
+assistant message carries `content[]`, and the answer is the part with `type: "text"`, field
+`text`. Reasoning parts carry a `text` field too, so the type filter is required.
 
-**`generate` blocks.** A call with a question to the knowledge base ran 71 seconds and
-delivered `data.text` as an empty string, although `tokens.output` was filled. The answer
-text seems to lie in the field `content` for assistant messages, not in `text`. That is open
-and must be clarified before the app can show the history.
+**`generate` is the wrong tool.** It blocks, writes nothing into the history, and returns
+`data.text` as an empty string whenever the model calls a tool (measured: 200,
+`tokens.output` filled, `text: ""`). Use `prompt` and wait.
+
+**Knowing when a turn is over.** `POST /api/experimental/session/<id>/wait` blocks until the
+agent goes idle: 0.44 s on an idle session, 1.13 s for a short turn, 8.50 s on a turn with a
+`sleep 5` tool call. The fallback is the `idle` message in the history with its `outcome`,
+and `time.idle` on the session. One turn holds several assistant messages and exactly one
+`idle` message; `finish: "stop"` is per step, not per turn.
+
+**`time.busy` is not a flag.** It is an epoch-ms timestamp for the start of the last run and
+is never cleared: 11 of 12 measured sessions were idle while `busy` was still set.
 
 **Assistant messages have a different schema than user messages.** User: `id, text, time,
 type`. Assistant: `id, agent, content, cost, finish, model, rawFinish, time, tokens, type`.
