@@ -14,22 +14,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 - `commonMain`: `Session(id, title, messages, kind)` with `kind: SessionKind`
   (`general`, `decision`, `work`, `factory`; `SessionKind.fromWire` falls back to
-  `GENERAL`) and `Message(role, text, time)`;
+  `GENERAL`), `Message(role, text, time)` and `Reply(answer, user, time)`;
   `DecisionCard(title, subtitle, questions, answers, closed)` with
   `DecisionQuestion(id, label, options, recommended)` and
   `DecisionOption(id, label, hint)`; `DecisionPageState` (`Loading`, `Closed`, `Failed`,
   `Open`) maps card/selection/sending transitions and `Open.send` posts each selected
   question in card order (end flag only on the last call for `SEND_AND_END`).
   `BridgeClient` interface (`sessions(limit)`, `history(sessionId, limit)`,
-  `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`, `decision(sessionId,
-  questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
+  `say(sessionId, text)`, `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
+  `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
   `https://opencode-server.tail310833.ts.net:8445`.
 - `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
-  timeout 5 s connect / 30 s read, calls `GET /sessions?limit=N`,
-  `GET /sessions/<id>/history?limit=N`, `GET /sessions/<id>/card` and
-  `POST /sessions/<id>/decision`. A 404 from card or decision returns `null` (closed/missing
-  card), other non-2xx throws `IOException`. `sessionsWithMessages` fills each session with
-  its latest history messages and falls back to an empty list on error.
+  timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
+  calls `GET /sessions?limit=N`, `GET /sessions/<id>/history?limit=N`,
+  `POST /sessions/<id>/say` with `{"text": text}` unchanged, `GET /sessions/<id>/card` and
+  `POST /sessions/<id>/decision`. `say` parses `answer`, `time` and `user`; a non-2xx
+  `error` field becomes the `IOException` message. A 404 from card or decision returns
+  `null` (closed/missing card), other non-2xx throws `IOException`. `sessionsWithMessages`
+  fills each session with its latest history messages and falls back to an empty list on
+  error.
 - Shared unit tests live in `shared/src/commonTest/kotlin/...` with `kotlin("test")` and
   run in CI as `gradle :shared:testDebugUnitTest --no-daemon`; they cover
   `DecisionPageState` mapping and decision call arguments.
@@ -67,12 +70,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
   `GET /sessions`. Selecting one pushes `ChatScreen`. Everything comes from the bridge.
 - Chat: `ChatState` (plain class, `ChatState.kt`) holds `messages`, `waiting`, `error`,
-  `loading`, loads `history(session.id, limit = 5)` and sends through `BridgeClient.say` on
-  `Dispatchers.IO`; `ChatScreen` owns a `ChatState`, launches on `Dispatchers.Main` and
+  `loading`, loads `history(session.id, limit = 5)` and trims it to the latest five messages,
+  and sends through `BridgeClient.say` on `Dispatchers.IO`; `ChatScreen` owns a `ChatState`,
+  launches on `Dispatchers.Main` and
   calls `invalidate()` on load completion and through the change callback around a send.
   `send` sets `waiting` and calls the callback before `say` (loading template), appends
-  `reply.user` plus assistant message or sets `error`, then clears `waiting` and calls the
-  callback again. `waiting` ignores a second reply while a turn is pending. Empty history
+  `reply.user` plus assistant message with `reply.time` or sets `error`, trims `messages`
+  to the latest five, then clears `waiting` and calls the callback again. `waiting`
+  ignores a second reply while a turn is pending. Empty history
   and errors still build one `ConversationItem` with placeholder message `No messages yet`
   and the chat callback, so the reply affordance stays available; a history or send error
   adds a `Row` with the error text below it. `buildChatTemplate` in `ChatTemplate.kt` shows
@@ -83,12 +88,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   sender as a `Bundle` and `Person` reads it back through `Bundle`; JVM unit tests stub
   `Bundle`, so the sender name is asserted through the pure `senderNameFor`, not through
   `CarMessage.sender`. `ChatStateTest.kt` covers load, error, waiting/invalidate order,
-  unchanged say text and the second-reply guard; `ChatTemplateTest.kt` covers the template
+  unchanged say text, the second-reply guard, the answer time and the bounded five-message
+  list; `ChatTemplateTest.kt` covers the template
   states and `chatCallback` pass-through.
-- Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message)`)
-  is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient` parses
-  `answer` and `user`, uses a 130 s read timeout (bridge waits up to 120 s) and turns a
-  non-2xx `error` field into the `IOException` message.
+- Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message,
+  time)`) is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient`
+  parses `answer`, `time` and `user`, uses a 130 s read timeout (bridge waits up to 120 s)
+  and turns a non-2xx `error` field into the `IOException` message.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`). `buildSessionListTemplate`
   takes sessions, a loading flag, an optional error text and an `onSelected` callback: it
