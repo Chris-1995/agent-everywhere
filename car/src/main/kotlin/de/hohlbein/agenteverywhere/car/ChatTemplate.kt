@@ -1,0 +1,56 @@
+package de.hohlbein.agenteverywhere.car
+
+import androidx.car.app.messaging.model.CarMessage
+import androidx.car.app.messaging.model.ConversationCallback
+import androidx.car.app.messaging.model.ConversationItem
+import androidx.car.app.model.CarText
+import androidx.car.app.model.Header
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.Row
+import de.hohlbein.agenteverywhere.shared.Message
+
+fun chatCallback(onReply: (String) -> Unit): ConversationCallback =
+    object : ConversationCallback {
+        override fun onMarkAsRead() {}
+
+        override fun onTextReply(replyText: String) {
+            onReply(replyText)
+        }
+    }
+
+fun buildChatTemplate(
+    sessionId: String,
+    title: String,
+    messages: List<Message>,
+    loading: Boolean = false,
+    error: String? = null,
+    onReply: (String) -> Unit = {},
+): ListTemplate {
+    if (loading) return loadingTemplate(title)
+    val turns = recentMessages(messages).map(::carMessage)
+    val list = ItemList.Builder()
+        .addItem(conversationItem(sessionId, title, turns.ifEmpty { listOf(placeholderMessage()) }, onReply))
+    if (error != null) {
+        list.addItem(Row.Builder().setTitle(error).build())
+    }
+    return ListTemplate.Builder()
+        .setHeader(Header.Builder().setTitle(title).build())
+        .setSingleList(list.build())
+        .build()
+}
+
+private fun conversationItem(
+    sessionId: String,
+    title: String,
+    messages: List<CarMessage>,
+    onReply: (String) -> Unit,
+): ConversationItem {
+    return ConversationItem.Builder(
+        sessionId,
+        CarText.create(title),
+        selfPerson,
+        messages,
+        chatCallback(onReply),
+    ).build()
+}

@@ -7,6 +7,8 @@ interface BridgeClient {
 
     fun history(sessionId: String, limit: Int = 5): List<Message>
 
+    fun say(sessionId: String, text: String): Reply
+
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
             session.copy(

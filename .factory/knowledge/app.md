@@ -34,9 +34,30 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
-  `GET /sessions`. Selecting one pushes `ChatScreen`, a stub `ListTemplate` with one `Row`
-  in this slice; the chat plan is one `ConversationItem` with the latest five messages
-  (the template truncates at ten). Everything comes from the bridge.
+  `GET /sessions`. Selecting one pushes `ChatScreen`. Everything comes from the bridge.
+- Chat: `ChatState` (plain class, `ChatState.kt`) holds `messages`, `waiting`, `error`,
+  `loading`, loads `history(session.id, limit = 5)` and sends through `BridgeClient.say` on
+  `Dispatchers.IO`; `ChatScreen` owns a `ChatState`, launches on `Dispatchers.Main` and
+  calls `invalidate()` on load completion and through the change callback around a send.
+  `send` sets `waiting` and calls the callback before `say` (loading template), appends
+  `reply.user` plus assistant message or sets `error`, then clears `waiting` and calls the
+  callback again. `waiting` ignores a second reply while a turn is pending. Empty history
+  and errors still build one `ConversationItem` with placeholder message `No messages yet`
+  and the chat callback, so the reply affordance stays available; a history or send error
+  adds a `Row` with the error text below it. `buildChatTemplate` in `ChatTemplate.kt` shows
+  the latest five non-blank messages; sender is `Me` for role `user` and `Agent` otherwise
+  (the template truncates at ten). Design: `CarMessaging.kt` holds the shared `selfPerson`,
+  `senderNameFor(role)`, `carMessage`, `recentMessages`, `placeholderMessage` and
+  `loadingTemplate` used by both car templates. `ConversationItem` keeps the message
+  sender as a `Bundle` and `Person` reads it back through `Bundle`; JVM unit tests stub
+  `Bundle`, so the sender name is asserted through the pure `senderNameFor`, not through
+  `CarMessage.sender`. `ChatStateTest.kt` covers load, error, waiting/invalidate order,
+  unchanged say text and the second-reply guard; `ChatTemplateTest.kt` covers the template
+  states and `chatCallback` pass-through.
+- Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message)`)
+  is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient` parses
+  `answer` and `user`, uses a 130 s read timeout (bridge waits up to 120 s) and turns a
+  non-2xx `error` field into the `IOException` message.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`). `buildSessionListTemplate`
   takes sessions, a loading flag, an optional error text and an `onSelected` callback: it
