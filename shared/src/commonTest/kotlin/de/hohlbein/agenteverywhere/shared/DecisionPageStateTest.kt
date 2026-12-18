@@ -73,13 +73,11 @@ class DecisionPageStateTest {
             card.copy(answers = card.answers + (questionId to optionId))
         }
 
-        assertEquals(
-            listOf(
-                listOf("ses_x", "q1", "a", false),
-                listOf("ses_x", "q2", "keep", false),
-            ),
-            calls,
+        val expected: List<List<Any>> = listOf(
+            listOf("ses_x", "q1", "a", false),
+            listOf("ses_x", "q2", "keep", false),
         )
+        assertEquals(expected, calls)
         val open = assertIs<DecisionPageState.Open>(next)
         assertNull(open.sending)
         assertEquals(mapOf("q1" to "a", "q2" to "keep"), open.selected)
