@@ -37,7 +37,12 @@ class ChatScreen(
 
     private fun reply(text: String) {
         scope.launch {
-            state.send(text, ::invalidate)
+            val handled = state.send(text, ::invalidate)
+            if (handled && state.error == null) {
+                state.messages?.lastOrNull()
+                    ?.takeIf { it.role == "assistant" }
+                    ?.let { postAnswerNotification(carContext, session.id, session.title, it) }
+            }
         }
     }
 

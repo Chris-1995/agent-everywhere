@@ -11,7 +11,7 @@ const val CHAT_TURNS = 5
 
 val selfPerson: Person = Person.Builder().setName("Me").setKey("me").build()
 
-private val agentPerson: Person = Person.Builder().setName("Agent").setKey("agent").build()
+val agentPerson: Person = Person.Builder().setName("Agent").setKey("agent").build()
 
 // ConversationItem stores its messages' sender in a Bundle, which the JVM unit test stubs
 // out. The role-to-name choice stays a plain function so the test can check it.

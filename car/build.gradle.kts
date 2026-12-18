@@ -28,6 +28,7 @@ kotlin {
 dependencies {
     implementation(project(":shared"))
     implementation("androidx.car.app:app:1.7.0")
+    implementation("androidx.core:core:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
 }

@@ -13,6 +13,10 @@
                 android:value="7" />
         </service>
 
+        <service
+            android:name="de.hohlbein.agenteverywhere.car.NotificationReplyService"
+            android:exported="false" />
+
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />

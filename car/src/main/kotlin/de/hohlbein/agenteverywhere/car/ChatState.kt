@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.sendReply
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -39,7 +40,7 @@ class ChatState(
         error = null
         onChanged()
         val result = withContext(Dispatchers.IO) {
-            runCatching { client.say(sessionId, text) }
+            runCatching { sendReply(client, sessionId, text) }
         }
         result.onSuccess { reply ->
             messages = (messages.orEmpty() + listOf(
