@@ -10,6 +10,17 @@ Modules (#4):
 
 Application ID: `de.hohlbein.agenteverywhere`.
 
+## Shared
+
+- `commonMain`: `Session(id, title, messages)` and `Message(role, text, time)`;
+  `BridgeClient` interface (`sessions(limit)`, `history(sessionId, limit)`,
+  `sessionsWithMessages(limit, historyLimit)`) and `DEFAULT_BRIDGE_URL`
+  `https://opencode-server.tail310833.ts.net:8445`.
+- `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
+  timeout 5 s connect / 30 s read, calls `GET /sessions?limit=N` and
+  `GET /sessions/<id>/history?limit=N`. `sessionsWithMessages` fills each session with its
+  latest history messages and falls back to an empty list on error.
+
 ## Car (Android Auto)
 
 - Manifest: service with action `androidx.car.app.CarAppService` and category
@@ -23,6 +34,20 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
   `GET /sessions`. Chat: `ListTemplate` with one `ConversationItem`, latest five messages
   (the template truncates at ten). Everything comes from the bridge.
+- `ConversationItem` needs a non-empty message list (library `checkState`) and a
+  `ConversationCallback`; `Person` needs both name and key (`Me` / `me`). `buildSessionListTemplate`
+  takes sessions, a loading flag and an `onSelected` callback: it shows loading when loading
+  or empty, otherwise a selectable `ItemList` whose selection pushes `ChatScreen` (stub row
+  until chat is built). Previews take up to five non-blank messages, otherwise one
+  `No messages yet`.
+- `SessionsScreen` loads sessions plus histories (`limit = 10`, history limit 5) off the
+  main thread with `CoroutineScope(SupervisorJob() + Dispatchers.IO)` (dependency
+  `kotlinx-coroutines-android:1.9.0`), posts the result on `Dispatchers.Main` and calls
+  `invalidate()`; the scope is cancelled on `ON_DESTROY`. Unit test
+  `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
+  `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
+  android workflow runs it with `gradle :car:testDebugUnitTest --no-daemon` after
+  `:app:assembleDebug`.
 - Waiting: the template `setLoading(true)` while sessions or an answer are pending,
   `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
   false and the list is empty, so an empty screen is always loading. `onGetTemplate` uses
