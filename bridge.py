@@ -116,6 +116,37 @@ def delete_session(sid: str) -> tuple[int, dict]:
     return _api("DELETE", f"/api/session/{sid}")
 
 
+def session_history(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
+    return _api("GET", f"/api/session/{sid}/message?order=asc&limit={limit}")
+
+
+def _message_time(msg: dict):
+    ts = msg.get("time")
+    return ts.get("created") if isinstance(ts, dict) else ts
+
+
+def chat_turns(raw: list) -> list[dict]:
+    """User and assistant turns oldest first, only role, text and time."""
+    turns = []
+    for msg in raw:
+        if not isinstance(msg, dict):
+            continue
+        kind = msg.get("type")
+        if kind == "user":
+            text = msg.get("text")
+            if text is None:
+                text = (msg.get("payload") or {}).get("text") or ""
+            turns.append({"role": "user", "text": text, "time": _message_time(msg)})
+        elif kind == "assistant":
+            text = "".join(
+                part.get("text") or ""
+                for part in (msg.get("content") or [])
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+            turns.append({"role": "assistant", "text": text, "time": _message_time(msg)})
+    return turns
+
+
 # ------------------------------------------------------------ channel profile
 
 def _meta_path(sid: str) -> Path:
@@ -214,6 +245,17 @@ class Handler(BaseHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, get_channel(parts[1]) or {"channel": None})
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
+            try:
+                limit = int((parse_qs(path.query).get("limit") or ["50"])[0])
+            except ValueError:
+                return self._send(400, {"error": "limit must be a number"})
+            status, response = session_history(parts[1], limit)
+            if status != 200:
+                return self._send(status, response)
+            raw = response.get("data") if isinstance(response, dict) else []
+            return self._send(200, {"messages": chat_turns(raw or [])})
 
         return self._send(404, {"error": "unknown path"})
 

@@ -42,10 +42,14 @@ Existing routes:
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
   `/api/session/<id>/prompt`. Issue #9 makes it wait and return the answer.
 - `DELETE /sessions/<id>`
+- `GET /sessions/<id>/history?limit=N`; calls
+  `/api/session/<id>/message?order=asc&limit=N` (default 50) and returns
+  `{"messages": [{"role","text","time"}]}` oldest first. Assistant text is the join of
+  `content[].text` for parts with `type == "text"`; other part types are dropped. Errors
+  from opencode keep their status.
 
 Planned in the build queue:
 
-- `GET /sessions/<id>/history?limit=N` (#8)
 - `POST /sessions/<id>/card`, `GET /sessions/<id>/card` with gzip on request (#10)
 - `POST /sessions/<id>/decision` (#11)
 
