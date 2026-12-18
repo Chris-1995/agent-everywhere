@@ -141,9 +141,9 @@ private fun DecisionForm(
                 onSelect = { optionId -> onSelect(question.id, optionId) },
             )
         }
-        if (state.error != null) {
+        state.error?.let { error ->
             Text(
-                state.error,
+                error,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -239,9 +239,9 @@ private fun OptionRow(
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(option.label, style = MaterialTheme.typography.bodyLarge)
-                if (!option.hint.isNullOrBlank()) {
+                option.hint?.takeIf { it.isNotBlank() }?.let { hint ->
                     Text(
-                        option.hint,
+                        hint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
