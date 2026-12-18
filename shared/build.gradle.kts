@@ -6,6 +6,13 @@ plugins {
 kotlin {
     jvmToolchain(17)
     androidTarget()
+    sourceSets {
+        val commonTest by getting {
+            dependencies {
+                implementation(kotlin("test"))
+            }
+        }
+    }
 }
 
 android {
