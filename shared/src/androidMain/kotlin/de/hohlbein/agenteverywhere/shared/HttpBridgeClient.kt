@@ -46,6 +46,7 @@ class HttpBridgeClient(
                 text = user.optString("text", text),
                 time = user.optLong("time", 0L),
             ),
+            time = response.optLong("time", 0L),
         )
     }
 

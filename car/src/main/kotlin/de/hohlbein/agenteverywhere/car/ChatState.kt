@@ -25,7 +25,7 @@ class ChatState(
             runCatching { client.history(sessionId, limit = CHAT_TURNS) }
         }
         loaded.onSuccess {
-            messages = it
+            messages = it.takeLast(CHAT_TURNS)
             error = null
         }.onFailure {
             messages = emptyList()
@@ -42,10 +42,10 @@ class ChatState(
             runCatching { client.say(sessionId, text) }
         }
         result.onSuccess { reply ->
-            messages = messages.orEmpty() + listOf(
+            messages = (messages.orEmpty() + listOf(
                 reply.user,
-                Message("assistant", reply.answer, System.currentTimeMillis()),
-            )
+                Message("assistant", reply.answer, reply.time),
+            )).takeLast(CHAT_TURNS)
         }.onFailure {
             error = it.message ?: FALLBACK_ERROR
         }

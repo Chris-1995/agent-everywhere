@@ -44,10 +44,11 @@ curl -X DELETE localhost:8787/sessions/<id>
 `POST /sessions/<id>/say` prepends the context card, posts the prompt, waits for the turn
 to finish (`/api/experimental/session/<id>/wait`, subprocess timeout 120 s) and reads the
 history (`order=asc&limit=50`). It returns the assistant text parts joined in order,
-without reasoning parts:
+without reasoning parts, and the assistant message's `time`:
 
 ```json
-{"accepted": true, "answer": "…", "user": {"text": "…", "time": 1796755116879}}
+{"accepted": true, "answer": "…", "time": 1796755116879,
+ "user": {"text": "…", "time": 1796755116000}}
 ```
 
 A failed turn, a failed call or a timeout returns a non-200 status with an `error` text.

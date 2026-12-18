@@ -137,8 +137,8 @@ def _message_time(msg: dict):
     return ts.get("created") if isinstance(ts, dict) else ts
 
 
-def turn_answer(raw: list, since: int | None) -> tuple[str, str | None]:
-    """Answer text and failure message for the turn starting at `since`."""
+def turn_answer(raw: list, since: int | None) -> tuple[str, str | None, int | None]:
+    """Answer text, failure message and assistant time for the turn starting at `since`."""
     messages = [
         msg for msg in raw
         if isinstance(msg, dict) and (since is None or (_message_time(msg) or 0) >= since)
@@ -148,15 +148,19 @@ def turn_answer(raw: list, since: int | None) -> tuple[str, str | None]:
             err = msg.get("error")
             if isinstance(err, dict):
                 err = err.get("message") or err.get("type")
-            return "", str(err or f"turn {msg.get('outcome')}")
+            return "", str(err or f"turn {msg.get('outcome')}"), None
+    assistant = [msg for msg in messages if msg.get("type") == "assistant"]
     answer = "".join(
         part.get("text") or ""
-        for msg in messages
-        if msg.get("type") == "assistant"
+        for msg in assistant
         for part in (msg.get("content") or [])
         if isinstance(part, dict) and part.get("type") == "text"
     )
-    return answer, None
+    times = [
+        t for t in (_message_time(msg) for msg in assistant)
+        if isinstance(t, int) and not isinstance(t, bool) and t > 0
+    ]
+    return answer, None, times[-1] if times else None
 
 
 def _error_text(response, fallback: str) -> str:
@@ -396,12 +400,13 @@ class Handler(BaseHTTPRequestHandler):
                     "error": _error_text(response, "history failed"),
                 })
             raw = response.get("data") if isinstance(response, dict) else []
-            answer, failure = turn_answer(raw or [], user_time)
+            answer, failure, answer_time = turn_answer(raw or [], user_time)
             if failure:
                 return self._send(502, {"accepted": False, "error": failure})
             return self._send(200, {
                 "accepted": True,
                 "answer": answer,
+                "time": answer_time or 0,
                 "user": {"text": user_text, "time": user_time},
             })
 

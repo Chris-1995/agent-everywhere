@@ -162,6 +162,7 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body, {
             "accepted": True,
             "answer": "Hi there",
+            "time": 2000,
             "user": {"text": "[context card channel: car | inputs: microphone:narrowband"
                              " | outputs: speaker | rules: at most two sentences;"
                              " no lists, no tables; ask only when needed]\n\nhello",
