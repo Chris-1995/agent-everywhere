@@ -63,14 +63,22 @@ def _api(*args: str, body: dict | None = None) -> tuple[int, dict | list | str]:
     except subprocess.TimeoutExpired:
         return 504, {"error": "opencode does not respond"}
     raw = out.stdout.strip()
-    status = 200
-    if raw.startswith("HTTP "):
+    err = out.stderr.strip()
+    status = None
+    if err.startswith("HTTP "):
+        try:
+            status = int(err.split()[1])
+        except (IndexError, ValueError):
+            status = 500
+    elif raw.startswith("HTTP "):
         first, _, rest = raw.partition("\n")
         try:
             status = int(first.split()[1])
         except (IndexError, ValueError):
             status = 500
         raw = rest.strip()
+    if status is None:
+        status = 200 if out.returncode == 0 else 500
     try:
         return status, json.loads(raw) if raw else {}
     except json.JSONDecodeError:

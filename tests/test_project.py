@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -48,6 +49,36 @@ class ChannelProfileTest(unittest.TestCase):
         profile = self.bridge.set_channel(
             "ses_probe", {"channel": "notebook", "inputs": ["microphone"]})
         self.assertEqual(profile["inputs"], ["microphone"])
+
+
+class ApiStatusTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fake_cli(self, stdout: str, stderr: str, returncode: int):
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+        self.bridge.subprocess.run = run
+
+    def test_404_from_stderr(self):
+        self._fake_cli(
+            '{"_tag":"SessionNotFoundError","message":"Session not found: ses_x"}',
+            "HTTP 404 Not Found\n",
+            1,
+        )
+        status, body = self.bridge.send_sentence("ses_x", "hello")
+        self.assertEqual(status, 404)
+        self.assertEqual(body["_tag"], "SessionNotFoundError")
+
+    def test_200_from_stdout(self):
+        self._fake_cli('{"data":{"id":"ses_x"}}', "", 0)
+        status, body = self.bridge.create_session("probe")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["id"], "ses_x")
 
 
 class KnowledgeSearchTest(unittest.TestCase):
