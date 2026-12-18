@@ -57,6 +57,8 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle :app:assembleDebug --no-daemon
+      - name: Car module unit tests
+        run: gradle :car:testDebugUnitTest --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: agent-everywhere-debug

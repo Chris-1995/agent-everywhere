@@ -41,9 +41,7 @@ against the same HTTP connection.
 | `GET /sessions` | list |
 | `POST /sessions` | new session, title from the first sentence |
 | `POST /sessions/<id>/say` | send a sentence |
+| `GET /sessions/<id>/history` | recent messages of a session |
 | `GET /sessions/<id>/channel` | read the channel |
 | `POST /sessions/<id>/channel` | set the channel |
 | `DELETE /sessions/<id>` | delete the session |
-
-The history of a session is still missing. Once it is clear where the answer text lives
-(`docs/opencode-api.md`), `GET /sessions/<id>/history` follows.

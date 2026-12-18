@@ -10,23 +10,53 @@ Modules (#4):
 
 Application ID: `de.hohlbein.agenteverywhere`.
 
+## Shared
+
+- `commonMain`: `Session(id, title, messages)` and `Message(role, text, time)`;
+  `BridgeClient` interface (`sessions(limit)`, `history(sessionId, limit)`,
+  `sessionsWithMessages(limit, historyLimit)`) and `DEFAULT_BRIDGE_URL`
+  `https://opencode-server.tail310833.ts.net:8445`.
+- `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
+  timeout 5 s connect / 30 s read, calls `GET /sessions?limit=N` and
+  `GET /sessions/<id>/history?limit=N`. `sessionsWithMessages` fills each session with its
+  latest history messages and falls back to an empty list on error.
+
 ## Car (Android Auto)
 
 - Manifest: service with action `androidx.car.app.CarAppService` and category
   `androidx.car.app.category.MESSAGING`; `minCarApiLevel` metadata 7 (`ConversationItem`
   needs Car API 7). `automotive_app_desc.xml` declares both `notification` and `template`.
+- `Template` lives in `androidx.car.app.model` (the `Screen.onGetTemplate` return type), not
+  in `androidx.car.app`.
 - `MessageTemplate` is one message with up to two actions, not a chat container.
   Conversations are `ConversationItem`s inside a `ListTemplate` (or `SectionedItemTemplate`).
   `HostValidator` lives in `androidx.car.app.validation`; `createHostValidator()` returns
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
-  `GET /sessions`. Chat: `ListTemplate` with one `ConversationItem`, latest five messages
+  `GET /sessions`. Selecting one pushes `ChatScreen`, a stub `ListTemplate` with one `Row`
+  in this slice; the chat plan is one `ConversationItem` with the latest five messages
   (the template truncates at ten). Everything comes from the bridge.
+- `ConversationItem` needs a non-empty message list (library `checkState`) and a
+  `ConversationCallback`; `Person` needs both name and key (`Me` / `me`). `buildSessionListTemplate`
+  takes sessions, a loading flag, an optional error text and an `onSelected` callback: it
+  shows loading while loading, a hint row for an empty or failed load, otherwise a
+  selectable `ItemList` whose selection pushes `ChatScreen`.
+  Previews take up to five non-blank messages, otherwise one `No messages yet`.
+- `SessionsScreen` loads sessions plus histories (`limit = 10`, history limit 5) off the
+  main thread with `CoroutineScope(SupervisorJob() + Dispatchers.IO)` (dependency
+  `kotlinx-coroutines-android:1.9.0`), posts the result on `Dispatchers.Main` and calls
+  `invalidate()`; a fetch error becomes an empty list plus a hint row; the scope is
+  cancelled on `ON_DESTROY`. Unit test
+  `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
+  `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
+  android workflow runs it with `gradle :car:testDebugUnitTest --no-daemon` after
+  `:app:assembleDebug`.
 - Waiting: the template `setLoading(true)` while sessions or an answer are pending,
   `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
-  false and the list is empty, so an empty screen is always loading. `onGetTemplate` uses
-  cached state only; the network runs in a coroutine. No interim text messages.
+  false and the list is empty, so an empty or failed session list shows one hint `Row`.
+  `onGetTemplate` uses cached state only; the network runs in a coroutine. No interim text
+  messages.
 - Voice: the host's reply affordance on `ConversationItem` delivers the recognised text to
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
