@@ -120,12 +120,11 @@ class DecisionStateTest {
 
     @Test
     fun sendAndEndPostsCurrentAnswerWithEndAndCloses() = runBlocking {
+        val answers = mutableMapOf<String, String>()
         val client = DecisionFakeClient(
             decisionResult = { questionId, optionId, end ->
-                testCard.copy(
-                    answers = mapOf("q1" to "a", "q2" to optionId),
-                    closed = end,
-                )
+                answers[questionId] = optionId
+                testCard.copy(answers = answers.toMap(), closed = end)
             },
         )
         val state = DecisionState(client, "ses_x")
