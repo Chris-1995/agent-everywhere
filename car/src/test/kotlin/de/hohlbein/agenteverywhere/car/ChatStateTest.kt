@@ -164,6 +164,26 @@ class ChatStateTest {
     }
 
     @Test
+    fun reloadAfterFailedSendClearsStaleUnreachable() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { throw IOException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+        state.send("Are you there?")
+        assertTrue(state.loaded)
+        assertTrue(state.unreachable)
+
+        assertTrue(shouldReloadOnVpnReconnect(true, state.loaded, state.unreachable))
+        state.load()
+
+        assertFalse(state.unreachable)
+        assertTrue(state.loaded)
+        assertEquals(listOf("Hello"), state.messages!!.map { it.text })
+    }
+
+    @Test
     fun sendHttpErrorDoesNotMarkBridgeOffline() = runBlocking {
         val client = FakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },

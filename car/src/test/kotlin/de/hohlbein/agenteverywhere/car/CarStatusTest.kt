@@ -52,7 +52,7 @@ class CarStatusTest {
     }
 
     @Test
-    fun checkingShowsAmberPulsingBridgeAndQuietVpn() {
+    fun checkingShowsAmberBridgeGlyphAndQuietVpn() {
         val status = ConnectionStatus.of(BridgeStatus.CHECKING, vpnConnected = true)
         val template = buildSessionListTemplate(
             sessions = emptyList(),
@@ -66,6 +66,7 @@ class CarStatusTest {
         assertEquals(2, actions.size)
         assertNull(actions[0].title)
         assertEquals(R.drawable.ic_status_bridge_checking, actions[0].iconRes())
+        assertTrue(R.drawable.ic_status_bridge_checking != R.drawable.ic_status_bridge)
         assertEquals(CarTheme.warning, actions[0].icon!!.tint)
         assertEquals(R.drawable.ic_status_vpn, actions[1].iconRes())
         assertEquals(CarTheme.success, actions[1].icon!!.tint)
@@ -153,5 +154,14 @@ class CarStatusTest {
         )
         val decisionTitles = decision.singleList!!.items.map { (it as Row).title.toString() }
         assertEquals(listOf("Bridge offline", "VPN offline", "Yesterday"), decisionTitles.take(3))
+    }
+
+    @Test
+    fun vpnReconnectRetriesUnloadedOrUnreachableScreensOnly() {
+        assertFalse(shouldReloadOnVpnReconnect(connected = false, loaded = false, unreachable = false))
+        assertFalse(shouldReloadOnVpnReconnect(connected = false, loaded = true, unreachable = true))
+        assertTrue(shouldReloadOnVpnReconnect(connected = true, loaded = false, unreachable = false))
+        assertTrue(shouldReloadOnVpnReconnect(connected = true, loaded = true, unreachable = true))
+        assertFalse(shouldReloadOnVpnReconnect(connected = true, loaded = true, unreachable = false))
     }
 }

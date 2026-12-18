@@ -14,6 +14,8 @@ enum class StatusKind { BRIDGE, VPN }
 fun statusIconRes(kind: StatusKind, status: ConnectionStatus): Int = when (kind) {
     StatusKind.BRIDGE -> when (status.bridge) {
         BridgeStatus.CONNECTED -> R.drawable.ic_status_bridge
+        // The car host renders header action icons statically, so checking uses its own
+        // amber glyph (broken deck) instead of an animated vector that would never run.
         BridgeStatus.CHECKING -> R.drawable.ic_status_bridge_checking
         BridgeStatus.OFFLINE -> R.drawable.ic_status_bridge_offline
     }
@@ -53,3 +55,8 @@ fun statusHeader(title: String, status: ConnectionStatus, context: Context?): He
 
 fun statusRows(status: ConnectionStatus): List<Row> =
     status.offlineLabels.map { Row.Builder().setTitle(it).build() }
+
+// A VPN reconnect retries a load that failed before, and clears a stale offline state
+// left by a failed send or decision on an already loaded screen.
+fun shouldReloadOnVpnReconnect(connected: Boolean, loaded: Boolean, unreachable: Boolean): Boolean =
+    connected && (!loaded || unreachable)

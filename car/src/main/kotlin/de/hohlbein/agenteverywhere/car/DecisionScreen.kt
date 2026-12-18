@@ -28,7 +28,7 @@ class DecisionScreen(
     private var loadInFlight = false
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
-            if (connected && !state.loaded) {
+            if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) {
                 load()
                 if (state.closed) {
                     close()

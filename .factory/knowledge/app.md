@@ -154,23 +154,31 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `CHECKING`, and `ConnectionStatus.of(bridge, vpnConnected)` where a missing VPN forces
   both offline. `car/CarStatus.kt` builds the header with two icon-only end actions
   (bridge arch, VPN shield; slash drawables offline; `CarTheme` success/warning/danger
-  tints; the checking bridge uses the `ic_status_bridge_checking` animated vector for the
-  pulse) and prepends offline status rows to the list, because Android Auto header end
-  actions cannot show two labelled indicators; the screen title stays untouched.
+  tints; the checking bridge uses the static `ic_status_bridge_checking` glyph with a
+  broken deck because the car host renders header action icons statically and never starts
+  an `Animatable` drawable, so the amber icon does not pulse on the host; recorded as the
+  compromise for #28) and prepends offline status rows to the list, because Android Auto
+  header end actions cannot show two labelled indicators; the screen title stays
+  untouched.
   `car/VpnWatcher.kt` checks `NetworkCapabilities.TRANSPORT_VPN` on the active network and
   registers a default network callback that calls `invalidate()` on change; the car
-  manifest declares `ACCESS_NETWORK_STATE`. `SessionsScreen` drops the error row: a
-  transport-failed load leaves `sessions` empty with bridge `OFFLINE`, the status row shows
-  `Bridge offline`; a bridge HTTP error keeps the bridge `CONNECTED` (screen shows no
-  sessions) and the error row stays on chat/decision. `ChatState` and `DecisionState` track
+  manifest declares `ACCESS_NETWORK_STATE`. `SessionsScreen` drops the error row for an
+  unreachable bridge: a transport-failed load leaves `sessions` empty with bridge `OFFLINE`,
+  the status row shows `Bridge offline`, and `error` stays `null`; a reachable bridge HTTP
+  error (`BridgeResponseException`) keeps the bridge `CONNECTED` and passes its message as
+  `error` to `buildSessionListTemplate`, which shows that failure row instead of
+  `No sessions` (chat/decision keep their error row). `ChatState` and `DecisionState` track
   `unreachable` (only transport failures from `isBridgeUnreachable()`) and `loaded`; the
   screens derive `BridgeStatus` from those flags, not from any `error`. `VpnWatcher` passes
-  the new connected state to its callback; on a VPN reconnect (`connected` true) screens
-  retry a failed load when `!loaded` (sessions `reload()`, chat/decision `load()`) and then
-  `invalidate()`. Unit tests: `shared/ConnectionStatusTest.kt`,
+  the new connected state to its callback; `shouldReloadOnVpnReconnect(connected, loaded,
+  unreachable)` triggers a retry on VPN reconnect when the screen is not loaded or still
+  carries a stale `unreachable` flag from a failed send or decision, so the reload clears it
+  (sessions `reload()`, chat/decision `load()`, without replaying the failed request); then
+  the screen calls `invalidate()`. Unit tests: `shared/ConnectionStatusTest.kt`,
   `shared/BridgeClientTest.kt`, `car/CarStatusTest.kt`, `car/ChatStateTest.kt`,
-  `car/DecisionStateTest.kt` cover header actions, tints, offline rows and the
-  reachability/retry state for connected, checking, bridge-offline and vpn-offline; a plain
+  `car/DecisionStateTest.kt` cover header actions, tints, offline rows, the static
+  checking glyph and the reconnect retry rule for connected, checking, bridge-offline and
+  vpn-offline; a plain
   `ContextWrapper` test context lets `IconCompat` build resource icons in JVM tests.
 
 ## Phone (Compose Multiplatform)

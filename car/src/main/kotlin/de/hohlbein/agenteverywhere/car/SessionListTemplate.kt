@@ -23,6 +23,7 @@ private val noOpConversationCallback = object : ConversationCallback {
 fun buildSessionListTemplate(
     sessions: List<BridgeSession>,
     loading: Boolean = false,
+    error: String? = null,
     status: ConnectionStatus = ConnectionStatus(),
     onSelected: (BridgeSession) -> Unit = {},
     context: Context? = null,
@@ -32,7 +33,7 @@ fun buildSessionListTemplate(
     if (sessions.isEmpty()) {
         val list = ItemList.Builder()
         if (offlineRows.isEmpty()) {
-            list.addItem(Row.Builder().setTitle("No sessions").build())
+            list.addItem(Row.Builder().setTitle(error ?: "No sessions").build())
         } else {
             offlineRows.forEach { list.addItem(it) }
         }

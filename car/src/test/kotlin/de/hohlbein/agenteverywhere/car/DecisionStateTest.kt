@@ -191,6 +191,26 @@ class DecisionStateTest {
     }
 
     @Test
+    fun reloadAfterFailedSelectionClearsStaleUnreachable() = runBlocking {
+        val client = DecisionFakeClient(
+            cardResult = { testCard },
+            decisionResult = { _, _, _ -> throw IOException("Bridge down") },
+        )
+        val state = DecisionState(client, "ses_x")
+        state.load()
+        state.select("q1", "a")
+        assertTrue(state.loaded)
+        assertTrue(state.unreachable)
+
+        assertTrue(shouldReloadOnVpnReconnect(true, state.loaded, state.unreachable))
+        state.load()
+
+        assertFalse(state.unreachable)
+        assertTrue(state.loaded)
+        assertEquals(testCard, state.card)
+    }
+
+    @Test
     fun failureShowsErrorAndKeepsCard() = runBlocking {
         val client = DecisionFakeClient(
             decisionResult = { _, _, _ -> throw IOException("Bridge down") },

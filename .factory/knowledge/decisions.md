@@ -86,7 +86,11 @@ recognition, no cached answers.
   compromise the issue allows. `shared/ConnectionStatus.kt` models bridge
   `CONNECTED`/`CHECKING`/`OFFLINE` and VPN `CONNECTED`/`OFFLINE`; a missing VPN transport
   forces both offline. A failed session load no longer adds a "Could not reach the bridge"
-  row. Only transport failures mark the bridge offline; a bridge HTTP error
-  (`BridgeResponseException`) keeps the bridge connected and leaves the error row to the
-  request screen. VPN changes arrive through a default network callback that calls
-  `invalidate()` and retries a failed screen load after the VPN returns.
+  row; unreachable shows `Bridge offline`, while a reachable bridge HTTP error
+  (`BridgeResponseException`) keeps the bridge connected and shows its failure row. Only
+  transport failures mark the bridge offline. VPN changes arrive through a default network
+  callback that calls `invalidate()` and retries on VPN return when a screen is not loaded
+  or still has a stale offline flag from a failed send or decision. Compromise (#28
+  round 3): the car host renders header action icons statically and never starts an
+  `Animatable` drawable, so the checking bridge stays a static amber glyph (broken deck)
+  instead of pulsing.

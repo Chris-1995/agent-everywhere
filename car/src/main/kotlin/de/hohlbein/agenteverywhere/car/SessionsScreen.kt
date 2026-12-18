@@ -20,6 +20,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val FALLBACK_ERROR = "Could not load sessions"
+
 class SessionsScreen(
     carContext: CarContext,
     private val client: BridgeClient = HttpBridgeClient(),
@@ -28,10 +30,11 @@ class SessionsScreen(
     private var sessions: List<BridgeSession>? = null
     private var loaded = false
     private var unreachable = false
+    private var error: String? = null
     private var loading = false
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch(Dispatchers.Main) {
-            if (connected && !loaded) reload()
+            if (shouldReloadOnVpnReconnect(connected, loaded, unreachable)) reload()
             invalidate()
         }
     }
@@ -61,10 +64,13 @@ class SessionsScreen(
                     sessions = it
                     loaded = true
                     unreachable = false
+                    error = null
                 }.onFailure {
                     sessions = emptyList()
                     loaded = false
                     unreachable = it.isBridgeUnreachable()
+                    // Unreachable is shown by the bridge status row, not an error row.
+                    error = if (unreachable) null else it.message ?: FALLBACK_ERROR
                 }
                 loading = false
                 invalidate()
@@ -83,6 +89,7 @@ class SessionsScreen(
         return buildSessionListTemplate(
             sessions = loaded.orEmpty(),
             loading = loaded == null,
+            error = error,
             status = ConnectionStatus.of(bridgeStatus(), vpn.connected),
             onSelected = { session ->
                 if (session.kind == SessionKind.DECISION) {

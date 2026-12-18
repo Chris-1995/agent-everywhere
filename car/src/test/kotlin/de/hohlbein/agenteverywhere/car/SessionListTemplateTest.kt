@@ -35,12 +35,27 @@ class SessionListTemplateTest {
     }
 
     @Test
+    fun reachableHttpErrorKeepsAFailureRow() {
+        val failed = buildSessionListTemplate(emptyList(), error = "model unavailable")
+        val titles = failed.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertEquals(listOf("model unavailable"), titles)
+    }
+
+    @Test
     fun offlineBridgeReplacesTheErrorRowWithTheStatus() {
         val status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true)
         val failed = buildSessionListTemplate(emptyList(), status = status)
         val titles = failed.singleList!!.items.map { (it as Row).title.toString() }
 
+        val unreachable = buildSessionListTemplate(
+            emptyList(),
+            error = "Could not load sessions",
+            status = status,
+        )
+        val withError = unreachable.singleList!!.items.map { (it as Row).title.toString() }
         assertFalse(titles.contains("Could not reach the bridge"))
         assertEquals(listOf("Bridge offline"), titles)
+        assertEquals(listOf("Bridge offline"), withError)
     }
 }

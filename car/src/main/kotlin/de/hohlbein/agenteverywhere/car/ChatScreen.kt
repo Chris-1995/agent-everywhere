@@ -27,7 +27,7 @@ class ChatScreen(
     private var loadInFlight = false
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
-            if (connected && !state.loaded) load()
+            if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) load()
             invalidate()
         }
     }
