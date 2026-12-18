@@ -146,6 +146,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   an optional "Send and end" row when an answer exists, and an error row; answered questions
   are filtered out. `DecisionScreen` pops itself on a closed card and calls `SessionsScreen`
   `reload()` so the session list picks up the new kind (a 404 card disappears).
+- Connection status (#28): `shared/ConnectionStatus.kt` holds `BridgeStatus`
+  (`CONNECTED`, `CHECKING`, `OFFLINE`), `VpnStatus` (`CONNECTED`, `OFFLINE`) and
+  `ConnectionStatus` with the labels `Bridge offline` / `VPN offline`, `bridgePulses` for
+  `CHECKING`, and `ConnectionStatus.of(bridge, vpnConnected)` where a missing VPN forces
+  both offline. `car/CarStatus.kt` builds the header with two icon-only end actions
+  (bridge arch, VPN shield; slash drawables offline; `CarTheme` success/warning/danger
+  tints; the checking bridge uses the `ic_status_bridge_checking` animated vector for the
+  pulse) and prepends offline status rows to the list, because Android Auto header end
+  actions cannot show two labelled indicators; the screen title stays untouched.
+  `car/VpnWatcher.kt` checks `NetworkCapabilities.TRANSPORT_VPN` on the active network and
+  registers a default network callback that calls `invalidate()` on change; the car
+  manifest declares `ACCESS_NETWORK_STATE`. `SessionsScreen` drops the error row: a failed
+  load leaves `sessions` empty with bridge `OFFLINE`, the status row shows `Bridge offline`.
+  Chat and decision screens derive bridge status from their load/error state. Unit tests:
+  `shared/ConnectionStatusTest.kt` and `car/CarStatusTest.kt` cover header actions, tints
+  and offline rows for connected, checking, bridge-offline and vpn-offline; a plain
+  `ContextWrapper` test context lets `IconCompat` build resource icons in JVM tests.
 
 ## Phone (Compose Multiplatform)
 

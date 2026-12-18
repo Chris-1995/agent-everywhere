@@ -1,10 +1,11 @@
 package de.hohlbein.agenteverywhere.car
 
+import android.content.Context
 import androidx.car.app.messaging.model.CarMessage
 import androidx.car.app.model.CarText
-import androidx.car.app.model.Header
 import androidx.car.app.model.ListTemplate
 import androidx.core.app.Person
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
 
 const val CHAT_TURNS = 5
@@ -35,8 +36,12 @@ fun placeholderMessage(): CarMessage =
         .setBody(CarText.create("No messages yet"))
         .build()
 
-fun loadingTemplate(title: String): ListTemplate =
+fun loadingTemplate(
+    title: String,
+    status: ConnectionStatus = ConnectionStatus(),
+    context: Context? = null,
+): ListTemplate =
     ListTemplate.Builder()
-        .setHeader(Header.Builder().setTitle(title).build())
+        .setHeader(statusHeader(title, status, context))
         .setLoading(true)
         .build()

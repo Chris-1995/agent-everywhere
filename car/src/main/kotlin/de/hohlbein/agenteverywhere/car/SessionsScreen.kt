@@ -7,6 +7,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.BridgeStatus
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.SessionKind
@@ -23,14 +25,21 @@ class SessionsScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var sessions: List<BridgeSession>? = null
-    private var error: String? = null
+    private var failed = false
+    private val vpn = VpnWatcher(carContext) {
+        scope.launch(Dispatchers.Main) { invalidate() }
+    }
 
     init {
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
-                if (event == Lifecycle.Event.ON_DESTROY) scope.cancel()
+                if (event == Lifecycle.Event.ON_DESTROY) {
+                    vpn.stop()
+                    scope.cancel()
+                }
             }
         })
+        vpn.start()
         reload()
     }
 
@@ -42,14 +51,20 @@ class SessionsScreen(
             withContext(Dispatchers.Main) {
                 loaded.onSuccess {
                     sessions = it
-                    error = null
+                    failed = false
                 }.onFailure {
                     sessions = emptyList()
-                    error = "Could not reach the bridge"
+                    failed = true
                 }
                 invalidate()
             }
         }
+    }
+
+    private fun bridgeStatus(): BridgeStatus = when {
+        sessions == null -> BridgeStatus.CHECKING
+        failed -> BridgeStatus.OFFLINE
+        else -> BridgeStatus.CONNECTED
     }
 
     override fun onGetTemplate(): Template {
@@ -57,7 +72,7 @@ class SessionsScreen(
         return buildSessionListTemplate(
             sessions = loaded.orEmpty(),
             loading = loaded == null,
-            error = error,
+            status = ConnectionStatus.of(bridgeStatus(), vpn.connected),
             onSelected = { session ->
                 if (session.kind == SessionKind.DECISION) {
                     screenManager.push(

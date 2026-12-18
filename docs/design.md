@@ -17,8 +17,9 @@ The assets are SVG originals.
 - `car`: `CarTheme` turns token colours into day/night `CarColor` pairs and tints
   icons with them. Android Auto templates only accept colour on icons and actions;
   the rest stays with the host.
-- The status tokens `success`, `warning` and `danger` are available for the bridge
-  and VPN state; those icons stay local until #28 adds them to the design system.
+- The status tokens `success`, `warning` and `danger` tint the car bridge and VPN
+  status icons; the bridge, shield and slashed offline vectors live in
+  `car/src/main/res/drawable/` (`ic_status_*`).
 
 ## Assets and icons
 

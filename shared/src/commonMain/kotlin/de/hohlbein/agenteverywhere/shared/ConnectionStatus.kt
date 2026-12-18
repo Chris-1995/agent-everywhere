@@ -1,0 +1,28 @@
+package de.hohlbein.agenteverywhere.shared
+
+enum class BridgeStatus { CONNECTED, CHECKING, OFFLINE }
+
+enum class VpnStatus { CONNECTED, OFFLINE }
+
+data class ConnectionStatus(
+    val bridge: BridgeStatus = BridgeStatus.CONNECTED,
+    val vpn: VpnStatus = VpnStatus.CONNECTED,
+) {
+    val bridgeLabel: String? get() = BRIDGE_OFFLINE.takeIf { bridge == BridgeStatus.OFFLINE }
+    val vpnLabel: String? get() = VPN_OFFLINE.takeIf { vpn == VpnStatus.OFFLINE }
+    val bridgePulses: Boolean get() = bridge == BridgeStatus.CHECKING
+    val offlineLabels: List<String> get() = listOfNotNull(bridgeLabel, vpnLabel)
+
+    companion object {
+        const val BRIDGE_OFFLINE = "Bridge offline"
+        const val VPN_OFFLINE = "VPN offline"
+
+        fun of(bridge: BridgeStatus, vpnConnected: Boolean): ConnectionStatus =
+            if (vpnConnected) {
+                ConnectionStatus(bridge, VpnStatus.CONNECTED)
+            } else {
+                // Without the VPN transport the bridge is unreachable too.
+                ConnectionStatus(BridgeStatus.OFFLINE, VpnStatus.OFFLINE)
+            }
+    }
+}

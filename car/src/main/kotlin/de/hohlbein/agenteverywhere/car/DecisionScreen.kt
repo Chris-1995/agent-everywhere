@@ -7,6 +7,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.BridgeStatus
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import kotlinx.coroutines.CoroutineScope
@@ -23,13 +25,20 @@ class DecisionScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val state = DecisionState(client, session.id)
+    private val vpn = VpnWatcher(carContext) {
+        scope.launch { invalidate() }
+    }
 
     init {
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
-                if (event == Lifecycle.Event.ON_DESTROY) scope.cancel()
+                if (event == Lifecycle.Event.ON_DESTROY) {
+                    vpn.stop()
+                    scope.cancel()
+                }
             }
         })
+        vpn.start()
         scope.launch {
             state.load()
             if (state.closed) close() else invalidate()
@@ -55,6 +64,12 @@ class DecisionScreen(
         }
     }
 
+    private fun bridgeStatus(): BridgeStatus = when {
+        state.error != null -> BridgeStatus.OFFLINE
+        state.loading -> BridgeStatus.CHECKING
+        else -> BridgeStatus.CONNECTED
+    }
+
     override fun onGetTemplate(): Template =
         buildDecisionTemplate(
             title = session.title,
@@ -65,5 +80,7 @@ class DecisionScreen(
             canEnd = state.canEnd,
             onSelect = ::select,
             onSendAndEnd = ::sendAndEnd,
+            context = carContext,
+            status = ConnectionStatus.of(bridgeStatus(), vpn.connected),
         )
 }

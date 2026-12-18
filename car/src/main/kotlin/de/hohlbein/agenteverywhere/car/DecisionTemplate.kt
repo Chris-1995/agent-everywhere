@@ -1,9 +1,10 @@
 package de.hohlbein.agenteverywhere.car
 
-import androidx.car.app.model.Header
+import android.content.Context
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DecisionCard
 
 fun buildDecisionTemplate(
@@ -15,11 +16,14 @@ fun buildDecisionTemplate(
     canEnd: Boolean = false,
     onSelect: (questionId: String, optionId: String) -> Unit = { _, _ -> },
     onSendAndEnd: () -> Unit = {},
+    context: Context? = null,
+    status: ConnectionStatus = ConnectionStatus(),
 ): ListTemplate {
     val headerTitle = card?.title?.takeIf { it.isNotBlank() } ?: title
-    if (loading) return loadingTemplate(headerTitle)
+    if (loading) return loadingTemplate(headerTitle, status, context)
 
     val rows = mutableListOf<Row>()
+    rows += statusRows(status)
     if (card == null) {
         rows += Row.Builder().setTitle(error ?: "No decision").build()
     } else {
@@ -58,7 +62,7 @@ fun buildDecisionTemplate(
     val list = ItemList.Builder()
     rows.forEach { list.addItem(it) }
     return ListTemplate.Builder()
-        .setHeader(Header.Builder().setTitle(headerTitle).build())
+        .setHeader(statusHeader(headerTitle, status, context))
         .setSingleList(list.build())
         .build()
 }

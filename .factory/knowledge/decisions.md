@@ -78,3 +78,12 @@ recognition, no cached answers.
   agent name, else `general`) and maps to the four session icons in one shared mapping.
   Car templates use token colours on icon tint where the API allows; the host draws
   the rest. Status tokens `success`/`warning`/`danger` are ready for #28.
+
+- Connection status (#28, 2026-12-18): bridge and VPN indicators sit in the header end
+  actions on the sessions, chat and decision list. Header end actions stay icon-only (the
+  Car App Library action strip allows at most one titled action and labels would squeeze
+  the screen title); the offline text is a status row at the top of the list, the
+  compromise the issue allows. `shared/ConnectionStatus.kt` models bridge
+  `CONNECTED`/`CHECKING`/`OFFLINE` and VPN `CONNECTED`/`OFFLINE`; a missing VPN transport
+  forces both offline. A failed session load no longer adds a "Could not reach the bridge"
+  row. VPN changes arrive through a default network callback that calls `invalidate()`.

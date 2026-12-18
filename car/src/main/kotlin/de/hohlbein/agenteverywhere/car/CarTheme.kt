@@ -14,9 +14,15 @@ object CarTheme {
         CarColor.createCustom(light.toInt(), dark.toInt())
 
     val inkMuted = color(DesignTokens.Colors.Light.inkMuted, DesignTokens.Colors.Dark.inkMuted)
+    val success = color(DesignTokens.Colors.Light.success, DesignTokens.Colors.Dark.success)
+    val warning = color(DesignTokens.Colors.Light.warning, DesignTokens.Colors.Dark.warning)
+    val danger = color(DesignTokens.Colors.Light.danger, DesignTokens.Colors.Dark.danger)
+
+    fun icon(context: Context, resId: Int, tint: CarColor): CarIcon =
+        CarIcon.Builder(IconCompat.createWithResource(context, resId))
+            .setTint(tint)
+            .build()
 
     fun sessionIcon(context: Context, kind: SessionKind): CarIcon =
-        CarIcon.Builder(IconCompat.createWithResource(context, kind.iconRes()))
-            .setTint(inkMuted)
-            .build()
+        icon(context, kind.iconRes(), inkMuted)
 }

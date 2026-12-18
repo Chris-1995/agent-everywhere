@@ -2,9 +2,12 @@ package de.hohlbein.agenteverywhere.car
 
 import androidx.car.app.messaging.model.ConversationItem
 import androidx.car.app.model.Row
+import de.hohlbein.agenteverywhere.shared.BridgeStatus
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Session
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class SessionListTemplateTest {
@@ -23,16 +26,21 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun showsHintInsteadOfLoadingWhenEmptyOrFailed() {
+    fun emptyListShowsNoSessionsHint() {
         val empty = buildSessionListTemplate(emptyList())
         assertEquals(
             "No sessions",
             (empty.singleList!!.items.single() as Row).title.toString(),
         )
-        val failed = buildSessionListTemplate(emptyList(), error = "Could not reach the bridge")
-        assertEquals(
-            "Could not reach the bridge",
-            (failed.singleList!!.items.single() as Row).title.toString(),
-        )
+    }
+
+    @Test
+    fun offlineBridgeReplacesTheErrorRowWithTheStatus() {
+        val status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true)
+        val failed = buildSessionListTemplate(emptyList(), status = status)
+        val titles = failed.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertFalse(titles.contains("Could not reach the bridge"))
+        assertEquals(listOf("Bridge offline"), titles)
     }
 }
