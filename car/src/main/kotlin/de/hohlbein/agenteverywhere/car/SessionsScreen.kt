@@ -9,6 +9,7 @@ import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +31,10 @@ class SessionsScreen(
                 if (event == Lifecycle.Event.ON_DESTROY) scope.cancel()
             }
         })
+        reload()
+    }
+
+    private fun reload() {
         scope.launch {
             val loaded = runCatching {
                 client.sessionsWithMessages(limit = 10, historyLimit = 5)
@@ -53,7 +58,15 @@ class SessionsScreen(
             sessions = loaded.orEmpty(),
             loading = loaded == null,
             error = error,
-            onSelected = { session -> screenManager.push(ChatScreen(carContext, session)) },
+            onSelected = { session ->
+                if (session.kind == SessionKind.DECISION) {
+                    screenManager.push(
+                        DecisionScreen(carContext, session, onClosed = ::reload),
+                    )
+                } else {
+                    screenManager.push(ChatScreen(carContext, session))
+                }
+            },
             context = carContext,
         )
     }

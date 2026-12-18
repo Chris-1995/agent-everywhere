@@ -120,8 +120,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
   Text goes unchanged to the bridge, no second confirmation.
-- Decisions: `ListTemplate` rows built from `GET /sessions/<id>/card`, option tap calls
-  `POST /sessions/<id>/decision`, "Send and end" sends `end: true`.
+- Decisions: selecting a `SessionKind.DECISION` session pushes `DecisionScreen`; other
+  sessions push `ChatScreen`. `DecisionState` (`DecisionState.kt`) loads
+  `client.card(sessionId)` on `Dispatchers.IO`, treats a `null` card (404 or `closed`) as
+  `closed`, posts an option tap immediately with `end = false`, ignores already answered
+  questions from `card.answers`, and `sendAndEnd()` posts the current answer with `end = true`
+  then marks the card closed. `buildDecisionTemplate` (`DecisionTemplate.kt`) builds a
+  `ListTemplate` with header title = card title, a subtitle row, a question-label row per
+  unanswered question, option rows with `hint` and the `Recommended` marker in the row text,
+  an optional "Send and end" row when an answer exists, and an error row; answered questions
+  are filtered out. `DecisionScreen` pops itself on a closed card and calls `SessionsScreen`
+  `reload()` so the session list picks up the new kind (a 404 card disappears).
 
 ## Phone (Compose Multiplatform)
 
