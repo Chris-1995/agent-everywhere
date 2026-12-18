@@ -16,4 +16,8 @@ interface BridgeClient {
                     .getOrDefault(emptyList()),
             )
         }
+
+    fun card(sessionId: String): DecisionCard?
+
+    fun decision(sessionId: String, questionId: String, optionId: String, end: Boolean): DecisionCard?
 }

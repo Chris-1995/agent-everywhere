@@ -13,13 +13,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
 ## Shared
 
 - `commonMain`: `Session(id, title, messages)` and `Message(role, text, time)`;
+  `DecisionCard(title, subtitle, questions, answers, closed)` with
+  `DecisionQuestion(id, label, options, recommended)` and
+  `DecisionOption(id, label, hint)`; `DecisionPageState` (`Loading`, `Closed`, `Failed`,
+  `Open`) maps card/selection/sending transitions and `Open.send` posts each selected
+  question in card order (end flag only on the last call for `SEND_AND_END`).
   `BridgeClient` interface (`sessions(limit)`, `history(sessionId, limit)`,
-  `sessionsWithMessages(limit, historyLimit)`) and `DEFAULT_BRIDGE_URL`
+  `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`, `decision(sessionId,
+  questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
   `https://opencode-server.tail310833.ts.net:8445`.
 - `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
-  timeout 5 s connect / 30 s read, calls `GET /sessions?limit=N` and
-  `GET /sessions/<id>/history?limit=N`. `sessionsWithMessages` fills each session with its
-  latest history messages and falls back to an empty list on error.
+  timeout 5 s connect / 30 s read, calls `GET /sessions?limit=N`,
+  `GET /sessions/<id>/history?limit=N`, `GET /sessions/<id>/card` and
+  `POST /sessions/<id>/decision`. A 404 from card or decision returns `null` (closed/missing
+  card), other non-2xx throws `IOException`. `sessionsWithMessages` fills each session with
+  its latest history messages and falls back to an empty list on error.
+- Shared unit tests live in `shared/src/commonTest/kotlin/...` with `kotlin("test")` and
+  run in CI as `gradle :shared:testDebugUnitTest --no-daemon`; they cover
+  `DecisionPageState` mapping and decision call arguments.
 
 ## Car (Android Auto)
 
@@ -71,7 +82,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   cancelled on `ON_DESTROY`. Unit test
   `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
   `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
-  android workflow runs it with `gradle :car:testDebugUnitTest --no-daemon` after
+  android workflow runs shared unit tests with `gradle :shared:testDebugUnitTest --no-daemon`
+  and car unit tests with `gradle :car:testDebugUnitTest --no-daemon` after
   `:app:assembleDebug`.
 - Waiting: the template `setLoading(true)` while sessions or an answer are pending,
   `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
@@ -91,6 +103,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Option hints and the recommended option are shown; the button shows a spinner and is
   disabled while a request is in flight; a closed card (404) shows a short message. No phone
   chat in the first slice.
+- `MainActivity` reads the session id from intent extra `session_id` and shows
+  `DecisionPage(sessionId, HttpBridgeClient())`; missing extra shows `No session`. The page
+  loads the card on `Dispatchers.IO` via `BridgeClient.card`, renders `title`, `subtitle`,
+  each question label and option label/hint, marks the option whose id equals
+  `question.recommended` with `Recommended`, and prefills selections from `card.answers`.
+  Selection is disabled while sending. Both buttons are disabled during a request and the
+  active one shows a `CircularProgressIndicator`; `send` posts the selected answers with
+  `end = false` for "Send" (stays open, updates card/answers) and `end = true` on the last
+  answer for "Send and end" (maps to `Closed("Decision sent")`). A 404 from card or a
+  decision maps to `Closed`, other failures to `Failed("Could not load the card")` or
+  `Open.error`. `app` declares `kotlinx-coroutines-android:1.9.0` directly.
 
 ## Build and test
 
@@ -99,6 +122,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `gradle :app:assembleDebug` (plugins: Kotlin 2.1.0, AGP 8.7.2, Compose Multiplatform
   1.7.3, `androidx.car.app:app:1.7.0`). No Gradle wrapper in the repo; CI installs Gradle
   through `gradle/actions/setup-gradle@v4`. Locally on the Pi no Android build is possible.
+- Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
+  the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
+  run on the Pi.
 - Signing: fixed keystore lives at `/mnt/oc-storage/keystore/android.jks` (password in
   `/mnt/oc-storage/keystore/password`; neither in git nor served), base64 in secret
   `ANDROID_KEYSTORE_BASE64`, plus `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,

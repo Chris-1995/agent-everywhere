@@ -4,14 +4,18 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val sessionId = intent.getStringExtra("session_id")
         setContent {
             MaterialTheme {
-                Text("Agent Everywhere")
+                DecisionPage(
+                    sessionId = sessionId,
+                    client = HttpBridgeClient(),
+                )
             }
         }
     }
