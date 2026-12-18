@@ -34,9 +34,21 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
-  `GET /sessions`. Selecting one pushes `ChatScreen`, a stub `ListTemplate` with one `Row`
-  in this slice; the chat plan is one `ConversationItem` with the latest five messages
-  (the template truncates at ten). Everything comes from the bridge.
+  `GET /sessions`. Selecting one pushes `ChatScreen`. Everything comes from the bridge.
+- Chat: `ChatScreen` loads `history(session.id, limit = 5)` in its coroutine, caches the
+  turns and builds a `ListTemplate` with one `ConversationItem` (`buildChatTemplate` in
+  `ChatTemplate.kt`), latest five non-blank messages, sender `Me` for role `user` and
+  `Agent` otherwise (the template truncates at ten). Empty history shows `No messages yet`;
+  a history or send error is a `Row` with the error text (below the conversation when
+  history exists). `ConversationCallback.onTextReply` calls `send`, which sets `waiting`,
+  `invalidate()` (loading template), runs `BridgeClient.say` off the main thread and on the
+  answer/error calls `invalidate()` again and appends the user turn plus assistant message.
+  `waiting` ignores a second reply while a turn is pending. The pure builder and
+  `chatCallback` are unit-tested in `ChatTemplateTest.kt`.
+- Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message)`)
+  is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient` parses
+  `answer` and `user`, uses a 130 s read timeout (bridge waits up to 120 s) and turns a
+  non-2xx `error` field into the `IOException` message.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`). `buildSessionListTemplate`
   takes sessions, a loading flag, an optional error text and an `onSelected` callback: it

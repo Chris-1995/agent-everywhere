@@ -11,3 +11,8 @@ data class Message(
     val text: String,
     val time: Long = 0,
 )
+
+data class Reply(
+    val answer: String,
+    val user: Message,
+)
