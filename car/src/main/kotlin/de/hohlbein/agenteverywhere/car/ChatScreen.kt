@@ -24,8 +24,12 @@ class ChatScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val state = ChatState(client, session.id)
-    private val vpn = VpnWatcher(carContext) {
-        scope.launch { invalidate() }
+    private var loadInFlight = false
+    private val vpn = VpnWatcher(carContext) { connected ->
+        scope.launch {
+            if (connected && !state.loaded) load()
+            invalidate()
+        }
     }
 
     init {
@@ -39,9 +43,16 @@ class ChatScreen(
         })
         vpn.start()
         scope.launch {
-            state.load()
+            load()
             invalidate()
         }
+    }
+
+    private suspend fun load() {
+        if (loadInFlight) return
+        loadInFlight = true
+        state.load()
+        loadInFlight = false
     }
 
     private fun reply(text: String) {
@@ -56,7 +67,7 @@ class ChatScreen(
     }
 
     private fun bridgeStatus(): BridgeStatus = when {
-        state.error != null -> BridgeStatus.OFFLINE
+        state.unreachable -> BridgeStatus.OFFLINE
         state.messages == null -> BridgeStatus.CHECKING
         else -> BridgeStatus.CONNECTED
     }

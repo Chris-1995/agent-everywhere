@@ -2,6 +2,11 @@ package de.hohlbein.agenteverywhere.shared
 
 const val DEFAULT_BRIDGE_URL = "https://opencode-server.tail310833.ts.net:8445"
 
+/** The bridge answered with a non-2xx HTTP response, so it is reachable. */
+class BridgeResponseException(val status: Int, message: String) : Exception(message)
+
+fun Throwable.isBridgeUnreachable(): Boolean = this !is BridgeResponseException
+
 interface BridgeClient {
     fun sessions(limit: Int = 20): List<Session>
 

@@ -1,6 +1,5 @@
 package de.hohlbein.agenteverywhere.shared
 
-import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONArray
@@ -124,7 +123,7 @@ class HttpBridgeClient(
         body: String? = null,
         readTimeoutMs: Int = 30_000,
     ): String = requestOrNull(method, path, body, readTimeoutMs)
-        ?: throw IOException("bridge returned HTTP 404")
+        ?: throw BridgeResponseException(404, "bridge returned HTTP 404")
 
     private fun requestOrNull(
         method: String,
@@ -147,8 +146,10 @@ class HttpBridgeClient(
             when {
                 status == 404 -> null
                 status !in 200..299 -> {
-                    val errorBody = connection.errorStream?.bufferedReader()?.use { it.readText() }
-                    throw IOException(errorMessage(errorBody, status))
+                    val errorBody = runCatching {
+                        connection.errorStream?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull()
+                    throw BridgeResponseException(status, errorMessage(errorBody, status))
                 }
                 else -> connection.inputStream.bufferedReader().use { it.readText() }
             }

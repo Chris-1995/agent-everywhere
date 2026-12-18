@@ -7,14 +7,21 @@ import android.net.NetworkCapabilities
 
 class VpnWatcher(
     context: Context,
-    private val onChanged: () -> Unit,
+    private val onChanged: (Boolean) -> Unit,
 ) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = onChanged()
-        override fun onLost(network: Network) = onChanged()
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
-            onChanged()
+        override fun onAvailable(network: Network) {
+            onChanged(connected)
+        }
+
+        override fun onLost(network: Network) {
+            onChanged(connected)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            onChanged(connected)
+        }
     }
 
     val connected: Boolean

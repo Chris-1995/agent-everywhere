@@ -86,4 +86,7 @@ recognition, no cached answers.
   compromise the issue allows. `shared/ConnectionStatus.kt` models bridge
   `CONNECTED`/`CHECKING`/`OFFLINE` and VPN `CONNECTED`/`OFFLINE`; a missing VPN transport
   forces both offline. A failed session load no longer adds a "Could not reach the bridge"
-  row. VPN changes arrive through a default network callback that calls `invalidate()`.
+  row. Only transport failures mark the bridge offline; a bridge HTTP error
+  (`BridgeResponseException`) keeps the bridge connected and leaves the error row to the
+  request screen. VPN changes arrive through a default network callback that calls
+  `invalidate()` and retries a failed screen load after the VPN returns.

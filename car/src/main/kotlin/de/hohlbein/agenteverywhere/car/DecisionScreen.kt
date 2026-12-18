@@ -25,8 +25,18 @@ class DecisionScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val state = DecisionState(client, session.id)
-    private val vpn = VpnWatcher(carContext) {
-        scope.launch { invalidate() }
+    private var loadInFlight = false
+    private val vpn = VpnWatcher(carContext) { connected ->
+        scope.launch {
+            if (connected && !state.loaded) {
+                load()
+                if (state.closed) {
+                    close()
+                    return@launch
+                }
+            }
+            invalidate()
+        }
     }
 
     init {
@@ -40,9 +50,16 @@ class DecisionScreen(
         })
         vpn.start()
         scope.launch {
-            state.load()
+            load()
             if (state.closed) close() else invalidate()
         }
+    }
+
+    private suspend fun load() {
+        if (loadInFlight) return
+        loadInFlight = true
+        state.load()
+        loadInFlight = false
     }
 
     private fun close() {
@@ -65,7 +82,7 @@ class DecisionScreen(
     }
 
     private fun bridgeStatus(): BridgeStatus = when {
-        state.error != null -> BridgeStatus.OFFLINE
+        state.unreachable -> BridgeStatus.OFFLINE
         state.loading -> BridgeStatus.CHECKING
         else -> BridgeStatus.CONNECTED
     }

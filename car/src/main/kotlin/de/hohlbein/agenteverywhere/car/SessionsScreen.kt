@@ -10,6 +10,7 @@ import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import kotlinx.coroutines.CoroutineScope
@@ -25,9 +26,14 @@ class SessionsScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var sessions: List<BridgeSession>? = null
-    private var failed = false
-    private val vpn = VpnWatcher(carContext) {
-        scope.launch(Dispatchers.Main) { invalidate() }
+    private var loaded = false
+    private var unreachable = false
+    private var loading = false
+    private val vpn = VpnWatcher(carContext) { connected ->
+        scope.launch(Dispatchers.Main) {
+            if (connected && !loaded) reload()
+            invalidate()
+        }
     }
 
     init {
@@ -44,18 +50,23 @@ class SessionsScreen(
     }
 
     private fun reload() {
+        if (loading) return
+        loading = true
         scope.launch {
-            val loaded = runCatching {
+            val result = runCatching {
                 client.sessionsWithMessages(limit = 10, historyLimit = 5)
             }
             withContext(Dispatchers.Main) {
-                loaded.onSuccess {
+                result.onSuccess {
                     sessions = it
-                    failed = false
+                    loaded = true
+                    unreachable = false
                 }.onFailure {
                     sessions = emptyList()
-                    failed = true
+                    loaded = false
+                    unreachable = it.isBridgeUnreachable()
                 }
+                loading = false
                 invalidate()
             }
         }
@@ -63,7 +74,7 @@ class SessionsScreen(
 
     private fun bridgeStatus(): BridgeStatus = when {
         sessions == null -> BridgeStatus.CHECKING
-        failed -> BridgeStatus.OFFLINE
+        unreachable -> BridgeStatus.OFFLINE
         else -> BridgeStatus.CONNECTED
     }
 
