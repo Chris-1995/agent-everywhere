@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.car
 
+import android.content.Context
 import androidx.car.app.messaging.model.CarMessage
 import androidx.car.app.messaging.model.ConversationCallback
 import androidx.car.app.messaging.model.ConversationItem
@@ -24,6 +25,7 @@ fun buildSessionListTemplate(
     loading: Boolean = false,
     error: String? = null,
     onSelected: (BridgeSession) -> Unit = {},
+    context: Context? = null,
 ): ListTemplate {
     if (loading) return loadingTemplate(SESSIONS_TITLE)
     if (sessions.isEmpty()) {
@@ -41,7 +43,7 @@ fun buildSessionListTemplate(
         .setOnSelectedListener { index ->
             sessions.getOrNull(index)?.let(onSelected)
         }
-        .apply { sessions.forEach { addItem(conversationItem(it)) } }
+        .apply { sessions.forEach { addItem(conversationItem(it, context)) } }
         .build()
     return ListTemplate.Builder()
         .setHeader(Header.Builder().setTitle(SESSIONS_TITLE).build())
@@ -49,14 +51,18 @@ fun buildSessionListTemplate(
         .build()
 }
 
-private fun conversationItem(session: BridgeSession): ConversationItem {
-    return ConversationItem.Builder(
+private fun conversationItem(session: BridgeSession, context: Context?): ConversationItem {
+    val builder = ConversationItem.Builder(
         session.id,
         CarText.create(session.title),
         selfPerson,
         previewMessages(session.messages),
         noOpConversationCallback,
-    ).build()
+    )
+    if (context != null) {
+        builder.setIcon(CarTheme.sessionIcon(context, session.kind))
+    }
+    return builder.build()
 }
 
 // ConversationItem rejects an empty message list; the car list preview stays text-only.

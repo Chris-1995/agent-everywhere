@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.car
 
+import android.content.Context
 import androidx.car.app.messaging.model.CarMessage
 import androidx.car.app.messaging.model.ConversationCallback
 import androidx.car.app.messaging.model.ConversationItem
@@ -9,6 +10,7 @@ import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.SessionKind
 
 fun chatCallback(onReply: (String) -> Unit): ConversationCallback =
     object : ConversationCallback {
@@ -26,11 +28,22 @@ fun buildChatTemplate(
     loading: Boolean = false,
     error: String? = null,
     onReply: (String) -> Unit = {},
+    kind: SessionKind = SessionKind.GENERAL,
+    context: Context? = null,
 ): ListTemplate {
     if (loading) return loadingTemplate(title)
     val turns = recentMessages(messages).map(::carMessage)
     val list = ItemList.Builder()
-        .addItem(conversationItem(sessionId, title, turns.ifEmpty { listOf(placeholderMessage()) }, onReply))
+        .addItem(
+            conversationItem(
+                sessionId,
+                title,
+                turns.ifEmpty { listOf(placeholderMessage()) },
+                onReply,
+                kind,
+                context,
+            ),
+        )
     if (error != null) {
         list.addItem(Row.Builder().setTitle(error).build())
     }
@@ -45,12 +58,18 @@ private fun conversationItem(
     title: String,
     messages: List<CarMessage>,
     onReply: (String) -> Unit,
+    kind: SessionKind,
+    context: Context?,
 ): ConversationItem {
-    return ConversationItem.Builder(
+    val builder = ConversationItem.Builder(
         sessionId,
         CarText.create(title),
         selfPerson,
         messages,
         chatCallback(onReply),
-    ).build()
+    )
+    if (context != null) {
+        builder.setIcon(CarTheme.sessionIcon(context, kind))
+    }
+    return builder.build()
 }

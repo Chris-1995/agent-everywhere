@@ -12,13 +12,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +39,7 @@ import de.hohlbein.agenteverywhere.shared.DecisionAction
 import de.hohlbein.agenteverywhere.shared.DecisionOption
 import de.hohlbein.agenteverywhere.shared.DecisionPageState
 import de.hohlbein.agenteverywhere.shared.DecisionQuestion
+import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.send
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,11 +64,19 @@ fun DecisionPage(
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize()) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = AeTheme.colors.surface,
+        contentColor = AeTheme.colors.ink,
+    ) {
         when (val current = state) {
             DecisionPageState.Loading -> CenteredMessage { CircularProgressIndicator() }
-            is DecisionPageState.Closed -> CenteredMessage { Text(current.message) }
-            is DecisionPageState.Failed -> CenteredMessage { Text(current.message) }
+            is DecisionPageState.Closed -> CenteredMessage {
+                Text(current.message, style = AeTheme.type.body)
+            }
+            is DecisionPageState.Failed -> CenteredMessage {
+                Text(current.message, style = AeTheme.type.body, color = AeTheme.colors.danger)
+            }
             is DecisionPageState.Open -> DecisionForm(
                 state = current,
                 onSelect = { questionId, optionId ->
@@ -103,7 +114,9 @@ fun DecisionPage(
 @Composable
 private fun CenteredMessage(content: @Composable () -> Unit) {
     Box(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(DesignTokens.Spacing.Space6.dp),
         contentAlignment = Alignment.Center,
     ) {
         content()
@@ -120,16 +133,16 @@ private fun DecisionForm(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(DesignTokens.Spacing.Space4.dp),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space6.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(state.card.title, style = MaterialTheme.typography.headlineSmall)
+        Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp)) {
+            Text(state.card.title, style = AeTheme.type.headline, color = AeTheme.colors.ink)
             if (state.card.subtitle.isNotBlank()) {
                 Text(
                     state.card.subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = AeTheme.type.body,
+                    color = AeTheme.colors.inkMuted,
                 )
             }
         }
@@ -144,18 +157,25 @@ private fun DecisionForm(
         state.error?.let { error ->
             Text(
                 error,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
+                style = AeTheme.type.body,
+                color = AeTheme.colors.danger,
             )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
         ) {
             Button(
                 onClick = { onSend(DecisionAction.SEND) },
                 enabled = state.sending == null && state.answers.isNotEmpty(),
                 modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AeTheme.colors.primary,
+                    contentColor = AeTheme.colors.onPrimary,
+                    disabledContainerColor = AeTheme.colors.line,
+                    disabledContentColor = AeTheme.colors.inkMuted,
+                ),
             ) {
                 ButtonContent(label = "Send", busy = state.sending == DecisionAction.SEND)
             }
@@ -163,6 +183,11 @@ private fun DecisionForm(
                 onClick = { onSend(DecisionAction.SEND_AND_END) },
                 enabled = state.sending == null && state.answers.isNotEmpty(),
                 modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = AeTheme.colors.primary,
+                    disabledContentColor = AeTheme.colors.inkMuted,
+                ),
             ) {
                 ButtonContent(
                     label = "Send and end",
@@ -177,12 +202,12 @@ private fun DecisionForm(
 private fun ButtonContent(label: String, busy: Boolean) {
     if (busy) {
         CircularProgressIndicator(
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
             color = LocalContentColor.current,
-            strokeWidth = 2.dp,
+            strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
         )
     } else {
-        Text(label)
+        Text(label, style = AeTheme.type.label)
     }
 }
 
@@ -193,8 +218,8 @@ private fun QuestionSection(
     enabled: Boolean,
     onSelect: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(question.label, style = MaterialTheme.typography.titleMedium)
+    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp)) {
+        Text(question.label, style = AeTheme.type.label, color = AeTheme.colors.ink)
         question.options.forEach { option ->
             OptionRow(
                 option = option,
@@ -224,33 +249,43 @@ private fun OptionRow(
                 role = Role.RadioButton,
                 onClick = onClick,
             ),
-        shape = MaterialTheme.shapes.medium,
-        color = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-        },
+        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+        color = if (selected) AeTheme.colors.primarySoft else AeTheme.colors.surfaceRaised,
+        contentColor = AeTheme.colors.ink,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(
+                horizontal = DesignTokens.Spacing.Space3.dp,
+                vertical = DesignTokens.Spacing.Space2.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RadioButton(selected = selected, onClick = null, enabled = enabled)
-            Spacer(Modifier.width(8.dp))
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                enabled = enabled,
+                colors = RadioButtonDefaults.colors(
+                    selectedColor = AeTheme.colors.primary,
+                    unselectedColor = AeTheme.colors.lineStrong,
+                    disabledSelectedColor = AeTheme.colors.inkMuted,
+                    disabledUnselectedColor = AeTheme.colors.line,
+                ),
+            )
+            Spacer(Modifier.width(DesignTokens.Spacing.Space2.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                Text(option.label, style = AeTheme.type.body, color = AeTheme.colors.ink)
                 option.hint?.takeIf { it.isNotBlank() }?.let { hint ->
                     Text(
                         hint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.inkMuted,
                     )
                 }
                 if (recommended) {
                     Text(
                         "Recommended",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.primary,
                     )
                 }
             }
