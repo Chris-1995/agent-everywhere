@@ -55,4 +55,6 @@ Planned in the build queue:
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via
 `tailscale serve`; no extra login. Port 8443 belongs to the Bewerbungen downloads. The
-`agent-everywhere.service` unit keeps the bridge running on the Pi.
+`agent-everywhere.service` unit keeps the bridge running on the Pi; its file is
+`deploy/agent-everywhere.service` in the repo and is installed as
+`/etc/systemd/system/agent-everywhere.service`.

@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent Everywhere bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/code/agent-everywhere
+ExecStart=/usr/bin/python3 /home/pi/code/agent-everywhere/bridge.py --host 127.0.0.1 --port 8787
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
