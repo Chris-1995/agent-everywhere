@@ -17,6 +17,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   needs Car API 7). `automotive_app_desc.xml` declares both `notification` and `template`.
 - `MessageTemplate` is one message with up to two actions, not a chat container.
   Conversations are `ConversationItem`s inside a `ListTemplate` (or `SectionedItemTemplate`).
+  `HostValidator` lives in `androidx.car.app.validation`; `createHostValidator()` returns
+  `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
+  only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
   `GET /sessions`. Chat: `ListTemplate` with one `ConversationItem`, latest five messages
   (the template truncates at ten). Everything comes from the bridge.
