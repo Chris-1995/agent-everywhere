@@ -19,6 +19,7 @@ were measured, where things are stuck. Decisions and their reasoning live in
 | `decisions.md` | decisions and their reasoning |
 | `channels.md` | the three channels and their rules |
 | `opencode-api.md` | interface of the service, measured times, pitfalls |
+| `design.md` | design tokens, theme, launcher and session icons, session kinds |
 
 ## Searching
 

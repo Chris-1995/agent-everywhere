@@ -37,7 +37,9 @@ one holds the decision card under `cards/`.
 Existing routes:
 
 - `GET /health`
-- `GET /sessions?limit=N`
+- `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
+  `channel`. `kind` is `decision` when an open card exists, else the opencode `agent`
+  name when it is one of `general`, `decision`, `work`, `factory`, else `general`.
 - `POST /sessions` with `{"title","channel","device","agent"}`
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to

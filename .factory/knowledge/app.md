@@ -12,8 +12,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 ## Shared
 
-- `commonMain`: `Session(id, title, messages)`, `Message(role, text, time)` and
-  `Reply(answer, user, time)`; `DecisionCard(title, subtitle, questions, answers, closed)` with
+- `commonMain`: `Session(id, title, messages, kind)` with `kind: SessionKind`
+  (`general`, `decision`, `work`, `factory`; `SessionKind.fromWire` falls back to
+  `GENERAL`), `Message(role, text, time)` and `Reply(answer, user, time)`;
+  `DecisionCard(title, subtitle, questions, answers, closed)` with
   `DecisionQuestion(id, label, options, recommended)` and
   `DecisionOption(id, label, hint)`; `DecisionPageState` (`Loading`, `Closed`, `Failed`,
   `Open`) maps card/selection/sending transitions and `Open.send` posts each selected
@@ -34,6 +36,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Shared unit tests live in `shared/src/commonTest/kotlin/...` with `kotlin("test")` and
   run in CI as `gradle :shared:testDebugUnitTest --no-daemon`; they cover
   `DecisionPageState` mapping and decision call arguments.
+
+## Design system (shared, app, car)
+
+- `design/agent-everywhere/` is the design source (`tokens.json` truth; assets SVG).
+- `shared/DesignTokens.kt` mirrors every light/dark colour, type style, spacing,
+  radius and shadow; `tests/test_project.py` fails on drift against `tokens.json`.
+- `shared/src/androidMain/res/drawable/session_*.xml` are the four session icons;
+  `SessionIcons.kt` maps `SessionKind -> R.drawable` in one place
+  (`SessionKind.iconRes()`). `HttpBridgeClient` reads `kind` with the `GENERAL`
+  fallback.
+- `app` uses `AgentEverywhereTheme` (light/dark `isSystemInDarkTheme`, Material3
+  colour scheme/typography/shapes from the tokens, `AeTheme.colors/type` and
+  `DesignTokens` spacing/radii); launcher icon is the adaptive icon in
+  `mipmap-anydpi-v26` built from the adaptive SVGs, logos are vector drawables under
+  `app/src/main/res/drawable/` (wordmark text outlined for VectorDrawable).
+- `car/CarTheme.kt` converts token colours to day/night `CarColor` and builds
+  `CarIcon` from `SessionKind.iconRes()`; session list and chat set the icon. Car
+  templates only colour icons/actions, the rest stays with the host.
 
 ## Car (Android Auto)
 

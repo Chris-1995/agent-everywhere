@@ -2,6 +2,7 @@ import gzip
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -467,6 +468,39 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(unknown_option, 400)
         self.assertEqual(seen, [])
 
+    def test_sessions_returns_kind_for_each_session(self):
+        self.bridge.set_card("ses_dec", {"title": "Card", "questions": []})
+        sessions = {"data": [
+            {"id": "ses_dec", "title": "Card", "agent": "general",
+             "time": {"updated": 500}},
+            {"id": "ses_work", "title": "Work", "agent": "work",
+             "time": {"updated": 400}},
+            {"id": "ses_factory", "title": "Factory", "agent": "factory",
+             "time": {"updated": 300}},
+            {"id": "ses_unknown", "title": "Unknown", "agent": "explore",
+             "time": {"updated": 200}},
+            {"id": "ses_missing", "title": "Missing",
+             "time": {"updated": 100}},
+        ]}
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            {s["id"]: s["kind"] for s in body["sessions"]},
+            {
+                "ses_dec": "decision",
+                "ses_work": "work",
+                "ses_factory": "factory",
+                "ses_unknown": "general",
+                "ses_missing": "general",
+            },
+        )
+
     def test_decision_without_card_returns_404(self):
         seen = self._decision_cli()
 
@@ -477,6 +511,184 @@ class BridgeHttpTest(unittest.TestCase):
 
         self.assertEqual(code, 404)
         self.assertEqual(seen, [])
+
+
+class SessionKindRuleTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_kind_rule_and_fallback(self):
+        kind = self.bridge.session_kind
+        self.assertEqual(kind("ses_card", {"agent": "general"}), "general")
+        self.assertEqual(kind("ses_work", {"agent": "work"}), "work")
+        self.assertEqual(kind("ses_factory", {"agent": "factory"}), "factory")
+        self.assertEqual(kind("ses_unknown", {"agent": "explore"}), "general")
+        self.assertEqual(kind("ses_missing", {}), "general")
+        self.bridge.set_card("ses_card", {"title": "Card", "questions": []})
+        self.assertEqual(kind("ses_card", {"agent": "general"}), "decision")
+
+
+class DesignSystemTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tokens = json.loads(
+            (ROOT / "design/agent-everywhere/tokens.json").read_text())
+        cls.kt_path = (
+            ROOT / "shared/src/commonMain/kotlin/de/hohlbein/agenteverywhere/"
+            "shared/DesignTokens.kt")
+        cls.kt = cls.kt_path.read_text()
+
+    @staticmethod
+    def camel(name):
+        parts = name.split("-")
+        return parts[0] + "".join(part[:1].upper() + part[1:] for part in parts[1:])
+
+    @staticmethod
+    def block(text, name):
+        match = re.search(r"object " + name + r" \{(.*?)\n    \}\n", text, re.S)
+        assert match, f"missing {name} block"
+        return match.group(1)
+
+    def theme_colors(self, block, theme):
+        match = re.search(
+            r"val " + theme + r" = ThemeColors\((.*?)\n        \)", block, re.S)
+        self.assertIsNotNone(match)
+        return {
+            key: value.upper()
+            for key, value in re.findall(
+                r"(\w+) = 0x([0-9A-Fa-f]{8})L", match.group(1))
+        }
+
+    def test_colors_match_tokens_json(self):
+        block = self.block(self.kt, "Colors")
+        color_tokens = self.tokens["color"]["tokens"]
+        raw = {t["name"]: t["value"] for t in color_tokens}
+        for theme in ("Light", "Dark"):
+            actual = self.theme_colors(block, theme)
+            key = theme.lower()
+            expected = {}
+            for name, value in raw.items():
+                if isinstance(value, str):
+                    hex_value = raw[value.strip("{}")][key]
+                else:
+                    hex_value = value[key]
+                expected[self.camel(name)] = "FF" + hex_value.lstrip("#").upper()
+            self.assertEqual(actual, expected)
+
+    def test_type_styles_match_tokens_json(self):
+        block = self.block(self.kt, "Type")
+        style_pattern = re.compile(
+            r"val (\w+) = TypeStyle\((\w+), ([\d.-]+)f, ([\d.-]+)f, "
+            r"(\d+), ([\d.-]+)f\)")
+        actual = {}
+        for name, family, size, line, weight, spacing in style_pattern.findall(block):
+            actual[name.lower()] = {
+                "family": family.replace("Family", "").lower(),
+                "fontSize": float(size),
+                "lineHeight": float(line),
+                "fontWeight": int(weight),
+                "letterSpacing": float(spacing),
+            }
+        expected = {}
+        for group in self.tokens["type"]["groups"]:
+            for style in group["styles"]:
+                letter_spacing = style.get("letterSpacing", "0em")
+                expected[style["name"]] = {
+                    "family": style.get("family", group["family"]),
+                    "fontSize": float(style["fontSize"].removesuffix("px")),
+                    "lineHeight": float(style["lineHeight"].removesuffix("px")),
+                    "fontWeight": style["fontWeight"],
+                    "letterSpacing": float(letter_spacing.removesuffix("em")),
+                }
+        self.assertEqual(actual, expected)
+
+    def test_spacing_radius_and_shadow_match_tokens_json(self):
+        spacing = {
+            "space-" + number: float(value)
+            for number, value in re.findall(
+                r"const val Space(\d+) = ([\d.]+)f",
+                self.block(self.kt, "Spacing"),
+            )
+        }
+        self.assertEqual(
+            spacing,
+            {
+                token["name"]: float(token["value"].removesuffix("px"))
+                for token in self.tokens["spacing"]["tokens"]
+            },
+        )
+        radius = {
+            {"Small": "radius-sm", "Medium": "radius-md",
+             "Large": "radius-lg", "Full": "radius-full"}[name]: float(value)
+            for name, value in re.findall(
+                r"const val (\w+) = ([\d.]+)f", self.block(self.kt, "Radius"))
+        }
+        self.assertEqual(
+            radius,
+            {
+                token["name"]: float(token["value"].removesuffix("px"))
+                for token in self.tokens["radius"]["tokens"]
+            },
+        )
+        shadow_lines = re.findall(
+            r"val (\w+) = Shadow\(([-\d.]+)f, ([-\d.]+)f, ([-\d.]+)f, "
+            r"0x([0-9A-Fa-f]+)L, ([-\d.]+)f\)",
+            self.block(self.kt, "Shadows"),
+        )
+        actual_shadows = {}
+        for name, x, y, blur, rgb, alpha in shadow_lines:
+            state = "Light" if name.endswith("Light") else "Dark"
+            token_name = "shadow-" + name.removesuffix(state).lower()
+            actual_shadows[(token_name, state.lower())] = (
+                float(x), float(y), float(blur), rgb.upper(), float(alpha))
+        expected_shadows = {}
+        css = re.compile(
+            r"^(-?\d+)(?:px)? (-?\d+)px (\d+)px rgba\((\d+),(\d+),(\d+),([\d.]+)\)$")
+        for token in self.tokens["shadow"]["tokens"]:
+            for state in ("light", "dark"):
+                match = css.match(token["value"][state])
+                self.assertIsNotNone(match, token["value"][state])
+                x, y, blur, r, g, b, alpha = match.groups()
+                rgb = "".join(f"{int(part):02X}" for part in (r, g, b))
+                expected_shadows[(token["name"], state)] = (
+                    float(x), float(y), float(blur), rgb, float(alpha))
+        self.assertEqual(actual_shadows, expected_shadows)
+
+    def test_session_icons_cover_all_kinds(self):
+        mapping = dict(re.findall(
+            r"SessionKind\.(\w+) -> R\.drawable\.(session_\w+)",
+            (ROOT / "shared/src/androidMain/kotlin/de/hohlbein/agenteverywhere/"
+             "shared/SessionIcons.kt").read_text(),
+        ))
+        self.assertEqual(
+            set(mapping),
+            {"GENERAL", "DECISION", "WORK", "FACTORY"},
+        )
+        self.assertEqual(len(set(mapping.values())), 4)
+        for drawable in mapping.values():
+            self.assertTrue(
+                (ROOT / "shared/src/androidMain/res/drawable" /
+                 f"{drawable}.xml").exists(),
+                drawable,
+            )
+
+    def test_launcher_icon_and_logos_are_wired(self):
+        manifest = (ROOT / "app/src/main/AndroidManifest.xml").read_text()
+        self.assertIn('android:icon="@mipmap/ic_launcher"', manifest)
+        adaptive = (
+            ROOT / "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"
+        ).read_text()
+        for layer in ("background", "foreground", "monochrome"):
+            self.assertIn(f'@drawable/ic_launcher_{layer}', adaptive)
+            self.assertTrue(
+                (ROOT / f"app/src/main/res/drawable/ic_launcher_{layer}.xml").exists())
+        for logo in ("ae_mark", "ae_mark_dark", "ae_wordmark", "ae_lockup"):
+            self.assertTrue(
+                (ROOT / f"app/src/main/res/drawable/{logo}.xml").exists(), logo)
 
 
 class KnowledgeSearchTest(unittest.TestCase):

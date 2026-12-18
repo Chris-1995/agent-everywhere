@@ -54,6 +54,7 @@ class SessionsScreen(
             loading = loaded == null,
             error = error,
             onSelected = { session -> screenManager.push(ChatScreen(carContext, session)) },
+            context = carContext,
         )
     }
 }

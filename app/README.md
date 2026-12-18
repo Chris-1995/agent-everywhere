@@ -12,6 +12,11 @@ key and the install path.
 - `car` (Android library): `CarAppService`, screens and template builders. It depends on
   `shared`, never on Compose.
 
+Both client modules take colours, type, spacing, radii and icons from the design system
+in `design/agent-everywhere/` through `shared/DesignTokens.kt`; see `docs/design.md`.
+The app theme is `AgentEverywhereTheme`, and session icons are chosen by the shared
+`SessionKind.iconRes()` mapping.
+
 ## In the car (Android Auto)
 
 - Category `androidx.car.app.category.MESSAGING`, minimum Car API level 7.

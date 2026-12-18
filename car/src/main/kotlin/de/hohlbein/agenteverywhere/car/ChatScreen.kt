@@ -49,5 +49,7 @@ class ChatScreen(
             loading = state.loading,
             error = state.error,
             onReply = ::reply,
+            kind = session.kind,
+            context = carContext,
         )
 }
