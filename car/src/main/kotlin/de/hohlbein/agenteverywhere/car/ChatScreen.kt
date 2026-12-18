@@ -17,7 +17,7 @@ class ChatScreen(
         ListTemplate.Builder()
             .setHeader(
                 Header.Builder()
-                    .setTitle(session.title.ifBlank { "(untitled)" })
+                    .setTitle(session.title)
                     .build(),
             )
             .setSingleList(

@@ -22,6 +22,7 @@ class SessionsScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var sessions: List<BridgeSession>? = null
+    private var error: String? = null
 
     init {
         lifecycle.addObserver(object : LifecycleEventObserver {
@@ -32,9 +33,15 @@ class SessionsScreen(
         scope.launch {
             val loaded = runCatching {
                 client.sessionsWithMessages(limit = 10, historyLimit = 5)
-            }.getOrDefault(emptyList())
+            }
             withContext(Dispatchers.Main) {
-                sessions = loaded
+                loaded.onSuccess {
+                    sessions = it
+                    error = null
+                }.onFailure {
+                    sessions = emptyList()
+                    error = "Could not reach the bridge"
+                }
                 invalidate()
             }
         }
@@ -45,6 +52,7 @@ class SessionsScreen(
         return buildSessionListTemplate(
             sessions = loaded.orEmpty(),
             loading = loaded == null,
+            error = error,
             onSelected = { session -> screenManager.push(ChatScreen(carContext, session)) },
         )
     }

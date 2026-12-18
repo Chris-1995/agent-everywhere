@@ -38,22 +38,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (the template truncates at ten). Everything comes from the bridge.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`). `buildSessionListTemplate`
-  takes sessions, a loading flag and an `onSelected` callback: it shows loading when loading
-  or empty, otherwise a selectable `ItemList` whose selection pushes `ChatScreen` (stub row
-  until chat is built). Previews take up to five non-blank messages, otherwise one
-  `No messages yet`.
+  takes sessions, a loading flag, an optional error text and an `onSelected` callback: it
+  shows loading while loading, a hint row for an empty or failed load, otherwise a
+  selectable `ItemList` whose selection pushes `ChatScreen` (stub row until chat is built).
+  Previews take up to five non-blank messages, otherwise one `No messages yet`.
 - `SessionsScreen` loads sessions plus histories (`limit = 10`, history limit 5) off the
   main thread with `CoroutineScope(SupervisorJob() + Dispatchers.IO)` (dependency
   `kotlinx-coroutines-android:1.9.0`), posts the result on `Dispatchers.Main` and calls
-  `invalidate()`; the scope is cancelled on `ON_DESTROY`. Unit test
+  `invalidate()`; a fetch error becomes an empty list plus a hint row; the scope is
+  cancelled on `ON_DESTROY`. Unit test
   `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
   `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
   android workflow runs it with `gradle :car:testDebugUnitTest --no-daemon` after
   `:app:assembleDebug`.
 - Waiting: the template `setLoading(true)` while sessions or an answer are pending,
   `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
-  false and the list is empty, so an empty screen is always loading. `onGetTemplate` uses
-  cached state only; the network runs in a coroutine. No interim text messages.
+  false and the list is empty, so an empty or failed session list shows one hint `Row`.
+  `onGetTemplate` uses cached state only; the network runs in a coroutine. No interim text
+  messages.
 - Voice: the host's reply affordance on `ConversationItem` delivers the recognised text to
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.

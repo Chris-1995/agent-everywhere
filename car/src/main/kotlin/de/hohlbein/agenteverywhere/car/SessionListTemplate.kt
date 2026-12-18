@@ -7,6 +7,7 @@ import androidx.car.app.model.CarText
 import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.Row
 import androidx.core.app.Person
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
@@ -24,12 +25,24 @@ private val noOpConversationCallback = object : ConversationCallback {
 fun buildSessionListTemplate(
     sessions: List<BridgeSession>,
     loading: Boolean = false,
+    error: String? = null,
     onSelected: (BridgeSession) -> Unit = {},
 ): ListTemplate {
-    if (loading || sessions.isEmpty()) {
+    if (loading) {
         return ListTemplate.Builder()
             .setHeader(Header.Builder().setTitle(SESSIONS_TITLE).build())
             .setLoading(true)
+            .build()
+    }
+    if (sessions.isEmpty()) {
+        val hint = error ?: "No sessions"
+        return ListTemplate.Builder()
+            .setHeader(Header.Builder().setTitle(SESSIONS_TITLE).build())
+            .setSingleList(
+                ItemList.Builder()
+                    .addItem(Row.Builder().setTitle(hint).build())
+                    .build(),
+            )
             .build()
     }
     val list = ItemList.Builder()
@@ -45,10 +58,9 @@ fun buildSessionListTemplate(
 }
 
 private fun conversationItem(session: BridgeSession): ConversationItem {
-    val title = session.title.ifBlank { "(untitled)" }
     return ConversationItem.Builder(
         session.id,
-        CarText.create(title),
+        CarText.create(session.title),
         selfPerson,
         previewMessages(session.messages),
         noOpConversationCallback,

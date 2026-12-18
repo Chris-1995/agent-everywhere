@@ -210,9 +210,8 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertFalse(body["accepted"])
         self.assertIn("120", body["error"])
 
-    def test_history_returns_turns_oldest_first(self):
+    def test_history_returns_latest_turns_oldest_first(self):
         history = {"data": [
-            {"id": "msg_u", "type": "user", "text": "hello", "time": {"created": 1000}},
             {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
              "content": [
                  {"type": "reasoning", "text": "thinking"},
@@ -220,6 +219,7 @@ class BridgeHttpTest(unittest.TestCase):
                  {"type": "text", "text": "Hi "},
                  {"type": "text", "text": "there"},
              ]},
+            {"id": "msg_u", "type": "user", "text": "hello", "time": {"created": 1000}},
         ]}
         seen = []
 
@@ -234,7 +234,7 @@ class BridgeHttpTest(unittest.TestCase):
             {"role": "user", "text": "hello", "time": 1000},
             {"role": "assistant", "text": "Hi there", "time": 2000},
         ]})
-        self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=asc&limit=50")
+        self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=desc&limit=50")
 
     def test_history_unknown_session_returns_non_200(self):
         seen = []
@@ -251,7 +251,7 @@ class BridgeHttpTest(unittest.TestCase):
             code, body = self._get("/sessions/ses_x/history?limit=5")
         self.assertEqual(code, 404)
         self.assertEqual(body["_tag"], "SessionNotFoundError")
-        self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=asc&limit=5")
+        self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=desc&limit=5")
 
     def test_missing_session_returns_non_200(self):
         def run(cmd, **kwargs):

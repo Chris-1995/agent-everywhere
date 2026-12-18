@@ -120,8 +120,12 @@ def delete_session(sid: str) -> tuple[int, dict]:
     return _api("DELETE", f"/api/session/{sid}")
 
 
-def session_history(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
-    return _api("GET", f"/api/session/{sid}/message?order=asc&limit={limit}")
+def session_history(sid: str, limit: int = 50, latest: bool = False) -> tuple[int, dict | list | str]:
+    order = "desc" if latest else "asc"
+    status, response = _api("GET", f"/api/session/{sid}/message?order={order}&limit={limit}")
+    if latest and isinstance(response, dict) and isinstance(response.get("data"), list):
+        response = {**response, "data": list(reversed(response["data"]))}
+    return status, response
 
 
 def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
@@ -338,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit = int((parse_qs(path.query).get("limit") or ["50"])[0])
             except ValueError:
                 return self._send(400, {"error": "limit must be a number"})
-            status, response = session_history(parts[1], limit)
+            status, response = session_history(parts[1], limit, latest=True)
             if status != 200:
                 return self._send(status, response)
             raw = response.get("data") if isinstance(response, dict) else []
