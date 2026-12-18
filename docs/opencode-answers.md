@@ -217,9 +217,9 @@ stderr: HTTP 404 Not Found
 exit:   1
 ```
 
-`bridge.py`'s `_api` reads stdout and looks for a leading `HTTP ` there. It therefore
-reports status 200 and a string body for a 404. Reading `stderr` and the return code, or
-checking for `_tag` in the parsed body, catches it. Not fixed here, see ticket.
+`bridge.py`'s `_api` reads the status line from `stderr` first, falls back to a leading
+`HTTP ` line on stdout, and uses the return code when neither is present. A 404 therefore
+leaves the bridge as 404.
 
 ## Recipe for the bridge
 
