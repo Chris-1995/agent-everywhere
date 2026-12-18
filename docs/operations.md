@@ -2,6 +2,20 @@
 
 ## Bridge
 
+In the repo the systemd unit lives at `deploy/agent-everywhere.service` and is installed as
+`/etc/systemd/system/agent-everywhere.service`. It runs `bridge.py` on `127.0.0.1:8787`,
+starts on boot and restarts on failure.
+
+```bash
+sudo install -m 644 deploy/agent-everywhere.service /etc/systemd/system/agent-everywhere.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-everywhere.service
+systemctl status agent-everywhere.service
+journalctl -u agent-everywhere.service -f
+```
+
+For a one-off run without the service:
+
 ```bash
 python3 bridge.py --port 8787
 ```
@@ -26,11 +40,18 @@ curl -X DELETE localhost:8787/sessions/<id>
 The bridge listens on `127.0.0.1` only. For the phone it comes to the edge through Tailscale:
 
 ```bash
-tailscale serve --bg --https 8443 http://127.0.0.1:8787
+tailscale serve --bg --https 8445 http://127.0.0.1:8787
 ```
 
-That makes it reachable inside the tailnet at `https://opencode-server.tail310833.ts.net:8443`
-and not on the open internet. Funnel stays off.
+That makes it reachable inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
+and not on the open internet. Funnel stays off. Port 8443 stays with the Bewerbungen
+downloads.
+
+Check from a device in the tailnet:
+
+```bash
+curl https://opencode-server.tail310833.ts.net:8445/health
+```
 
 ## Services on the machine
 
