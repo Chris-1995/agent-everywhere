@@ -20,9 +20,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
   `GET /sessions`. Chat: `ListTemplate` with one `ConversationItem`, latest five messages
   (the template truncates at ten). Everything comes from the bridge.
-- Waiting for the answer: template `setLoading(true)` while pending, `invalidate()` when the
-  answer or an error arrives. `onGetTemplate` uses cached state only; the network runs in a
-  coroutine. No interim text messages.
+- Waiting: the template `setLoading(true)` while sessions or an answer are pending,
+  `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
+  false and the list is empty, so an empty screen is always loading. `onGetTemplate` uses
+  cached state only; the network runs in a coroutine. No interim text messages.
 - Voice: the host's reply affordance on `ConversationItem` delivers the recognised text to
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.

@@ -19,5 +19,8 @@ class AgentEverywhereCarAppService : CarAppService() {
 
 class SessionsScreen(carContext: CarContext) : Screen(carContext) {
     override fun onGetTemplate(): Template =
-        ListTemplate.Builder().setTitle("Sessions").build()
+        ListTemplate.Builder()
+            .setTitle("Sessions")
+            .setLoading(true)
+            .build()
 }
