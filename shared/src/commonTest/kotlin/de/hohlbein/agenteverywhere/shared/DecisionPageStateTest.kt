@@ -67,10 +67,12 @@ class DecisionPageStateTest {
         )
         val started = state.startSending(DecisionAction.SEND)
         val calls = mutableListOf<List<Any>>()
+        val answered = mutableMapOf<String, String>()
 
         val next = started.send("ses_x", DecisionAction.SEND) { id, questionId, optionId, end ->
             calls += listOf(id, questionId, optionId, end)
-            card.copy(answers = card.answers + (questionId to optionId))
+            answered[questionId] = optionId
+            card.copy(answers = answered.toMap())
         }
 
         val expected: List<List<Any>> = listOf(
