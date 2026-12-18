@@ -266,7 +266,9 @@ def get_card(sid: str) -> dict | None:
         card = json.loads(path.read_text())
     except json.JSONDecodeError:
         return None
-    return card if isinstance(card, dict) else None
+    if not isinstance(card, dict) or card.get("closed"):
+        return None
+    return card
 
 
 def set_card(sid: str, card: dict) -> dict:
@@ -406,6 +408,51 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
                 return self._send(400, {"error": "card must be an object with a questions list"})
             return self._send(200, set_card(parts[1], data))
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "decision":
+            sid = parts[1]
+            card = get_card(sid)
+            if card is None:
+                return self._send(404, {"error": "no card for session"})
+            data = data if isinstance(data, dict) else {}
+            question_id = data.get("question")
+            question = next((
+                q for q in card.get("questions") or []
+                if isinstance(q, dict) and q.get("id") == question_id
+            ), None)
+            if question is None:
+                return self._send(400, {"error": "unknown question"})
+            option_id = data.get("option")
+            option = next((
+                o for o in question.get("options") or []
+                if isinstance(o, dict) and o.get("id") == option_id
+            ), None)
+            if option is None:
+                return self._send(400, {"error": "unknown option"})
+            answers = card.get("answers")
+            if not isinstance(answers, dict):
+                answers = {}
+            if question_id in answers:
+                if answers[question_id] != option_id:
+                    return self._send(409, {"error": "question already answered"})
+            else:
+                sentence = (f"Decision: {question.get('label') or question_id}: "
+                            f"{option.get('label') or option_id}")
+                context = context_card(sid)
+                prompt = f"{context}\n\n{sentence}" if context else sentence
+                status, response = send_sentence(sid, prompt)
+                if status not in (200, 201):
+                    return self._send(status, {
+                        "accepted": False,
+                        "error": _error_text(response, "prompt failed"),
+                    })
+                answers[question_id] = option_id
+                card["answers"] = answers
+                set_card(sid, card)
+            if data.get("end"):
+                card["closed"] = True
+                set_card(sid, card)
+            return self._send(200, card)
 
         return self._send(404, {"error": "unknown path"})
 

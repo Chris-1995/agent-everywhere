@@ -45,6 +45,14 @@ stores it per session under the state directory and serves it at
 A missing card returns 404; a body that is not a JSON object with a `questions` list
 returns 400. Phone and head unit show the same card.
 
+Answers arrive at `POST /sessions/<id>/decision` as `{"question", "option", "end"}`.
+Unknown questions and options return 400, a missing or closed card returns 404. The first
+answer per question wins and is stored under `answers` in the card file. A new answer posts
+a prompt to opencode: the channel's context card, then `Decision: <question label>:
+<option label>`. The same answer again returns 200 without a prompt, a conflicting answer
+returns 409. `end: true` closes the card after the answer, so `GET /sessions/<id>/card` and
+further decisions return 404.
+
 ## Waiting
 
 Measured on the Pi: a short answer without tools 3.3 seconds, an answer with two looks at

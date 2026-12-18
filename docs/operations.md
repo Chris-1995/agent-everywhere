@@ -37,6 +37,7 @@ curl -X POST localhost:8787/sessions/<id>/channel -d '{"channel":"car"}'
 curl -X POST localhost:8787/sessions/<id>/card -d @card.json
 curl localhost:8787/sessions/<id>/card
 curl -H 'Accept-Encoding: gzip' localhost:8787/sessions/<id>/card
+curl -X POST localhost:8787/sessions/<id>/decision -d '{"question":"q1","option":"a","end":false}'
 curl -X DELETE localhost:8787/sessions/<id>
 ```
 
@@ -52,8 +53,16 @@ without reasoning parts:
 A failed turn, a failed call or a timeout returns a non-200 status with an `error` text.
 
 `GET /sessions/<id>/card` returns gzip when the request carries `Accept-Encoding: gzip`,
-plain JSON otherwise. A missing card returns 404, a body without a `questions` list
-returns 400.
+plain JSON otherwise. A missing or closed card returns 404, a body without a `questions`
+list returns 400.
+
+`POST /sessions/<id>/decision` answers a stored card. The body carries `question`,
+`option` and `end`. A missing or closed card returns 404, an unknown question or option
+returns 400. The first answer per question wins and is stored under `answers` in the card
+file: it posts a prompt with the channel's context card in front and a sentence
+`Decision: <question label>: <option label>`. The same answer again returns 200 without
+a prompt, a different option returns 409. With `end: true` the card is closed after the
+answer; later `GET .../card` and decisions return 404.
 
 ## Access from outside
 

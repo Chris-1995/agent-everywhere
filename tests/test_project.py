@@ -342,6 +342,116 @@ class BridgeHttpTest(unittest.TestCase):
         reloaded = _load_bridge(Path(self.tmp.name))
         self.assertEqual(reloaded.get_card("ses_x"), self.CARD)
 
+    def _decision_cli(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            if cmd[3].endswith("/prompt"):
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "msg_u"}}), "")
+            raise AssertionError(f"unexpected opencode call: {cmd}")
+
+        patcher = unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return seen
+
+    def test_decision_posts_prompt_with_context_card(self):
+        self.bridge.set_channel("ses_x", {"channel": "car"})
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        seen = self._decision_cli()
+
+        code, body = self._post_json(
+            "/sessions/ses_x/decision",
+            {"question": "q1", "option": "a", "end": False},
+        )
+
+        self.assertEqual(code, 200)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("/api/session/ses_x/prompt", seen[0])
+        text = json.loads(seen[0][-1])["text"]
+        self.assertTrue(text.startswith("[context card channel: car"))
+        self.assertIn("Decision: Which run?: Last night", text)
+        self.assertEqual(body["answers"], {"q1": "a"})
+
+    def test_repeated_decision_returns_200_without_prompt(self):
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        seen = self._decision_cli()
+        payload = {"question": "q1", "option": "a", "end": False}
+
+        first, _ = self._post_json("/sessions/ses_x/decision", payload)
+        second, _ = self._post_json("/sessions/ses_x/decision", payload)
+
+        self.assertEqual(first, 200)
+        self.assertEqual(second, 200)
+        self.assertEqual(len(seen), 1)
+
+    def test_conflicting_decision_returns_409_without_prompt(self):
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        seen = self._decision_cli()
+
+        first, _ = self._post_json(
+            "/sessions/ses_x/decision",
+            {"question": "q1", "option": "a", "end": False},
+        )
+        conflict, _ = self._post_json(
+            "/sessions/ses_x/decision",
+            {"question": "q1", "option": "b", "end": False},
+        )
+
+        self.assertEqual(first, 200)
+        self.assertEqual(conflict, 409)
+        self.assertEqual(len(seen), 1)
+
+    def test_decision_with_end_closes_card(self):
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        seen = self._decision_cli()
+
+        code, _ = self._post_json(
+            "/sessions/ses_x/decision",
+            {"question": "q1", "option": "a", "end": True},
+        )
+        card_code, _, _ = self._get_card("ses_x")
+        later, _ = self._post_json(
+            "/sessions/ses_x/decision",
+            {"question": "q1", "option": "b", "end": False},
+        )
+
+        self.assertEqual(code, 200)
+        self.assertEqual(card_code, 404)
+        self.assertEqual(later, 404)
+        self.assertEqual(len(seen), 1)
+
+    def test_decision_unknown_question_or_option_returns_400(self):
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        seen = self._decision_cli()
+
+        unknown_question, _ = self._post_json(
+            "/sessions/ses_x/decision",
+            {"question": "nope", "option": "a", "end": False},
+        )
+        unknown_option, _ = self._post_json(
+            "/sessions/ses_x/decision",
+            {"question": "q1", "option": "nope", "end": False},
+        )
+
+        self.assertEqual(unknown_question, 400)
+        self.assertEqual(unknown_option, 400)
+        self.assertEqual(seen, [])
+
+    def test_decision_without_card_returns_404(self):
+        seen = self._decision_cli()
+
+        code, _ = self._post_json(
+            "/sessions/ses_none/decision",
+            {"question": "q1", "option": "a", "end": False},
+        )
+
+        self.assertEqual(code, 404)
+        self.assertEqual(seen, [])
+
 
 class KnowledgeSearchTest(unittest.TestCase):
     def _server(self, name: str):
