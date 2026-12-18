@@ -35,6 +35,16 @@ The card is chosen when a session starts or resumes, not guessed from sensors. I
 a small file next to the session, because opencode has no field of its own for it. When a
 sentence is sent, the bridge puts the card in front of it.
 
+## Decision card
+
+For a decision the agent posts a card as JSON to `POST /sessions/<id>/card`. The bridge
+stores it per session under the state directory and serves it at
+`GET /sessions/<id>/card`, gzip-encoded when the request carries
+`Accept-Encoding: gzip`. The card has `title`, `subtitle` and `questions[]`, each with
+`id`, `label`, `options[]` (`id`, `label`, optional `hint`) and optional `recommended`.
+A missing card returns 404; a body that is not a JSON object with a `questions` list
+returns 400. Phone and head unit show the same card.
+
 ## Waiting
 
 Measured on the Pi: a short answer without tools 3.3 seconds, an answer with two looks at
