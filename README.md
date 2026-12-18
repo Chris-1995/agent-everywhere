@@ -16,7 +16,7 @@ app, and the project knowledge.
 | Reading the answer | open, see `docs/opencode-api.md` |
 | Speech recognition and voice on the Pi | planned, Vosk and Piper |
 | App (Kotlin, Compose Multiplatform) | skeleton, debug APK workflow (not yet run) |
-| Car module (Android Auto, templates) | skeleton |
+| Car module (Android Auto, templates) | session list from the bridge, chat stub |
 | Documentation with MCP server | present, `docs/` and `tools/mcp/` |
 
 ## Layout

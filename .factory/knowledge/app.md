@@ -34,13 +34,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
-  `GET /sessions`. Chat: `ListTemplate` with one `ConversationItem`, latest five messages
+  `GET /sessions`. Selecting one pushes `ChatScreen`, a stub `ListTemplate` with one `Row`
+  in this slice; the chat plan is one `ConversationItem` with the latest five messages
   (the template truncates at ten). Everything comes from the bridge.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`). `buildSessionListTemplate`
   takes sessions, a loading flag, an optional error text and an `onSelected` callback: it
   shows loading while loading, a hint row for an empty or failed load, otherwise a
-  selectable `ItemList` whose selection pushes `ChatScreen` (stub row until chat is built).
+  selectable `ItemList` whose selection pushes `ChatScreen`.
   Previews take up to five non-blank messages, otherwise one `No messages yet`.
 - `SessionsScreen` loads sessions plus histories (`limit = 10`, history limit 5) off the
   main thread with `CoroutineScope(SupervisorJob() + Dispatchers.IO)` (dependency
