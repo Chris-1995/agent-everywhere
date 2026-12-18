@@ -3,7 +3,6 @@ package de.hohlbein.agenteverywhere
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 
 class MainActivity : ComponentActivity() {
@@ -11,7 +10,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val sessionId = intent.getStringExtra("session_id")
         setContent {
-            MaterialTheme {
+            AgentEverywhereTheme {
                 DecisionPage(
                     sessionId = sessionId,
                     client = HttpBridgeClient(),

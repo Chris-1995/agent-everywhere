@@ -32,6 +32,8 @@ OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
 TIMEOUT = 30
 WAIT_TIMEOUT = 120
 
+SESSION_KINDS = ("general", "decision", "work", "factory")
+
 CHANNELS = {
     "notebook": {
         "label": "Notebook, treadmill",
@@ -89,6 +91,23 @@ def _api(*args: str, body: dict | None = None,
         return status, raw
 
 
+def session_kind(sid: str, session: dict) -> str:
+    """Icon kind for the session list.
+
+    An open decision card makes it "decision". Otherwise the opencode agent name
+    is used when it is one of the four kinds; unknown or missing names fall back
+    to "general".
+    """
+    if get_card(sid) is not None:
+        return "decision"
+    agent = session.get("agent")
+    if isinstance(agent, str):
+        agent = agent.strip().lower()
+        if agent in SESSION_KINDS:
+            return agent
+    return "general"
+
+
 def list_sessions(limit: int = 20) -> list[dict]:
     status, data = _api("GET", "/api/session")
     if status != 200 or not isinstance(data, dict):
@@ -98,12 +117,14 @@ def list_sessions(limit: int = 20) -> list[dict]:
     result = []
     for s in raw[:limit]:
         ts = s.get("time") or {}
+        sid = s.get("id") or ""
         result.append({
             "id": s.get("id"),
             "title": s.get("title") or "(untitled)",
             "agent": s.get("agent"),
+            "kind": session_kind(sid, s),
             "updated": ts.get("updated"),
-            "channel": get_channel(s.get("id", "")).get("channel"),
+            "channel": get_channel(sid).get("channel"),
         })
     return result
 

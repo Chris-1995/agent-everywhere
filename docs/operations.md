@@ -51,6 +51,8 @@ without reasoning parts:
 ```
 
 A failed turn, a failed call or a timeout returns a non-200 status with an `error` text.
+`GET /sessions` adds `kind` (`general`, `decision`, `work`, `factory`) to each session
+using the rule in `design.md`.
 
 `GET /sessions/<id>/card` returns gzip when the request carries `Accept-Encoding: gzip`,
 plain JSON otherwise. A missing or closed card returns 404, a body without a `questions`

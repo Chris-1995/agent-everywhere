@@ -15,7 +15,15 @@ class HttpBridgeClient(
         return (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val id = item.optString("id")
-            if (id.isEmpty()) null else Session(id, item.optString("title", "(untitled)"))
+            if (id.isEmpty()) {
+                null
+            } else {
+                Session(
+                    id = id,
+                    title = item.optString("title", "(untitled)"),
+                    kind = SessionKind.fromWire(optionalString(item, "kind")),
+                )
+            }
         }
     }
 

@@ -69,3 +69,12 @@ recognition, no cached answers.
   `bin/download-link`; bridge runs as systemd service `agent-everywhere.service`
   on `127.0.0.1:8787` behind `tailscale serve` HTTPS port 8445
   (`https://opencode-server.tail310833.ts.net:8445`), fixed in the app.
+
+- Design system (#30, 2026-12-18): `design/agent-everywhere/` (`tokens.json` as truth)
+  is the design source for phone and car. `shared/DesignTokens.kt` mirrors it and the
+  Python tests fail on drift; `app` builds `AgentEverywhereTheme` from it, the launcher
+  is the adaptive icon from the design assets. Session kind (`general`, `decision`,
+  `work`, `factory`) is derived by the bridge (`decision` for an open card, else the
+  agent name, else `general`) and maps to the four session icons in one shared mapping.
+  Car templates use token colours on icon tint where the API allows; the host draws
+  the rest. Status tokens `success`/`warning`/`danger` are ready for #28.
