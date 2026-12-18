@@ -37,8 +37,8 @@ The first slice is two surfaces:
 |---|---|
 | Bridge (`bridge.py`, `agent-everywhere.service`) | Running on the Pi and reachable inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`: sessions, channel card, history, send and wait for the answer, decision cards and answers; see `docs/operations.md` |
 | App (`shared`, `app`, `car`) | Gradle modules in place. Debug APK built in GitHub Actions, signed with a fixed key, at `https://opencode-server.tail310833.ts.net:8446/agent-everywhere.apk` |
-| Car module | Session list as `ConversationItem`s in a `ListTemplate` with loading, empty and error states; chat screen is still a placeholder |
-| In progress | Car chat and voice reply, messaging notifications, decision list, persistent bridge and VPN status; phone decision page |
+| Car module | Session list and chat as `ConversationItem`s in a `ListTemplate` with loading, empty and error states; chat shows the latest five messages, sends the reply text unchanged and shows loading while the answer is pending |
+| In progress | Car messaging notifications, decision list, persistent bridge and VPN status |
 | Speech | Not built. The car slice uses Android Auto's own voice input and read-out; Vosk and Piper on the Pi are planned for the other channels |
 | Knowledge | `docs/` with an MCP search (`tools/mcp/`); `.factory/knowledge/` is the condensed copy for software factory runs |
 

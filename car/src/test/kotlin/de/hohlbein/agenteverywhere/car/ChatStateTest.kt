@@ -15,7 +15,7 @@ import org.junit.Test
 
 private class FakeBridgeClient(
     var historyResult: () -> List<Message> = { emptyList() },
-    var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2)) },
+    var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
 ) : BridgeClient {
     val said = mutableListOf<String>()
     var onSay: () -> Unit = {}
@@ -100,6 +100,29 @@ class ChatStateTest {
             state.messages!!.map { it.role },
         )
         assertEquals("Answer", state.messages!!.last().text)
+        assertEquals(3L, state.messages!!.last().time)
+    }
+
+    @Test
+    fun keepsOnlyTheLatestFiveMessages() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = {
+                val turn = it.removePrefix("msg")
+                Reply("Answer $turn", Message("user", it, 10L), 20L)
+            },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        repeat(3) { state.send("msg$it") }
+
+        assertEquals(5, state.messages!!.size)
+        assertEquals(
+            listOf("Answer 0", "msg1", "Answer 1", "msg2", "Answer 2"),
+            state.messages!!.map { it.text },
+        )
+        assertEquals(listOf(20L, 10L, 20L, 10L, 20L), state.messages!!.map { it.time })
     }
 
     @Test

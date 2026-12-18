@@ -162,6 +162,7 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body, {
             "accepted": True,
             "answer": "Hi there",
+            "time": 2000,
             "user": {"text": "[context card channel: car | inputs: microphone:narrowband"
                              " | outputs: speaker | rules: at most two sentences;"
                              " no lists, no tables; ask only when needed]\n\nhello",
@@ -173,6 +174,31 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(seen[1][0][3], "/api/experimental/session/ses_x/wait")
         self.assertGreaterEqual(seen[1][1], 120)
         self.assertEqual(seen[2][0][3], "/api/session/ses_x/message?order=asc&limit=50")
+
+    def test_say_without_assistant_time_returns_zero(self):
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                user = {"id": "msg_u", "type": "user", "text": "hello"}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user", "payload": {"text": "hello"}},
+                {"id": "msg_a", "type": "assistant",
+                 "content": [{"type": "text", "text": "Hi"}]},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {
+            "accepted": True,
+            "answer": "Hi",
+            "time": 0,
+            "user": {"text": "hello", "time": None},
+        })
 
     def test_say_failed_turn_returns_non_200(self):
         def run(cmd, **kwargs):

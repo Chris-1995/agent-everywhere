@@ -15,4 +15,5 @@ data class Message(
 data class Reply(
     val answer: String,
     val user: Message,
+    val time: Long = 0,
 )
