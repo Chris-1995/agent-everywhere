@@ -5,10 +5,10 @@ import androidx.car.app.messaging.model.CarMessage
 import androidx.car.app.messaging.model.ConversationCallback
 import androidx.car.app.messaging.model.ConversationItem
 import androidx.car.app.model.CarText
-import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.SessionKind
 
@@ -30,25 +30,27 @@ fun buildChatTemplate(
     onReply: (String) -> Unit = {},
     kind: SessionKind = SessionKind.GENERAL,
     context: Context? = null,
+    status: ConnectionStatus = ConnectionStatus(),
 ): ListTemplate {
-    if (loading) return loadingTemplate(title)
+    if (loading) return loadingTemplate(title, status, context)
     val turns = recentMessages(messages).map(::carMessage)
     val list = ItemList.Builder()
-        .addItem(
-            conversationItem(
-                sessionId,
-                title,
-                turns.ifEmpty { listOf(placeholderMessage()) },
-                onReply,
-                kind,
-                context,
-            ),
-        )
+    statusRows(status).forEach { list.addItem(it) }
+    list.addItem(
+        conversationItem(
+            sessionId,
+            title,
+            turns.ifEmpty { listOf(placeholderMessage()) },
+            onReply,
+            kind,
+            context,
+        ),
+    )
     if (error != null) {
         list.addItem(Row.Builder().setTitle(error).build())
     }
     return ListTemplate.Builder()
-        .setHeader(Header.Builder().setTitle(title).build())
+        .setHeader(statusHeader(title, status, context))
         .setSingleList(list.build())
         .build()
 }

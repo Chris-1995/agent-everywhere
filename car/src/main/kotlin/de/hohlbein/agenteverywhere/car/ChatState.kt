@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
 import de.hohlbein.agenteverywhere.shared.sendReply
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,19 +19,26 @@ class ChatState(
         private set
     var error: String? = null
         private set
+    var unreachable: Boolean = false
+        private set
+    var loaded: Boolean = false
+        private set
 
     val loading: Boolean get() = messages == null || waiting
 
     suspend fun load() {
-        val loaded = withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
             runCatching { client.history(sessionId, limit = CHAT_TURNS) }
         }
-        loaded.onSuccess {
+        result.onSuccess {
             messages = it.takeLast(CHAT_TURNS)
             error = null
+            unreachable = false
+            loaded = true
         }.onFailure {
             messages = emptyList()
             error = it.message ?: FALLBACK_ERROR
+            unreachable = it.isBridgeUnreachable()
         }
     }
 
@@ -47,8 +55,10 @@ class ChatState(
                 reply.user,
                 Message("assistant", reply.answer, reply.time),
             )).takeLast(CHAT_TURNS)
+            unreachable = false
         }.onFailure {
             error = it.message ?: FALLBACK_ERROR
+            unreachable = it.isBridgeUnreachable()
         }
         waiting = false
         onChanged()

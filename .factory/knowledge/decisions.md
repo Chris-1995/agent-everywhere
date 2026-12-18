@@ -78,3 +78,19 @@ recognition, no cached answers.
   agent name, else `general`) and maps to the four session icons in one shared mapping.
   Car templates use token colours on icon tint where the API allows; the host draws
   the rest. Status tokens `success`/`warning`/`danger` are ready for #28.
+
+- Connection status (#28, 2026-12-18): bridge and VPN indicators sit in the header end
+  actions on the sessions, chat and decision list. Header end actions stay icon-only (the
+  Car App Library action strip allows at most one titled action and labels would squeeze
+  the screen title); the offline text is a status row at the top of the list, the
+  compromise the issue allows. `shared/ConnectionStatus.kt` models bridge
+  `CONNECTED`/`CHECKING`/`OFFLINE` and VPN `CONNECTED`/`OFFLINE`; a missing VPN transport
+  forces both offline. A failed session load no longer adds a "Could not reach the bridge"
+  row; unreachable shows `Bridge offline`, while a reachable bridge HTTP error
+  (`BridgeResponseException`) keeps the bridge connected and shows its failure row. Only
+  transport failures mark the bridge offline. VPN changes arrive through a default network
+  callback that calls `invalidate()` and retries on VPN return when a screen is not loaded
+  or still has a stale offline flag from a failed send or decision. Compromise (#28
+  round 3): the car host renders header action icons statically and never starts an
+  `Animatable` drawable, so the checking bridge stays a static amber glyph (broken deck)
+  instead of pulsing.

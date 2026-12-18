@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.BridgeResponseException
 import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.DecisionOption
 import de.hohlbein.agenteverywhere.shared.DecisionQuestion
@@ -77,6 +78,38 @@ class DecisionStateTest {
         assertFalse(state.closed)
         assertEquals(testCard, state.card)
         assertNull(state.error)
+        assertFalse(state.unreachable)
+        assertTrue(state.loaded)
+    }
+
+    @Test
+    fun loadTransportErrorMarksBridgeUnreachable() = runBlocking {
+        val client = DecisionFakeClient(
+            cardResult = { throw IOException("Bridge down") },
+        )
+        val state = DecisionState(client, "ses_x")
+
+        state.load()
+
+        assertEquals("Bridge down", state.error)
+        assertTrue(state.unreachable)
+        assertFalse(state.loaded)
+        assertFalse(state.loading)
+    }
+
+    @Test
+    fun loadHttpErrorKeepsBridgeReachable() = runBlocking {
+        val client = DecisionFakeClient(
+            cardResult = { throw BridgeResponseException(409, "card busy") },
+        )
+        val state = DecisionState(client, "ses_x")
+
+        state.load()
+
+        assertEquals("card busy", state.error)
+        assertFalse(state.unreachable)
+        assertFalse(state.loaded)
+        assertFalse(state.loading)
     }
 
     @Test
@@ -158,6 +191,26 @@ class DecisionStateTest {
     }
 
     @Test
+    fun reloadAfterFailedSelectionClearsStaleUnreachable() = runBlocking {
+        val client = DecisionFakeClient(
+            cardResult = { testCard },
+            decisionResult = { _, _, _ -> throw IOException("Bridge down") },
+        )
+        val state = DecisionState(client, "ses_x")
+        state.load()
+        state.select("q1", "a")
+        assertTrue(state.loaded)
+        assertTrue(state.unreachable)
+
+        assertTrue(shouldReloadOnVpnReconnect(true, state.loaded, state.unreachable))
+        state.load()
+
+        assertFalse(state.unreachable)
+        assertTrue(state.loaded)
+        assertEquals(testCard, state.card)
+    }
+
+    @Test
     fun failureShowsErrorAndKeepsCard() = runBlocking {
         val client = DecisionFakeClient(
             decisionResult = { _, _, _ -> throw IOException("Bridge down") },
@@ -168,6 +221,7 @@ class DecisionStateTest {
         state.select("q1", "a")
 
         assertEquals("Bridge down", state.error)
+        assertTrue(state.unreachable)
         assertFalse(state.sending)
         assertFalse(state.closed)
         assertNull(state.card!!.answers["q1"])

@@ -30,10 +30,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   calls `GET /sessions?limit=N`, `GET /sessions/<id>/history?limit=N`,
   `POST /sessions/<id>/say` with `{"text": text}` unchanged, `GET /sessions/<id>/card` and
   `POST /sessions/<id>/decision`. `say` parses `answer`, `time` and `user`; a non-2xx
-  `error` field becomes the `IOException` message. A 404 from card or decision returns
-  `null` (closed/missing card), other non-2xx throws `IOException`. `sessionsWithMessages`
-  fills each session with its latest history messages and falls back to an empty list on
-  error.
+  `error` field becomes the `BridgeResponseException` message (with its HTTP `status`); a 404
+  from card or decision returns `null` (closed/missing card), other non-2xx throws
+  `BridgeResponseException`; transport failures stay `IOException`. `isBridgeUnreachable()`
+  in shared `BridgeClient.kt` treats everything except `BridgeResponseException` as
+  unreachable. `sessionsWithMessages` fills each session with its latest history messages
+  and falls back to an empty list on error.
 - Shared unit tests live in `shared/src/commonTest/kotlin/...` with `kotlin("test")` and
   run in CI as `gradle :shared:testDebugUnitTest --no-daemon`; they cover
   `DecisionPageState` mapping and decision call arguments.
@@ -146,6 +148,38 @@ Application ID: `de.hohlbein.agenteverywhere`.
   an optional "Send and end" row when an answer exists, and an error row; answered questions
   are filtered out. `DecisionScreen` pops itself on a closed card and calls `SessionsScreen`
   `reload()` so the session list picks up the new kind (a 404 card disappears).
+- Connection status (#28): `shared/ConnectionStatus.kt` holds `BridgeStatus`
+  (`CONNECTED`, `CHECKING`, `OFFLINE`), `VpnStatus` (`CONNECTED`, `OFFLINE`) and
+  `ConnectionStatus` with the labels `Bridge offline` / `VPN offline`, `bridgePulses` for
+  `CHECKING`, and `ConnectionStatus.of(bridge, vpnConnected)` where a missing VPN forces
+  both offline. `car/CarStatus.kt` builds the header with two icon-only end actions
+  (bridge arch, VPN shield; slash drawables offline; `CarTheme` success/warning/danger
+  tints; the checking bridge uses the static `ic_status_bridge_checking` glyph with a
+  broken deck because the car host renders header action icons statically and never starts
+  an `Animatable` drawable, so the amber icon does not pulse on the host; recorded as the
+  compromise for #28) and prepends offline status rows to the list, because Android Auto
+  header end actions cannot show two labelled indicators; the screen title stays
+  untouched.
+  `car/VpnWatcher.kt` checks `NetworkCapabilities.TRANSPORT_VPN` on the active network and
+  registers a default network callback that calls `invalidate()` on change; the car
+  manifest declares `ACCESS_NETWORK_STATE`. `SessionsScreen` drops the error row for an
+  unreachable bridge: a transport-failed load leaves `sessions` empty with bridge `OFFLINE`,
+  the status row shows `Bridge offline`, and `error` stays `null`; a reachable bridge HTTP
+  error (`BridgeResponseException`) keeps the bridge `CONNECTED` and passes its message as
+  `error` to `buildSessionListTemplate`, which shows that failure row instead of
+  `No sessions` (chat/decision keep their error row). `ChatState` and `DecisionState` track
+  `unreachable` (only transport failures from `isBridgeUnreachable()`) and `loaded`; the
+  screens derive `BridgeStatus` from those flags, not from any `error`. `VpnWatcher` passes
+  the new connected state to its callback; `shouldReloadOnVpnReconnect(connected, loaded,
+  unreachable)` triggers a retry on VPN reconnect when the screen is not loaded or still
+  carries a stale `unreachable` flag from a failed send or decision, so the reload clears it
+  (sessions `reload()`, chat/decision `load()`, without replaying the failed request); then
+  the screen calls `invalidate()`. Unit tests: `shared/ConnectionStatusTest.kt`,
+  `shared/BridgeClientTest.kt`, `car/CarStatusTest.kt`, `car/ChatStateTest.kt`,
+  `car/DecisionStateTest.kt` cover header actions, tints, offline rows, the static
+  checking glyph and the reconnect retry rule for connected, checking, bridge-offline and
+  vpn-offline; a plain
+  `ContextWrapper` test context lets `IconCompat` build resource icons in JVM tests.
 
 ## Phone (Compose Multiplatform)
 

@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DecisionCard
+import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -19,6 +20,10 @@ class DecisionState(
         private set
     var error: String? = null
         private set
+    var unreachable: Boolean = false
+        private set
+    var loaded: Boolean = false
+        private set
     var closed: Boolean = false
         private set
     private var lastAnswer: Pair<String, String>? = null
@@ -33,11 +38,13 @@ class DecisionState(
     val canEnd: Boolean get() = !closed && !sending && currentAnswer != null
 
     suspend fun load() {
-        val loaded = withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
             runCatching { client.card(sessionId) }
         }
-        loaded.onSuccess { loadedCard ->
+        result.onSuccess { loadedCard ->
             card = loadedCard
+            unreachable = false
+            loaded = true
             if (loadedCard == null || loadedCard.closed) {
                 closed = true
             } else {
@@ -45,6 +52,7 @@ class DecisionState(
             }
         }.onFailure {
             error = it.message ?: FALLBACK_ERROR
+            unreachable = it.isBridgeUnreachable()
         }
         loading = false
     }
@@ -66,8 +74,10 @@ class DecisionState(
                 lastAnswer = questionId to optionId
                 error = null
             }
+            unreachable = false
         }.onFailure {
             error = it.message ?: FALLBACK_ERROR
+            unreachable = it.isBridgeUnreachable()
         }
         sending = false
     }
@@ -87,8 +97,10 @@ class DecisionState(
                 card = updated.copy(answers = updated.answers + (questionId to optionId))
                 closed = true
             }
+            unreachable = false
         }.onFailure {
             error = it.message ?: FALLBACK_ERROR
+            unreachable = it.isBridgeUnreachable()
         }
         sending = false
     }

@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.BridgeResponseException
 import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Reply
@@ -54,6 +55,8 @@ class ChatStateTest {
         assertFalse(state.loading)
         assertEquals(listOf("Hello"), state.messages!!.map { it.text })
         assertNull(state.error)
+        assertFalse(state.unreachable)
+        assertTrue(state.loaded)
     }
 
     @Test
@@ -68,6 +71,22 @@ class ChatStateTest {
         assertFalse(state.loading)
         assertEquals("Bridge down", state.error)
         assertEquals(emptyList<Message>(), state.messages)
+        assertTrue(state.unreachable)
+        assertFalse(state.loaded)
+    }
+
+    @Test
+    fun loadHttpErrorKeepsBridgeReachable() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { throw BridgeResponseException(502, "model unavailable") },
+        )
+        val state = ChatState(client, "ses_one")
+
+        state.load()
+
+        assertEquals("model unavailable", state.error)
+        assertFalse(state.unreachable)
+        assertFalse(state.loaded)
     }
 
     @Test
@@ -140,6 +159,42 @@ class ChatStateTest {
         assertEquals(listOf(true, false), changed)
         assertFalse(state.waiting)
         assertEquals("Bridge down", state.error)
+        assertTrue(state.unreachable)
         assertEquals(listOf("Hello"), state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun reloadAfterFailedSendClearsStaleUnreachable() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { throw IOException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+        state.send("Are you there?")
+        assertTrue(state.loaded)
+        assertTrue(state.unreachable)
+
+        assertTrue(shouldReloadOnVpnReconnect(true, state.loaded, state.unreachable))
+        state.load()
+
+        assertFalse(state.unreachable)
+        assertTrue(state.loaded)
+        assertEquals(listOf("Hello"), state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun sendHttpErrorDoesNotMarkBridgeOffline() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { throw BridgeResponseException(502, "model unavailable") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Are you there?")
+
+        assertEquals("model unavailable", state.error)
+        assertFalse(state.unreachable)
     }
 }

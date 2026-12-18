@@ -5,10 +5,10 @@ import androidx.car.app.messaging.model.CarMessage
 import androidx.car.app.messaging.model.ConversationCallback
 import androidx.car.app.messaging.model.ConversationItem
 import androidx.car.app.model.CarText
-import androidx.car.app.model.Header
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 
@@ -24,29 +24,35 @@ fun buildSessionListTemplate(
     sessions: List<BridgeSession>,
     loading: Boolean = false,
     error: String? = null,
+    status: ConnectionStatus = ConnectionStatus(),
     onSelected: (BridgeSession) -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
-    if (loading) return loadingTemplate(SESSIONS_TITLE)
+    if (loading) return loadingTemplate(SESSIONS_TITLE, status, context)
+    val offlineRows = statusRows(status)
     if (sessions.isEmpty()) {
-        val hint = error ?: "No sessions"
+        val list = ItemList.Builder()
+        if (offlineRows.isEmpty()) {
+            list.addItem(Row.Builder().setTitle(error ?: "No sessions").build())
+        } else {
+            offlineRows.forEach { list.addItem(it) }
+        }
         return ListTemplate.Builder()
-            .setHeader(Header.Builder().setTitle(SESSIONS_TITLE).build())
-            .setSingleList(
-                ItemList.Builder()
-                    .addItem(Row.Builder().setTitle(hint).build())
-                    .build(),
-            )
+            .setHeader(statusHeader(SESSIONS_TITLE, status, context))
+            .setSingleList(list.build())
             .build()
     }
     val list = ItemList.Builder()
         .setOnSelectedListener { index ->
-            sessions.getOrNull(index)?.let(onSelected)
+            sessions.getOrNull(index - offlineRows.size)?.let(onSelected)
         }
-        .apply { sessions.forEach { addItem(conversationItem(it, context)) } }
+        .apply {
+            offlineRows.forEach { addItem(it) }
+            sessions.forEach { addItem(conversationItem(it, context)) }
+        }
         .build()
     return ListTemplate.Builder()
-        .setHeader(Header.Builder().setTitle(SESSIONS_TITLE).build())
+        .setHeader(statusHeader(SESSIONS_TITLE, status, context))
         .setSingleList(list)
         .build()
 }
