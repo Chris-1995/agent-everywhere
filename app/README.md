@@ -1,25 +1,29 @@
 # The app
 
-Status: skeleton. The Gradle modules are in place and GitHub Actions is set up to build a
-debug APK; see `docs/operations.md` for the build and install path and what is verified.
+Status: skeleton in progress. The Gradle project has the three modules below; GitHub
+Actions builds a signed debug APK. `docs/operations.md` describes the build, the signing
+key and the install path.
 
-## What goes in
+## Modules
 
-**Shared (Android and desktop)**
+- `shared` (Kotlin Multiplatform): models, the bridge HTTP client and shared state.
+- `app` (Compose Multiplatform): the phone UI; desktop later. The first slice is the
+  decision page rendered from a card.
+- `car` (Android library): `CarAppService`, screens and template builders. It depends on
+  `shared`, never on Compose.
 
-- session list with title, time, channel
-- chat view of the selected session
-- talk button: hold, speak, release
-- channel choice: microphone, camera, output
-- connection to the bridge on the Pi over HTTP
+## In the car (Android Auto)
 
-**Android only**
-
-- car module with the Android for Cars App Library
-- category `androidx.car.app.category.MESSAGING`
-- `ConversationItem` per session in a `ListTemplate`
-- replies by voice through `RemoteInput`
-- notifications in `MessagingStyle` so Android Auto accepts them
+- Category `androidx.car.app.category.MESSAGING`, minimum Car API level 7.
+- Session list: a `ListTemplate` with one `ConversationItem` per session; the latest
+  messages come from the bridge history endpoint.
+- Chat: a `ConversationItem` in a `ListTemplate`; the template shows its loading state while
+  the answer is pending and is refreshed with `invalidate()` once it arrives. The host's
+  reply affordance delivers the recognised text to `ConversationCallback.onTextReply`.
+- Notifications: `MessagingStyle` notifications with a reply `Action` and `RemoteInput` are
+  required by the messaging category; both paths call the same shared send function.
+- Decisions: `ListTemplate` rows built from the card, answered through the decision
+  endpoint.
 
 ## Why the car module cannot be shared
 
@@ -33,6 +37,8 @@ against the same HTTP connection.
 - Kotlin with Compose Multiplatform (E8)
 - install the package directly, no store (E10)
 - build on GitHub Actions (E9)
+- one source, two renderers: the phone page and the car list render the same card
+  (`docs/decisions.md`, #3)
 
 ## What the app needs from the bridge
 
@@ -40,8 +46,11 @@ against the same HTTP connection.
 |---|---|
 | `GET /sessions` | list |
 | `POST /sessions` | new session, title from the first sentence |
-| `POST /sessions/<id>/say` | send a sentence |
+| `POST /sessions/<id>/say` | send a sentence and wait for the answer |
 | `GET /sessions/<id>/history` | recent messages of a session |
+| `POST /sessions/<id>/card` | store a decision card (agent side) |
+| `GET /sessions/<id>/card` | read the decision card (gzip on request) |
+| `POST /sessions/<id>/decision` | answer a question on the card; `end` closes it |
 | `GET /sessions/<id>/channel` | read the channel |
 | `POST /sessions/<id>/channel` | set the channel |
 | `DELETE /sessions/<id>` | delete the session |
