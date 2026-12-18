@@ -1,0 +1,54 @@
+# opencode service and bridge API
+
+## opencode service
+
+Runs on `127.0.0.1:49374`. `/api/...` needs a login; `opencode api` carries it and costs
+0.4 to 0.5 s per call. `GET /openapi.json` is the truth.
+
+- `POST /api/session` with `{"title","agent"}` creates a session (0.5 s).
+- `GET /api/session`, `GET /api/session/<id>`, `DELETE /api/session/<id>`.
+- `POST /api/session/<id>/prompt` with `{"text"}` (0.45 s) stores the user message and starts
+  the turn; the response is the stored user message, not the answer.
+- `POST /api/experimental/session/<id>/wait` blocks until the agent is idle (0.44 s when
+  already idle, 1.13 s for a short turn, 8.5 s for a turn with `sleep 5`).
+- `GET /api/session/<id>/message?order=asc&limit=50` returns the history. User messages have
+  `type: "user"` and `text`. Assistant messages have `content[]`: parts of `type` `reasoning`,
+  `text`, `tool`; the answer is the join of `text` of the parts with `type == "text"`.
+- `GET /api/session/<id>/message?type=idle&limit=1` gives the idle message with
+  `time.created` and `outcome` (`succeeded`, `failed`, `interrupted`).
+- `POST /api/session/<id>/generate` is transient, writes nothing into the history, and
+  returns an empty `data.text` whenever the model calls a tool. Do not use it for a turn.
+- `time.busy` is an epoch-ms timestamp of the last run's start, never cleared. Use `wait`,
+  `time.idle` or the idle message instead.
+- `opencode run` takes about 40 s to start; not a path for speech.
+- The CLI writes its status line (`HTTP 404 Not Found`) to stderr; a client must read stderr
+  and the exit code. Issue #7 fixes this in the bridge.
+
+Measured on the Pi (2026-12-08): prompt 0.47 to 0.50 s (2.31 s on a fresh session), history
+0.44 to 0.56 s, wait 0.44 s idle / 1.13 s short turn, end-to-end short turn 2.48 s, a
+knowledge-base question about 30 s.
+
+## Bridge (`bridge.py`, Python standard library, port 8787)
+
+State lives under `~/.local/share/agent-everywhere/` (override with
+`AGENT_EVERYWHERE_STATE`); one JSON file per session holds the channel card.
+
+Existing routes:
+
+- `GET /health`
+- `GET /sessions?limit=N`
+- `POST /sessions` with `{"title","channel","device","agent"}`
+- `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
+- `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
+  `/api/session/<id>/prompt`. Issue #9 makes it wait and return the answer.
+- `DELETE /sessions/<id>`
+
+Planned in the build queue:
+
+- `GET /sessions/<id>/history?limit=N` (#8)
+- `POST /sessions/<id>/card`, `GET /sessions/<id>/card` with gzip on request (#10)
+- `POST /sessions/<id>/decision` (#11)
+
+Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via
+`tailscale serve`; no extra login. Port 8443 belongs to the Bewerbungen downloads. The
+`agent-everywhere.service` unit keeps the bridge running on the Pi.

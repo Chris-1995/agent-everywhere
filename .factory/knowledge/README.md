@@ -1,29 +1,25 @@
-# Project knowledge
+# agent-everywhere — project knowledge
 
-## Stack
+Agent Everywhere brings the owner's own opencode agent to wherever the owner is: at the
+desk, on the phone, and in the car through Android Auto. The agent stays the same; only the
+channel changes. One installation, one person.
 
-- Bridge: Python 3, standard library only (`http.server`, `subprocess`).
-- Knowledge tool: small MCP server in `tools/mcp/server.py`, also standard library.
-- App: planned Kotlin with Compose Multiplatform, not present yet.
+This repository holds the layer between the device and the opencode service on the
+Raspberry Pi: the Python bridge (`bridge.py`), the project docs (`docs/`), a small MCP
+search (`tools/mcp/`), and from this slice on the Kotlin app modules `shared`, `app`, `car`.
 
-## Checks
+The condensed knowledge for factory runs lives here:
 
-From the repository root:
+- `decisions.md` — settled decisions and why.
+- `api.md` — opencode service API, field paths, timing numbers, bridge contract.
+- `app.md` — app modules, Android Auto templates, voice path, build and test setup.
 
-```bash
-python3 -m py_compile bridge.py tools/mcp/server.py
-python3 -m unittest discover -s tests -v
-python3 tools/mcp/server.py --search "context card" > /dev/null
-```
+The long form lives in `docs/`; `STRATEGY.md` is the vision and wins when a ticket conflicts.
+Everything committed is in English. Python is standard library only.
 
-CI runs the same commands in `.github/workflows/check.yml`.
+Checks in the repo:
 
-## Conventions
+    python3 -m py_compile bridge.py tools/mcp/server.py
+    python3 -m unittest discover -s tests -v
 
-- `opencode api` writes the HTTP status line (`HTTP 404 Not Found`) to stderr and the body
-  to stdout. Exit code is non-zero on errors. `bridge._api` reads stderr first.
-- Project documentation lives under `docs/` and is searchable through the MCP server.
-  `docs/opencode-api.md` and `docs/opencode-answers.md` hold measured service behaviour.
-- Bridge state defaults to `~/.local/share/agent-everywhere`, overridable with
-  `AGENT_EVERYWHERE_STATE`.
-- Tests load `bridge.py` via `importlib` after setting `AGENT_EVERYWHERE_STATE` to a temp dir.
+Both run in under a second on the Pi and in `.github/workflows/check.yml`.
