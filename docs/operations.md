@@ -21,7 +21,8 @@ python3 bridge.py --port 8787
 ```
 
 State lives under `~/.local/share/agent-everywhere/`, overridable with
-`AGENT_EVERYWHERE_STATE`. There is one JSON file per session with the context card.
+`AGENT_EVERYWHERE_STATE`. There is one JSON file per session with the channel card under
+`meta/` and one with the decision card under `cards/`.
 
 Calls:
 
@@ -33,8 +34,15 @@ curl -X POST localhost:8787/sessions/<id>/say -d '{"text":"What was in the night
 curl localhost:8787/sessions/<id>/channel
 curl "localhost:8787/sessions/<id>/history?limit=50"
 curl -X POST localhost:8787/sessions/<id>/channel -d '{"channel":"car"}'
+curl -X POST localhost:8787/sessions/<id>/card -d @card.json
+curl localhost:8787/sessions/<id>/card
+curl -H 'Accept-Encoding: gzip' localhost:8787/sessions/<id>/card
 curl -X DELETE localhost:8787/sessions/<id>
 ```
+
+`GET /sessions/<id>/card` returns gzip when the request carries `Accept-Encoding: gzip`,
+plain JSON otherwise. A missing card returns 404, a body without a `questions` list
+returns 400.
 
 ## Access from outside
 

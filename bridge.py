@@ -15,6 +15,7 @@ Start:  python3 bridge.py [--port 8787] [--host 127.0.0.1]
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import subprocess
@@ -26,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/share/agent-everywhere"))
 META = STATE / "meta"
+CARDS = STATE / "cards"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
 TIMEOUT = 30
 
@@ -149,9 +151,16 @@ def chat_turns(raw: list) -> list[dict]:
 
 # ------------------------------------------------------------ channel profile
 
+def _safe_sid(sid: str) -> str:
+    return "".join(c for c in sid if c.isalnum() or c in "_-")
+
+
 def _meta_path(sid: str) -> Path:
-    safe = "".join(c for c in sid if c.isalnum() or c in "_-")
-    return META / f"{safe}.json"
+    return META / f"{_safe_sid(sid)}.json"
+
+
+def _card_path(sid: str) -> Path:
+    return CARDS / f"{_safe_sid(sid)}.json"
 
 
 def get_channel(sid: str) -> dict:
@@ -205,16 +214,39 @@ def context_card(sid: str) -> str:
     return "[context card " + " | ".join(parts) + "]"
 
 
+# ------------------------------------------------------------ decision card
+
+def get_card(sid: str) -> dict | None:
+    path = _card_path(sid)
+    if not path.exists():
+        return None
+    try:
+        card = json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return None
+    return card if isinstance(card, dict) else None
+
+
+def set_card(sid: str, card: dict) -> dict:
+    CARDS.mkdir(parents=True, exist_ok=True)
+    _card_path(sid).write_text(json.dumps(card, ensure_ascii=False, indent=2))
+    return card
+
+
 # ---------------------------------------------------------------- HTTP
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "agent-everywhere/0.1"
 
-    def _send(self, code: int, data) -> None:
+    def _send(self, code: int, data, use_gzip: bool = False) -> None:
         raw = data if isinstance(data, bytes) else json.dumps(
             data, ensure_ascii=False).encode()
+        if use_gzip:
+            raw = gzip.compress(raw)
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -245,6 +277,17 @@ class Handler(BaseHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, get_channel(parts[1]) or {"channel": None})
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "card":
+            card = get_card(parts[1])
+            if card is None:
+                return self._send(404, {"error": "no card for session"})
+            encodings = self.headers.get("Accept-Encoding", "")
+            wants_gzip = any(
+                part.split(";")[0].strip().lower() == "gzip"
+                for part in encodings.split(",")
+            )
+            return self._send(200, card, use_gzip=wants_gzip)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
             try:
@@ -284,16 +327,22 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, set_channel(parts[1], data))
 
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "card":
+            if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
+                return self._send(400, {"error": "card must be an object with a questions list"})
+            return self._send(200, set_card(parts[1], data))
+
         return self._send(404, {"error": "unknown path"})
 
     def do_DELETE(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
         if len(parts) == 2 and parts[0] == "sessions":
             status, response = delete_session(parts[1])
-            try:
-                _meta_path(parts[1]).unlink(missing_ok=True)
-            except OSError:
-                pass
+            for path in (_meta_path(parts[1]), _card_path(parts[1])):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             return self._send(200 if status < 400 else status, {"deleted": status < 400})
         return self._send(404, {"error": "unknown path"})
 
