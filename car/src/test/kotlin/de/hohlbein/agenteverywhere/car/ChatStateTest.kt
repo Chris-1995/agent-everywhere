@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Reply
 import de.hohlbein.agenteverywhere.shared.Session
@@ -28,6 +29,15 @@ private class FakeBridgeClient(
         onSay()
         return sayResult(text)
     }
+
+    override fun card(sessionId: String): DecisionCard? = null
+
+    override fun decision(
+        sessionId: String,
+        questionId: String,
+        optionId: String,
+        end: Boolean,
+    ): DecisionCard? = null
 }
 
 class ChatStateTest {
