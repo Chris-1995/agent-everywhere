@@ -26,6 +26,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Manifest: service with action `androidx.car.app.CarAppService` and category
   `androidx.car.app.category.MESSAGING`; `minCarApiLevel` metadata 7 (`ConversationItem`
   needs Car API 7). `automotive_app_desc.xml` declares both `notification` and `template`.
+- `Template` lives in `androidx.car.app.model` (the `Screen.onGetTemplate` return type), not
+  in `androidx.car.app`.
 - `MessageTemplate` is one message with up to two actions, not a chat container.
   Conversations are `ConversationItem`s inside a `ListTemplate` (or `SectionedItemTemplate`).
   `HostValidator` lives in `androidx.car.app.validation`; `createHostValidator()` returns

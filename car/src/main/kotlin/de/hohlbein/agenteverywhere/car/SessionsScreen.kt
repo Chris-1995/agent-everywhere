@@ -2,7 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
-import androidx.car.app.Template
+import androidx.car.app.model.Template
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
