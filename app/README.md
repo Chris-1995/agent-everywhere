@@ -1,7 +1,7 @@
 # The app
 
-Status: skeleton. The Gradle modules are in place and GitHub Actions builds a debug APK;
-see `docs/operations.md` for the build and install path.
+Status: skeleton. The Gradle modules are in place and GitHub Actions is set up to build a
+debug APK; see `docs/operations.md` for the build and install path and what is verified.
 
 ## What goes in
 

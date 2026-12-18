@@ -61,9 +61,11 @@ recognition, no cached answers.
   `MessagingStyle` notifications with reply `Action` and `RemoteInput` are required by the
   category. Both call one shared send, text unchanged, no second confirmation.
 - History goes through the bridge, never directly from opencode.
-- Setup decisions (2026-12-18): package `de.hohlbein.agenteverywhere`; fixed keystore stored
-  in GitHub Actions secrets; workflow builds the APK, the Pi fetches it with
-  `gh run download`, installs over USB with `adb install -r`, and the APK is also
-  downloadable over the Tailnet; bridge runs as systemd service `agent-everywhere.service`
+- Setup decisions (2026-12-18): package `de.hohlbein.agenteverywhere`; fixed keystore lives
+  at `/mnt/oc-storage/keystore/android.jks` (not in git, not served) and in GitHub Actions
+  secrets; workflow builds the APK, the Pi fetches it with `gh run download`, installs over
+  USB with `adb install -r`, and the APK is also downloadable over the Tailnet from
+  `/mnt/oc-storage/agent-everywhere/agent-everywhere.apk` on port 8446 through
+  `bin/download-link`; bridge runs as systemd service `agent-everywhere.service`
   on `127.0.0.1:8787` behind `tailscale serve` HTTPS port 8445
   (`https://opencode-server.tail310833.ts.net:8445`), fixed in the app.

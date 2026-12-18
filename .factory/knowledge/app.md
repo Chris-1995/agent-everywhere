@@ -44,18 +44,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `gradle :app:assembleDebug` (plugins: Kotlin 2.1.0, AGP 8.7.2, Compose Multiplatform
   1.7.3, `androidx.car.app:app:1.7.0`). No Gradle wrapper in the repo; CI installs Gradle
   through `gradle/actions/setup-gradle@v4`. Locally on the Pi no Android build is possible.
-- Signing: fixed keystore generated once on the Pi (`~/.config/agent-everywhere/android.jks`),
-  base64 in secret `ANDROID_KEYSTORE_BASE64`, plus `ANDROID_KEYSTORE_PASSWORD`,
-  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. `app/build.gradle.kts` reads them via env
-  `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` and uses signing config
-  `fixed` for both debug and release; without the env vars it falls back to local debug
-  signing.
+- Signing: fixed keystore lives at `/mnt/oc-storage/keystore/android.jks` (password in
+  `/mnt/oc-storage/keystore/password`; neither in git nor served), base64 in secret
+  `ANDROID_KEYSTORE_BASE64`, plus `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+  `ANDROID_KEY_PASSWORD`. All four secrets are set in the repository. The workflow requires
+  them on push to `main` and manual runs; pull requests (forks and Dependabot included)
+  without secrets skip fixed signing and use Android's debug key.
+  `app/build.gradle.kts` reads them via env `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`,
+  `KEY_ALIAS`, `KEY_PASSWORD` and uses signing config `fixed` for both debug and release;
+  without the env vars it falls back to local debug signing.
 - Delivery: workflow artifact `agent-everywhere-debug` contains `app-debug.apk`. Pi:
   `gh run download --repo Chris-1995/agent-everywhere --name agent-everywhere-debug --dir
-  ~/agent-everywhere-apk`; with the phone on Pi USB, `adb install -r
-  ~/agent-everywhere-apk/app-debug.apk`. HTTPS in the tailnet: copy to
-  `/mnt/oc-storage/apk/` and serve via `--https=8446` on
-  `https://opencode-server.tail310833.ts.net:8446/agent-everywhere-debug.apk`.
+  ~/agent-everywhere-apk`; `adb` is installed on the Pi (apt package `adb`); with the phone
+  on Pi USB, `adb install -r ~/agent-everywhere-apk/app-debug.apk`. HTTPS in the tailnet:
+  copy to `/mnt/oc-storage/agent-everywhere/agent-everywhere.apk`, served by
+  `tailscale serve --https=8446` at
+  `https://opencode-server.tail310833.ts.net:8446/agent-everywhere.apk`; the route is in
+  `bin/download-link`. Status 2026-12-18: keystore, secrets, `adb`, the 8446 serve and the
+  route are in place; the workflow has not yet run (branch not pushed) and no phone was
+  attached, so signed APK and install over USB are unverified.
 - Gradle config notes: app manifest uses built-in theme, no launcher icon resources; car
   library manifest merges the `CarAppService`, category MESSAGING, minCarApiLevel 7 and
   `res/xml/automotive_app_desc.xml` into the phone APK.
