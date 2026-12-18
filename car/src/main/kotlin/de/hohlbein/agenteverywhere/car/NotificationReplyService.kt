@@ -40,18 +40,23 @@ class NotificationReplyService : Service() {
         val results = RemoteInput.getResultsFromIntent(intent)
         val text = results?.getCharSequence(REPLY_RESULT_KEY)
         scope.launch {
-            val reply = handleNotificationReply(sessionId, text) { id, replyText ->
-                withContext(Dispatchers.IO) { sendReply(client, id, replyText) }
+            try {
+                runCatching {
+                    val reply = handleNotificationReply(sessionId, text) { id, replyText ->
+                        withContext(Dispatchers.IO) { sendReply(client, id, replyText) }
+                    }
+                    if (reply != null && reply.answer.isNotBlank()) {
+                        postAnswerNotification(
+                            this@NotificationReplyService,
+                            sessionId.orEmpty(),
+                            title,
+                            Message("assistant", reply.answer, reply.time),
+                        )
+                    }
+                }
+            } finally {
+                stopSelf(startId)
             }
-            if (reply != null && reply.answer.isNotBlank()) {
-                postAnswerNotification(
-                    this@NotificationReplyService,
-                    sessionId.orEmpty(),
-                    title,
-                    Message("assistant", reply.answer, reply.time),
-                )
-            }
-            stopSelf(startId)
         }
     }
 

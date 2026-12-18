@@ -130,7 +130,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (not exported), reads `RemoteInput.getResultsFromIntent`, validates through pure
   `handleNotificationReply` and calls shared `sendReply` on `Dispatchers.IO`.
   `NotificationReplyTest.kt` covers exact text pass-through and ignored empty replies.
-  `app` declares `POST_NOTIFICATIONS`; `car` depends on `androidx.core:core:1.15.0`.
+  `receiveReply` wraps send plus notification post in `runCatching` and calls
+  `stopSelf(startId)` in `finally`, so a bridge failure neither crashes the process nor
+  leaves the service started. `app` declares `POST_NOTIFICATIONS`; `MainActivity`
+  requests it at runtime on API 33+ before showing the decision page; `car` depends on
+  `androidx.core:core:1.15.0`.
 - Decisions: selecting a `SessionKind.DECISION` session pushes `DecisionScreen`; other
   sessions push `ChatScreen`. `DecisionState` (`DecisionState.kt`) loads
   `client.card(sessionId)` on `Dispatchers.IO`, treats a `null` card (404 or `closed`) as
