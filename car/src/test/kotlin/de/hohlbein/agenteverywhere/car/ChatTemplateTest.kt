@@ -24,6 +24,12 @@ class ChatTemplateTest {
     }
 
     @Test
+    fun mapsRolesToSenderNames() {
+        assertEquals("Me", senderNameFor("user"))
+        assertEquals("Agent", senderNameFor("assistant"))
+    }
+
+    @Test
     fun showsLatestFiveTurnsWithSenderAndText() {
         val messages = (1..7).map { index ->
             Message(if (index % 2 == 0) "assistant" else "user", "turn $index", index * 1000L)
@@ -36,8 +42,6 @@ class ChatTemplateTest {
         assertEquals("ses_one", item.id)
         assertEquals(listOf("turn 3", "turn 4", "turn 5", "turn 6", "turn 7"),
             item.messages.map { it.body.toString() })
-        assertEquals(listOf("Me", "Agent", "Me", "Agent", "Me"),
-            item.messages.map { it.sender?.name.toString() })
     }
 
     @Test
@@ -54,22 +58,25 @@ class ChatTemplateTest {
         assertTrue(waiting.isLoading)
         assertFalse(answered.isLoading)
         val item = answered.singleList!!.items.single() as ConversationItem
-        assertEquals(listOf("Me", "Me", "Agent"), item.messages.map { it.sender?.name.toString() })
-        assertEquals("No failures.", item.messages.last().body.toString())
+        assertEquals(
+            listOf("What was in the nightly run?", "Any failures?", "No failures."),
+            item.messages.map { it.body.toString() },
+        )
+    }
+
+    @Test
+    fun emptySessionStillOffersConversationItem() {
+        val empty = buildChatTemplate("ses_one", "Nightly run", emptyList())
+        val item = empty.singleList!!.items.single() as ConversationItem
+        assertEquals("No messages yet", item.messages.single().body.toString())
     }
 
     @Test
     fun showsErrorInsteadOfEmptyScreen() {
         val failed = buildChatTemplate("ses_one", "Nightly run", emptyList(), error = "Bridge down")
-        assertEquals(
-            "Bridge down",
-            (failed.singleList!!.items.single() as Row).title.toString(),
-        )
-        val empty = buildChatTemplate("ses_one", "Nightly run", emptyList())
-        assertEquals(
-            "No messages yet",
-            (empty.singleList!!.items.single() as Row).title.toString(),
-        )
+        val items = failed.singleList!!.items
+        assertTrue(items.first() is ConversationItem)
+        assertEquals("Bridge down", (items.last() as Row).title.toString())
     }
 
     @Test

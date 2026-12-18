@@ -1,0 +1,112 @@
+package de.hohlbein.agenteverywhere.car
+
+import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.Reply
+import de.hohlbein.agenteverywhere.shared.Session
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class FakeBridgeClient(
+    var historyResult: () -> List<Message> = { emptyList() },
+    var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2)) },
+) : BridgeClient {
+    val said = mutableListOf<String>()
+    var onSay: () -> Unit = {}
+
+    override fun sessions(limit: Int): List<Session> = emptyList()
+
+    override fun history(sessionId: String, limit: Int): List<Message> = historyResult()
+
+    override fun say(sessionId: String, text: String): Reply {
+        said += text
+        onSay()
+        return sayResult(text)
+    }
+}
+
+class ChatStateTest {
+    @Test
+    fun loadsHistory() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val state = ChatState(client, "ses_one")
+        assertTrue(state.loading)
+
+        state.load()
+
+        assertFalse(state.loading)
+        assertEquals(listOf("Hello"), state.messages!!.map { it.text })
+        assertNull(state.error)
+    }
+
+    @Test
+    fun loadErrorIsShown() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { throw IOException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one")
+
+        state.load()
+
+        assertFalse(state.loading)
+        assertEquals("Bridge down", state.error)
+        assertEquals(emptyList<Message>(), state.messages)
+    }
+
+    @Test
+    fun sendWaitsInvalidatesAndAppendsAnswer() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val changed = mutableListOf<Boolean>()
+        var waitingDuringSay = false
+        var secondReply: Boolean? = null
+        client.onSay = {
+            waitingDuringSay = state.waiting
+            secondReply = runBlocking { state.send("second") }
+        }
+
+        val handled = state.send("  Any failures? ") { changed += state.waiting }
+
+        assertTrue(handled)
+        assertEquals(listOf(true, false), changed)
+        assertTrue(waitingDuringSay)
+        assertEquals(listOf("  Any failures? "), client.said)
+        assertFalse(secondReply!!)
+        assertFalse(state.waiting)
+        assertNull(state.error)
+        assertEquals(
+            listOf("user", "user", "assistant"),
+            state.messages!!.map { it.role },
+        )
+        assertEquals("Answer", state.messages!!.last().text)
+    }
+
+    @Test
+    fun sendErrorClearsWaitingAndKeepsTurns() = runBlocking {
+        val client = FakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { throw IOException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val changed = mutableListOf<Boolean>()
+        state.send("Are you there?") { changed += state.waiting }
+
+        assertEquals(listOf(true, false), changed)
+        assertFalse(state.waiting)
+        assertEquals("Bridge down", state.error)
+        assertEquals(listOf("Hello"), state.messages!!.map { it.text })
+    }
+}
