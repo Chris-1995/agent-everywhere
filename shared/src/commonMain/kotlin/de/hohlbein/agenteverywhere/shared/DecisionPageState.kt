@@ -57,7 +57,7 @@ fun DecisionPageState.Open.send(
     pending.forEachIndexed { index, (questionId, optionId) ->
         val end = action == DecisionAction.SEND_AND_END && index == pending.lastIndex
         val result = post(sessionId, questionId, optionId, end)
-        if (result == null) return Closed()
+        if (result == null) return DecisionPageState.Closed()
         latest = result
     }
     return sent(latest, action)
