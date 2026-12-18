@@ -1,0 +1,69 @@
+# Decisions
+
+## Vision (summary; full text in STRATEGY.md)
+
+The conversation runs through the owner's opencode server with agent `general` and its
+knowledge base. No outside model leads it; a fast speech model may later answer small talk
+and hand over. Every sentence carries a channel card (device, released inputs, outputs,
+rules). Speech stays local (Vosk, Piper) as long as quality carries; a cloud fallback needs
+a spending ceiling. Sessions are the record; devices are interchangeable views of them. One
+codebase: Android first (phone and car), desktop later. Project knowledge travels with the
+code. Not an Alexa skill, not a phone service, not an account service, no speaker
+recognition, no cached answers.
+
+## Product decisions (docs/decisions.md, 2026-11-28..29)
+
+- E1: No Alexa skill. The Echo may read announcements at most.
+- E2: The agent remains the brain; no realtime model leads the conversation.
+- E3: Sessions (list, create, resume, delete) instead of one fixed conversation.
+- E4: Inputs belong to the session; chosen when it starts or resumes, not guessed from sensors.
+- E5: Accompany the wait (receipt, interim, answer sentence by sentence). The car slice
+  dropped interim messages (K8 out).
+- E6: Speech local on the Pi: Vosk for recognition, Piper for output; swap one part only if
+  quality falls short.
+- E7: Android first, phone and car together, then desktop.
+- E8: Kotlin with Compose Multiplatform; the car module is Android (Car App Library).
+- E9: GitHub Actions builds Android, 2,000 minutes per month on private repositories; the Pi
+  cannot build Android.
+- E10: Sideload the APK, no store review.
+- E11: Gestures later; the card keeps an empty feature field.
+- E12: Project knowledge lives in the repository (`docs/` plus the MCP search in `tools/mcp/`).
+- E13: MIT license.
+
+## First slice (issues #1–#4, 2026-12-08..18)
+
+- Two screens: head unit shows sessions, chat and decisions as `ListTemplate` and takes
+  Google voice input; the mounted phone shows the decision page. No page on the head unit:
+  Android Auto renders templates only while driving, and parked categories have no browser
+  for Android Auto.
+- No own speech output and no interim messages in this slice.
+- Testing without a car uses Google's Desktop Head Unit on the developer's computer.
+- Answer text: assistant messages carry `content[]` parts; answer is the join of parts with
+  `type == "text"` (`reasoning` also has `text`, never show it). Trigger with `prompt`, wait
+  with `POST /api/experimental/session/<id>/wait`. `time.busy` is a stale timestamp, not a
+  running flag (#2).
+- Decision card contract (#3): the agent sends the card as JSON to `POST /sessions/<id>/card`;
+  the bridge stores it per session and serves `GET /sessions/<id>/card`, gzip when the client
+  sends `Accept-Encoding: gzip`. Fields: `title`, `subtitle`, `questions[]` with `id`,
+  `label`, `options[]` (`id`, `label`, optional `hint`), optional `recommended`. No cap.
+  Answers go to `POST /sessions/<id>/decision`; the first answer per question wins (identical
+  repeat dropped, conflicting answer 409); `end: true` closes the card. Lavish is not in the
+  decision path; phone and head unit render the same card.
+- App skeleton (#4): modules `shared` (Kotlin Multiplatform: models, bridge client, state),
+  `app` (Compose Multiplatform; phone now, desktop later), `car` (Android library with
+  `CarAppService` and templates; depends on `shared`, not Compose). The phone APK packages
+  `app` and `car`.
+- Car chat uses `ConversationItem` in a `ListTemplate` (not `MessageTemplate`, which is a
+  single message); category `androidx.car.app.category.MESSAGING`, `minCarApiLevel` 7.
+  Waiting: `setLoading(true)`, then `invalidate()` when the answer arrives; `onGetTemplate`
+  builds from cached state only, network runs in coroutines.
+- Voice: the host's reply affordance calls `ConversationCallback.onTextReply(text)`;
+  `MessagingStyle` notifications with reply `Action` and `RemoteInput` are required by the
+  category. Both call one shared send, text unchanged, no second confirmation.
+- History goes through the bridge, never directly from opencode.
+- Setup decisions (2026-12-18): package `de.hohlbein.agenteverywhere`; fixed keystore stored
+  in GitHub Actions secrets; workflow builds the APK, the Pi fetches it with
+  `gh run download`, installs over USB with `adb install -r`, and the APK is also
+  downloadable over the Tailnet; bridge runs as systemd service `agent-everywhere.service`
+  on `127.0.0.1:8787` behind `tailscale serve` HTTPS port 8445
+  (`https://opencode-server.tail310833.ts.net:8445`), fixed in the app.
