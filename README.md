@@ -1,46 +1,84 @@
 # Agent Everywhere
 
 Talk to your own agent wherever you are: at the desk, on the treadmill, on the phone while
-walking, in the car through the speakerphone. The agent stays the same, only the channel
+walking, in the car through the speakerphone. The agent stays the same; only the channel
 changes.
 
-The brain is the running opencode service on the Raspberry Pi with agent `general` and the
-knowledge base. This repository holds the layer in between: a small service on the Pi, the
-app, and the project knowledge.
+## A learning project
+
+This repository is primarily a practice field for **Matt Pocock's skills** from
+[AI Hero](https://www.aihero.dev/skills) ([source on
+GitHub](https://github.com/mattpocock/skills)). I use it to try that workflow on a real,
+growing codebase instead of a toy example: grilling and domain modeling before building, a
+wayfinder decision map on the issue tracker, `to-spec` and `to-tickets`, `implement` and
+`code-review`, and a local software factory that runs the tickets.
+
+The app is what comes out of that practice. It should be useful to me and be worth
+learning from; it is not a product roadmap and does not have to ship. Decisions stay in the
+repository (`docs/decisions.md`, the map issue and the closed tickets), so the next round
+starts with the context from the last one.
+
+## What the project is
+
+The brain is the running opencode service on the Raspberry Pi, with agent `general` and its
+knowledge base. This repository holds the layer in between: the bridge on the Pi, the
+Kotlin app modules, and the project knowledge.
+
+The first slice is two surfaces:
+
+- **Head unit (Android Auto):** session list, chat, decisions as list, voice input through
+  Android Auto's own speech recognition.
+- **Phone in a mount:** the decision page for the same card; one tap turns into a sentence
+  for the agent.
 
 ## State
 
 | Part | State |
 |---|---|
-| Bridge (`bridge.py`) | running: list, create and delete sessions, set the channel, send a sentence |
-| Reading the answer | open, see `docs/opencode-api.md` |
-| Speech recognition and voice on the Pi | planned, Vosk and Piper |
-| App (Kotlin, Compose Multiplatform) | skeleton, debug APK workflow (not yet run) |
-| Car module (Android Auto, templates) | session list from the bridge, chat stub |
-| Documentation with MCP server | present, `docs/` and `tools/mcp/` |
+| Bridge (`bridge.py`, `agent-everywhere.service`) | Running on the Pi and reachable inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`: sessions, channel card, history, send and wait for the answer, decision cards and answers; see `docs/operations.md` |
+| App (`shared`, `app`, `car`) | Gradle modules in place. Debug APK built in GitHub Actions, signed with a fixed key, at `https://opencode-server.tail310833.ts.net:8446/agent-everywhere.apk` |
+| Car module | Session list as `ConversationItem`s in a `ListTemplate` with loading, empty and error states; chat screen is still a placeholder |
+| In progress | Car chat and voice reply, messaging notifications, decision list, persistent bridge and VPN status; phone decision page |
+| Speech | Not built. The car slice uses Android Auto's own voice input and read-out; Vosk and Piper on the Pi are planned for the other channels |
+| Knowledge | `docs/` with an MCP search (`tools/mcp/`); `.factory/knowledge/` is the condensed copy for software factory runs |
 
 ## Layout
 
 ```
 agent-everywhere/
-  bridge.py    bridge between the app and the opencode service
-  app/         app for phone, desktop and car
-  docs/        architecture, decisions, operations, project knowledge
-  tools/       the knowledge search for agents, as an MCP server
-  tests/       unit tests
+  bridge.py       bridge between the devices and the opencode service
+  shared/         Kotlin Multiplatform: models, bridge client
+  app/            Compose Multiplatform app for the phone (desktop later)
+  car/            Android Auto module: screens and templates, depends on shared
+  deploy/         systemd unit for the bridge
+  docs/           architecture, decisions, operations, API notes
+  tools/mcp/      knowledge search for agents, as an MCP server
+  .factory/       condensed project knowledge for the software factory
+  tests/          unit tests for the bridge and the knowledge search
 ```
 
-## Starting the bridge
+## Development
+
+Decisions are settled on the GitHub issue tracker (a wayfinder map with decision tickets);
+build issues are picked one at a time by the software factory, which works in its own
+worktree and opens a pull request per issue. `STRATEGY.md` is the vision and wins when a
+ticket conflicts; `docs/decisions.md` keeps the earlier decisions and their reasoning.
+
+Python needs no dependencies. The usual checks:
 
 ```bash
-python3 bridge.py --port 8787
-curl localhost:8787/health
-curl "localhost:8787/sessions?limit=5"
+python3 -m py_compile bridge.py tools/mcp/server.py
+python3 -m unittest discover -s tests -v
 ```
 
-The bridge talks to the service through `opencode api`. That brings the login along and
-costs about half a second per call. A separate agent process (`opencode run`) needs about
-forty seconds just to start and is unusable for a conversation.
+The bridge runs on the Pi as `agent-everywhere.service`; a quick look from the tailnet:
+
+```bash
+curl https://opencode-server.tail310833.ts.net:8445/health
+```
+
+Android builds run in GitHub Actions; `docs/operations.md` describes signing, the APK path
+and the Desktop Head Unit.
 
 ## Why no Alexa skill
 

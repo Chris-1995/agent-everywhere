@@ -10,7 +10,7 @@ class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
 ) : BridgeClient {
     override fun sessions(limit: Int): List<Session> {
-        val array = JSONObject(get("/sessions?limit=$limit"))
+        val array = JSONObject(request("GET", "/sessions?limit=$limit"))
             .optJSONArray("sessions") ?: JSONArray()
         return (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
@@ -20,7 +20,7 @@ class HttpBridgeClient(
     }
 
     override fun history(sessionId: String, limit: Int): List<Message> {
-        val array = JSONObject(get("/sessions/$sessionId/history?limit=$limit"))
+        val array = JSONObject(request("GET", "/sessions/$sessionId/history?limit=$limit"))
             .optJSONArray("messages") ?: JSONArray()
         return (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
@@ -32,8 +32,25 @@ class HttpBridgeClient(
         }
     }
 
+    override fun say(sessionId: String, text: String): Reply {
+        val body = JSONObject().put("text", text).toString()
+        // The bridge waits up to 120 s for the turn; keep the read timeout above that.
+        val response = JSONObject(
+            request("POST", "/sessions/$sessionId/say", body, readTimeoutMs = 130_000),
+        )
+        val user = response.optJSONObject("user") ?: JSONObject()
+        return Reply(
+            answer = response.optString("answer"),
+            user = Message(
+                role = "user",
+                text = user.optString("text", text),
+                time = user.optLong("time", 0L),
+            ),
+        )
+    }
+
     override fun card(sessionId: String): DecisionCard? =
-        request("GET", "/sessions/$sessionId/card")?.let(::parseCard)
+        requestOrNull("GET", "/sessions/$sessionId/card")?.let(::parseCard)
 
     override fun decision(
         sessionId: String,
@@ -45,7 +62,8 @@ class HttpBridgeClient(
             .put("question", questionId)
             .put("option", optionId)
             .put("end", end)
-        return request("POST", "/sessions/$sessionId/decision", body)?.let(::parseCard)
+            .toString()
+        return requestOrNull("POST", "/sessions/$sessionId/decision", body)?.let(::parseCard)
     }
 
     private fun parseCard(raw: String): DecisionCard {
@@ -91,29 +109,47 @@ class HttpBridgeClient(
     private fun optionalString(obj: JSONObject, key: String): String? =
         if (obj.isNull(key)) null else obj.optString(key).ifBlank { null }
 
-    private fun get(path: String): String =
-        request("GET", path) ?: throw IOException("bridge returned HTTP 404")
+    private fun request(
+        method: String,
+        path: String,
+        body: String? = null,
+        readTimeoutMs: Int = 30_000,
+    ): String = requestOrNull(method, path, body, readTimeoutMs)
+        ?: throw IOException("bridge returned HTTP 404")
 
-    private fun request(method: String, path: String, body: JSONObject? = null): String? {
+    private fun requestOrNull(
+        method: String,
+        path: String,
+        body: String? = null,
+        readTimeoutMs: Int = 30_000,
+    ): String? {
         val connection = URL(baseUrl.trimEnd('/') + path)
             .openConnection() as HttpURLConnection
         connection.requestMethod = method
         connection.connectTimeout = 5_000
-        connection.readTimeout = 30_000
-        if (body != null) {
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        }
+        connection.readTimeout = readTimeoutMs
         return try {
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.bufferedWriter(Charsets.UTF_8).use { it.write(body) }
+            }
             val status = connection.responseCode
             when {
                 status == 404 -> null
-                status !in 200..299 -> throw IOException("bridge returned HTTP $status")
+                status !in 200..299 -> {
+                    val errorBody = connection.errorStream?.bufferedReader()?.use { it.readText() }
+                    throw IOException(errorMessage(errorBody, status))
+                }
                 else -> connection.inputStream.bufferedReader().use { it.readText() }
             }
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun errorMessage(body: String?, status: Int): String {
+        val error = runCatching { JSONObject(body.orEmpty()).optString("error") }.getOrNull()
+        return if (error.isNullOrEmpty()) "bridge returned HTTP $status" else error
     }
 }

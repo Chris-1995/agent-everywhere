@@ -2,28 +2,52 @@ package de.hohlbein.agenteverywhere.car
 
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
-import androidx.car.app.model.Header
-import androidx.car.app.model.ItemList
-import androidx.car.app.model.ListTemplate
-import androidx.car.app.model.Row
 import androidx.car.app.model.Template
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class ChatScreen(
     carContext: CarContext,
     private val session: BridgeSession,
+    client: BridgeClient = HttpBridgeClient(),
 ) : Screen(carContext) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val state = ChatState(client, session.id)
+
+    init {
+        lifecycle.addObserver(object : LifecycleEventObserver {
+            override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+                if (event == Lifecycle.Event.ON_DESTROY) scope.cancel()
+            }
+        })
+        scope.launch {
+            state.load()
+            invalidate()
+        }
+    }
+
+    private fun reply(text: String) {
+        scope.launch {
+            state.send(text, ::invalidate)
+        }
+    }
+
     override fun onGetTemplate(): Template =
-        ListTemplate.Builder()
-            .setHeader(
-                Header.Builder()
-                    .setTitle(session.title)
-                    .build(),
-            )
-            .setSingleList(
-                ItemList.Builder()
-                    .addItem(Row.Builder().setTitle("Chat comes in the next step").build())
-                    .build(),
-            )
-            .build()
+        buildChatTemplate(
+            sessionId = session.id,
+            title = session.title,
+            messages = state.messages.orEmpty(),
+            loading = state.loading,
+            error = state.error,
+            onReply = ::reply,
+        )
 }
