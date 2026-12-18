@@ -1,0 +1,121 @@
+/* Agent Everywhere Design System — generated from tokens.json */
+:root, [data-theme="light"] {
+  --surface: #f6f3ec; /* App-Hintergrund und Flächen ohne Karte. */
+  --surface-raised: #fffdf8; /* Karten, Listenzeilen, Dialoge. */
+  --surface-sunken: #ece6da; /* Eingabefelder und eingelassene Bereiche. */
+  --line: #d6cfc0; /* Haarlinien und Trenner, rein dekorativ. */
+  --line-strong: #77857f; /* Rahmen von Eingabefeldern und Schaltern, mindestens 3:1 auf surface. */
+  --ink: #18211f; /* Haupttext auf surface und surface-raised. */
+  --ink-muted: #56635e; /* Nebeninfo, Zeitstempel, Rollen; auf surface und surface-raised. */
+  --primary: #125e8a; /* Hauptaktion, aktive Session, Fokus. Als Text auf surface, surface-raised und primary-soft. */
+  --primary-soft: #dcecf7; /* Getönter Grund hinter primary-Text und für gewählte Zeilen. */
+  --on-primary: #ffffff; /* Text und Icons auf primary-Füllung. */
+  --secondary: #9a4a1a; /* Zweitaktion und Hinweise, etwa der Entscheidungs-Knopf; auf surface, surface-raised und secondary-soft. */
+  --secondary-soft: #f6e2d0; /* Getönter Grund hinter secondary-Text. */
+  --on-secondary: #ffffff; /* Text und Icons auf secondary-Füllung. */
+  --success: #2f6b2f; /* Erfolg und verbunden; auf surface und success-soft. */
+  --success-soft: #e1f0db; /* Getönter Grund hinter success-Text. */
+  --warning: #7a5200; /* Warnung und wartende Eingabe; auf surface und warning-soft. */
+  --warning-soft: #f6e9c8; /* Getönter Grund hinter warning-Text. */
+  --danger: #a02c2c; /* Fehler und Löschen; auf surface und danger-soft. */
+  --danger-soft: #f8dedb; /* Getönter Grund hinter danger-Text. */
+  --focus-ring: var(--primary); /* Fokusrahmen, 2 px außen um das fokussierte Element; folgt primary. */
+  --shadow-card: 0 1px 2px rgba(24,33,31,0.06); /* Leichte Kante unter Karten. */
+  --shadow-sheet: 0 -8px 32px rgba(24,33,31,0.12); /* Bottom-Sheets und Dialoge. */
+}
+[data-theme="dark"] {
+  --surface: #0f1513;
+  --surface-raised: #18211e;
+  --surface-sunken: #0a0f0e;
+  --line: #2c3934;
+  --line-strong: #6b7d76;
+  --ink: #ecf3ef;
+  --ink-muted: #9fb0a9;
+  --primary: #7cc4f5;
+  --primary-soft: #103247;
+  --on-primary: #062030;
+  --secondary: #f0a56c;
+  --secondary-soft: #3b2415;
+  --on-secondary: #2a1608;
+  --success: #86d08a;
+  --success-soft: #17351b;
+  --warning: #f2c15c;
+  --warning-soft: #3b2d0f;
+  --danger: #f28b82;
+  --danger-soft: #401b18;
+  --focus-ring: var(--primary);
+  --shadow-card: 0 1px 2px rgba(0,0,0,0.4);
+  --shadow-sheet: 0 -8px 32px rgba(0,0,0,0.5);
+}
+:root {
+  --space-1: 4px; /* Icon zum Label, enger Abstand. */
+  --space-2: 8px; /* Innenabstand kleiner Chips und Zeilen. */
+  --space-3: 12px; /* Abstand zwischen verwandten Elementen. */
+  --space-4: 16px; /* Kartenpolster und Bildschirmrand. */
+  --space-6: 24px; /* Abstand zwischen Abschnitten. */
+  --space-8: 32px; /* Große Abstände und Kopfbereiche. */
+  --space-12: 48px; /* Sehr große Abstände, leere Zustände. */
+  --space-16: 64px; /* Rand von Präsentationsflächen. */
+  --radius-sm: 10px; /* Chips, Eingabefelder, kleine Knöpfe. */
+  --radius-md: 16px; /* Karten und Listenzeilen. */
+  --radius-lg: 24px; /* Große Flächen, Bottom-Sheets, App-Icon-Ecken. */
+  --radius-full: 999px; /* Status-Pills und runde Icon-Knöpfe. */
+  --font-sans: "Roboto", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --text-display: 600 32px/38px var(--font-sans); /* Seitentitel und Begrüßung oben auf dem Bildschirm. */
+  --text-title: 600 24px/30px var(--font-sans); /* Titel von Dialogen und großen Karten. */
+  --text-headline: 600 20px/26px var(--font-sans); /* Kartenüberschrift und Abschnittstitel. */
+  --text-body: 400 16px/24px var(--font-sans); /* Fließtext, Chatnachrichten, Optionen. */
+  --text-label: 500 14px/20px var(--font-sans); /* Knöpfe, Listenzeilen, Formularlabels. */
+  --text-caption: 500 12px/16px var(--font-sans); /* Zeitstempel, Geräteangaben, Metadaten. */
+  --text-mono: 400 13px/20px var(--font-mono); /* Sitzungs-IDs, Pfade, Befehle. */
+}
+.display {
+  font-family: var(--font-sans);
+  font-size: 32px;
+  line-height: 38px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.title {
+  font-family: var(--font-sans);
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.headline {
+  font-family: var(--font-sans);
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.body {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.label {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.caption {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
