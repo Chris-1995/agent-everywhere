@@ -55,12 +55,16 @@ Existing routes:
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body
   must be a JSON object with a `questions` list, else 400. Returns the stored card.
 - `GET /sessions/<id>/card` returns the stored card as JSON, gzip-encoded with
-  `Content-Encoding: gzip` when `Accept-Encoding` contains `gzip`. Missing card returns
-  404.
-
-Planned in the build queue:
-
-- `POST /sessions/<id>/decision` (#11)
+  `Content-Encoding: gzip` when `Accept-Encoding` contains `gzip`. Missing or closed card
+  returns 404.
+- `POST /sessions/<id>/decision` with `{"question","option","end"}` answers a stored card.
+  Missing or closed card returns 404; unknown question or option returns 400. The first
+  answer per question wins and is stored as `answers: {questionId: optionId}` in the card
+  file. A new answer posts a prompt to `/api/session/<id>/prompt` with the channel's
+  context card in front of `Decision: <question label>: <option label>`. The same answer
+  returns 200 without a prompt; a different option returns 409; both post nothing.
+  `end: true` closes the card after the answer, so later `GET .../card` and decisions
+  return 404.
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via
 `tailscale serve`; no extra login. Port 8443 belongs to the Bewerbungen downloads. The
