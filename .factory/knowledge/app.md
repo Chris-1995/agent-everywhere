@@ -39,11 +39,26 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 ## Build and test
 
-- The Pi cannot build Android; GitHub Actions does (#6). The workflow builds a debug APK.
-  Signing uses a fixed keystore stored in GitHub Actions secrets, so updates install over
-  the old app.
-- Delivery: the Pi downloads the artifact with `gh run download`; with the phone on Pi USB,
-  `adb install -r` installs it. The APK is also offered as an HTTPS download in the tailnet.
+- The Pi cannot build Android; GitHub Actions does (#6). Workflow
+  `.github/workflows/android.yml` runs Gradle 8.9 on JDK 17 with
+  `gradle :app:assembleDebug` (plugins: Kotlin 2.1.0, AGP 8.7.2, Compose Multiplatform
+  1.7.3, `androidx.car.app:app:1.7.0`). No Gradle wrapper in the repo; CI installs Gradle
+  through `gradle/actions/setup-gradle@v4`. Locally on the Pi no Android build is possible.
+- Signing: fixed keystore generated once on the Pi (`~/.config/agent-everywhere/android.jks`),
+  base64 in secret `ANDROID_KEYSTORE_BASE64`, plus `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. `app/build.gradle.kts` reads them via env
+  `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` and uses signing config
+  `fixed` for both debug and release; without the env vars it falls back to local debug
+  signing.
+- Delivery: workflow artifact `agent-everywhere-debug` contains `app-debug.apk`. Pi:
+  `gh run download --repo Chris-1995/agent-everywhere --name agent-everywhere-debug --dir
+  ~/agent-everywhere-apk`; with the phone on Pi USB, `adb install -r
+  ~/agent-everywhere-apk/app-debug.apk`. HTTPS in the tailnet: copy to
+  `/mnt/oc-storage/apk/` and serve via `--https=8446` on
+  `https://opencode-server.tail310833.ts.net:8446/agent-everywhere-debug.apk`.
+- Gradle config notes: app manifest uses built-in theme, no launcher icon resources; car
+  library manifest merges the `CarAppService`, category MESSAGING, minCarApiLevel 7 and
+  `res/xml/automotive_app_desc.xml` into the phone APK.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB

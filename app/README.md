@@ -1,6 +1,7 @@
 # The app
 
-Status: planned. This is where the Kotlin part with Compose Multiplatform will live.
+Status: skeleton. The Gradle modules are in place and GitHub Actions builds a debug APK;
+see `docs/operations.md` for the build and install path.
 
 ## What goes in
 

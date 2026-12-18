@@ -7,3 +7,5 @@ local.properties
 .idea/
 **/build/
 *.log
+*.jks
+*.keystore

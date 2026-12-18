@@ -15,8 +15,8 @@ app, and the project knowledge.
 | Bridge (`bridge.py`) | running: list, create and delete sessions, set the channel, send a sentence |
 | Reading the answer | open, see `docs/opencode-api.md` |
 | Speech recognition and voice on the Pi | planned, Vosk and Piper |
-| App (Kotlin, Compose Multiplatform) | planned |
-| Car module (Android Auto, templates) | planned |
+| App (Kotlin, Compose Multiplatform) | skeleton, debug APK from GitHub Actions |
+| Car module (Android Auto, templates) | skeleton |
 | Documentation with MCP server | present, `docs/` and `tools/mcp/` |
 
 ## Layout
