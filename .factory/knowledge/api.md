@@ -31,7 +31,8 @@ knowledge-base question about 30 s.
 ## Bridge (`bridge.py`, Python standard library, port 8787)
 
 State lives under `~/.local/share/agent-everywhere/` (override with
-`AGENT_EVERYWHERE_STATE`); one JSON file per session holds the channel card.
+`AGENT_EVERYWHERE_STATE`); one JSON file per session holds the channel card under `meta/`,
+one holds the decision card under `cards/`.
 
 Existing routes:
 
@@ -45,18 +46,24 @@ Existing routes:
   Returns `{"accepted": true, "answer": "...", "user": {"text", "time"}}` with the assistant
   text parts after the user message joined in order, reasoning dropped. Failed, timed-out
   or interrupted turns return non-200 with an `error` text.
-- `DELETE /sessions/<id>`
+- `DELETE /sessions/<id>`; removes the session and its channel and card files.
 - `GET /sessions/<id>/history?limit=N`; calls
   `/api/session/<id>/message?order=asc&limit=N` (default 50) and returns
   `{"messages": [{"role","text","time"}]}` oldest first. Assistant text is the join of
   `content[].text` for parts with `type == "text"`; other part types are dropped. Errors
   from opencode keep their status.
+- `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body
+  must be a JSON object with a `questions` list, else 400. Returns the stored card.
+- `GET /sessions/<id>/card` returns the stored card as JSON, gzip-encoded with
+  `Content-Encoding: gzip` when `Accept-Encoding` contains `gzip`. Missing card returns
+  404.
 
 Planned in the build queue:
 
-- `POST /sessions/<id>/card`, `GET /sessions/<id>/card` with gzip on request (#10)
 - `POST /sessions/<id>/decision` (#11)
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via
 `tailscale serve`; no extra login. Port 8443 belongs to the Bewerbungen downloads. The
-`agent-everywhere.service` unit keeps the bridge running on the Pi.
+`agent-everywhere.service` unit keeps the bridge running on the Pi; its file is
+`deploy/agent-everywhere.service` in the repo and is installed as
+`/etc/systemd/system/agent-everywhere.service`.

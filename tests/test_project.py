@@ -1,3 +1,4 @@
+import gzip
 import importlib.util
 import json
 import os
@@ -268,6 +269,78 @@ class BridgeHttpTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(req)
         self.assertEqual(caught.exception.code, 404)
+
+    def _post_json(self, path, body):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=json.dumps(body).encode(),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def _get_card(self, sid: str, accept_encoding: str | None = None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/sessions/{sid}/card")
+        if accept_encoding is not None:
+            req.add_header("Accept-Encoding", accept_encoding)
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, res.headers, res.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    CARD = {
+        "title": "Nightly run",
+        "subtitle": "Yesterday",
+        "questions": [{
+            "id": "q1",
+            "label": "Which run?",
+            "recommended": "a",
+            "options": [
+                {"id": "a", "label": "Last night", "hint": "00:30"},
+                {"id": "b", "label": "Previous"},
+            ],
+        }],
+    }
+
+    def test_card_round_trip(self):
+        code, stored = self._post_json("/sessions/ses_x/card", self.CARD)
+        self.assertEqual(code, 200)
+        self.assertEqual(stored, self.CARD)
+        code, headers, raw = self._get_card("ses_x")
+        self.assertEqual(code, 200)
+        self.assertIsNone(headers.get("Content-Encoding"))
+        card = json.loads(raw)
+        self.assertEqual(card, self.CARD)
+        self.assertEqual(card["questions"][0]["id"], "q1")
+        self.assertEqual([o["id"] for o in card["questions"][0]["options"]], ["a", "b"])
+
+    def test_card_returns_gzip_when_asked(self):
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        code, headers, raw = self._get_card("ses_x", "gzip")
+        self.assertEqual(code, 200)
+        self.assertEqual(headers.get("Content-Encoding"), "gzip")
+        self.assertEqual(json.loads(gzip.decompress(raw)), self.CARD)
+
+    def test_missing_card_returns_404(self):
+        code, _, _ = self._get_card("ses_none")
+        self.assertEqual(code, 404)
+
+    def test_malformed_card_returns_400(self):
+        code, _ = self._post_json("/sessions/ses_x/card", {"title": "no questions"})
+        self.assertEqual(code, 400)
+        code, _ = self._post_json("/sessions/ses_x/card", {"questions": "not a list"})
+        self.assertEqual(code, 400)
+        code, _ = self._post_json("/sessions/ses_x/card", ["not", "an", "object"])
+        self.assertEqual(code, 400)
+
+    def test_card_survives_bridge_restart(self):
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        reloaded = _load_bridge(Path(self.tmp.name))
+        self.assertEqual(reloaded.get_card("ses_x"), self.CARD)
 
 
 class KnowledgeSearchTest(unittest.TestCase):
