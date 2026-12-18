@@ -23,7 +23,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `BridgeClient` interface (`sessions(limit)`, `history(sessionId, limit)`,
   `say(sessionId, text)`, `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
   `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
-  `https://opencode-server.tail310833.ts.net:8445`.
+  `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
+  is the one shared send path used by `ChatState` and the notification reply service.
 - `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
   timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
   calls `GET /sessions?limit=N`, `GET /sessions/<id>/history?limit=N`,
@@ -120,6 +121,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
   Text goes unchanged to the bridge, no second confirmation.
+- Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
+  assistant answer with conversation title = session title, a reply action
+  (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service
+  `PendingIntent`) and a mark-as-read action that only cancels the notification. Channel
+  `messages`; `ChatScreen` posts after a successful send and `NotificationReplyService`
+  posts the new answer after a reply. The reply service is declared in the car manifest
+  (not exported), reads `RemoteInput.getResultsFromIntent`, validates through pure
+  `handleNotificationReply` and calls shared `sendReply` on `Dispatchers.IO`.
+  `NotificationReplyTest.kt` covers exact text pass-through and ignored empty replies.
+  `app` declares `POST_NOTIFICATIONS`; `car` depends on `androidx.core:core:1.15.0`.
 - Decisions: selecting a `SessionKind.DECISION` session pushes `DecisionScreen`; other
   sessions push `ChatScreen`. `DecisionState` (`DecisionState.kt`) loads
   `client.card(sessionId)` on `Dispatchers.IO`, treats a `null` card (404 or `closed`) as

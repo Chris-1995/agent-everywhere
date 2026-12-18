@@ -21,3 +21,7 @@ interface BridgeClient {
 
     fun decision(sessionId: String, questionId: String, optionId: String, end: Boolean): DecisionCard?
 }
+
+// One send path for the conversation reply and the notification reply.
+fun sendReply(client: BridgeClient, sessionId: String, text: String): Reply =
+    client.say(sessionId, text)
