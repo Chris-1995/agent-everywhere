@@ -41,7 +41,11 @@ Existing routes:
 - `POST /sessions` with `{"title","channel","device","agent"}`
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
-  `/api/session/<id>/prompt`. Issue #9 makes it wait and return the answer.
+  `/api/session/<id>/prompt`, then waits with `/api/experimental/session/<id>/wait`
+  (subprocess timeout 120 s) and reads `/api/session/<id>/message?order=asc&limit=50`.
+  Returns `{"accepted": true, "answer": "...", "user": {"text", "time"}}` with the assistant
+  text parts after the user message joined in order, reasoning dropped. Failed, timed-out
+  or interrupted turns return non-200 with an `error` text.
 - `DELETE /sessions/<id>`; removes the session and its channel and card files.
 - `GET /sessions/<id>/history?limit=N`; calls
   `/api/session/<id>/message?order=asc&limit=N` (default 50) and returns
