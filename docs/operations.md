@@ -22,6 +22,17 @@ curl -X POST localhost:8787/sessions/<id>/channel -d '{"channel":"car"}'
 curl -X DELETE localhost:8787/sessions/<id>
 ```
 
+`POST /sessions/<id>/say` prepends the context card, posts the prompt, waits for the turn
+to finish (`/api/experimental/session/<id>/wait`, subprocess timeout 120 s) and reads the
+history (`order=asc&limit=50`). It returns the assistant text parts joined in order,
+without reasoning parts:
+
+```json
+{"accepted": true, "answer": "…", "user": {"text": "…", "time": 1796755116879}}
+```
+
+A failed turn, a failed call or a timeout returns a non-200 status with an `error` text.
+
 ## Access from outside
 
 The bridge listens on `127.0.0.1` only. For the phone it comes to the edge through Tailscale:

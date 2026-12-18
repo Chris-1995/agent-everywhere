@@ -28,6 +28,7 @@ STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/shar
 META = STATE / "meta"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
 TIMEOUT = 30
+WAIT_TIMEOUT = 120
 
 CHANNELS = {
     "notebook": {
@@ -53,15 +54,16 @@ CHANNELS = {
 
 # ---------------------------------------------------------------- opencode
 
-def _api(*args: str, body: dict | None = None) -> tuple[int, dict | list | str]:
+def _api(*args: str, body: dict | None = None,
+         timeout: int = TIMEOUT) -> tuple[int, dict | list | str]:
     """One call against the running service through `opencode api`."""
     cmd = [OPENCODE, "api", *args]
     if body is not None:
         cmd += ["-d", json.dumps(body)]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return 504, {"error": "opencode does not respond"}
+        return 504, {"error": f"opencode does not respond within {timeout} s"}
     raw = out.stdout.strip()
     err = out.stderr.strip()
     status = None
@@ -120,9 +122,49 @@ def session_history(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
     return _api("GET", f"/api/session/{sid}/message?order=asc&limit={limit}")
 
 
+def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
+    return _api("POST", f"/api/experimental/session/{sid}/wait", timeout=WAIT_TIMEOUT)
+
+
 def _message_time(msg: dict):
     ts = msg.get("time")
     return ts.get("created") if isinstance(ts, dict) else ts
+
+
+def turn_answer(raw: list, since: int | None) -> tuple[str, str | None]:
+    """Answer text and failure message for the turn starting at `since`."""
+    messages = [
+        msg for msg in raw
+        if isinstance(msg, dict) and (since is None or (_message_time(msg) or 0) >= since)
+    ]
+    for msg in messages:
+        if msg.get("type") == "idle" and msg.get("outcome") not in (None, "succeeded"):
+            err = msg.get("error")
+            if isinstance(err, dict):
+                err = err.get("message") or err.get("type")
+            return "", str(err or f"turn {msg.get('outcome')}")
+    answer = "".join(
+        part.get("text") or ""
+        for msg in messages
+        if msg.get("type") == "assistant"
+        for part in (msg.get("content") or [])
+        if isinstance(part, dict) and part.get("type") == "text"
+    )
+    return answer, None
+
+
+def _error_text(response, fallback: str) -> str:
+    if isinstance(response, dict):
+        err = response.get("error")
+        if isinstance(err, dict):
+            return str(err.get("message") or err.get("type") or fallback)
+        if err:
+            return str(err)
+        if response.get("message"):
+            return str(response["message"])
+    elif isinstance(response, str) and response:
+        return response
+    return fallback
 
 
 def chat_turns(raw: list) -> list[dict]:
@@ -278,8 +320,41 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._send(400, {"error": "text missing"})
             card = context_card(sid)
-            status, response = send_sentence(sid, f"{card}\n\n{text}" if card else text)
-            return self._send(status, {"accepted": status in (200, 201), "response": response})
+            prompt = f"{card}\n\n{text}" if card else text
+            status, response = send_sentence(sid, prompt)
+            if status not in (200, 201):
+                return self._send(status, {
+                    "accepted": False,
+                    "error": _error_text(response, "prompt failed"),
+                })
+            user = response.get("data") if isinstance(response, dict) else None
+            if not isinstance(user, dict):
+                user = {}
+            user_time = _message_time(user)
+            user_text = user.get("text")
+            if user_text is None:
+                user_text = (user.get("payload") or {}).get("text") or prompt
+            status, response = wait_for_turn(sid)
+            if status not in (200, 204):
+                return self._send(status if status >= 400 else 502, {
+                    "accepted": False,
+                    "error": _error_text(response, "turn timed out or failed"),
+                })
+            status, response = session_history(sid)
+            if status != 200:
+                return self._send(status, {
+                    "accepted": False,
+                    "error": _error_text(response, "history failed"),
+                })
+            raw = response.get("data") if isinstance(response, dict) else []
+            answer, failure = turn_answer(raw or [], user_time)
+            if failure:
+                return self._send(502, {"accepted": False, "error": failure})
+            return self._send(200, {
+                "accepted": True,
+                "answer": answer,
+                "user": {"text": user_text, "time": user_time},
+            })
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, set_channel(parts[1], data))
