@@ -4,7 +4,11 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import unittest.mock
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +83,43 @@ class ApiStatusTest(unittest.TestCase):
         status, body = self.bridge.create_session("probe")
         self.assertEqual(status, 200)
         self.assertEqual(body["data"]["id"], "ses_x")
+
+
+class BridgeHttpTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+        class QuietHandler(self.bridge.Handler):
+            def log_message(self, fmt, *args):
+                pass
+
+        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def test_missing_session_returns_non_200(self):
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 1,
+                '{"_tag":"SessionNotFoundError","message":"Session not found: ses_x"}',
+                "HTTP 404 Not Found\n",
+            )
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/sessions/ses_x/say",
+            data=json.dumps({"text": "hello"}).encode(),
+            method="POST",
+        )
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(req)
+        self.assertEqual(caught.exception.code, 404)
 
 
 class KnowledgeSearchTest(unittest.TestCase):
