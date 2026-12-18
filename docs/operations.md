@@ -17,6 +17,7 @@ curl "localhost:8787/sessions?limit=10"
 curl -X POST localhost:8787/sessions -d '{"title":"question on the treadmill","channel":"notebook"}'
 curl -X POST localhost:8787/sessions/<id>/say -d '{"text":"What was in the nightly run yesterday?"}'
 curl localhost:8787/sessions/<id>/channel
+curl "localhost:8787/sessions/<id>/history?limit=50"
 curl -X POST localhost:8787/sessions/<id>/channel -d '{"channel":"car"}'
 curl -X DELETE localhost:8787/sessions/<id>
 ```

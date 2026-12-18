@@ -104,6 +104,56 @@ class BridgeHttpTest(unittest.TestCase):
         self.server.server_close()
         self.tmp.cleanup()
 
+    def _get(self, path: str):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}") as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_history_returns_turns_oldest_first(self):
+        history = {"data": [
+            {"id": "msg_u", "type": "user", "text": "hello", "time": {"created": 1000}},
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "reasoning", "text": "thinking"},
+                 {"type": "tool", "text": "tool output"},
+                 {"type": "text", "text": "Hi "},
+                 {"type": "text", "text": "there"},
+             ]},
+        ]}
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"messages": [
+            {"role": "user", "text": "hello", "time": 1000},
+            {"role": "assistant", "text": "Hi there", "time": 2000},
+        ]})
+        self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=asc&limit=50")
+
+    def test_history_unknown_session_returns_non_200(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 1,
+                '{"_tag":"SessionNotFoundError","message":"Session not found: ses_x"}',
+                "HTTP 404 Not Found\n",
+            )
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history?limit=5")
+        self.assertEqual(code, 404)
+        self.assertEqual(body["_tag"], "SessionNotFoundError")
+        self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=asc&limit=5")
+
     def test_missing_session_returns_non_200(self):
         def run(cmd, **kwargs):
             return subprocess.CompletedProcess(
