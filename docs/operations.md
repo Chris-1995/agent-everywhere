@@ -73,6 +73,109 @@ Check from a device in the tailnet:
 curl https://opencode-server.tail310833.ts.net:8445/health
 ```
 
+## Android APK
+
+The Pi cannot build Android. `.github/workflows/android.yml` builds the debug APK on GitHub
+Actions and signs it with one fixed keystore, so every build installs over the previous one.
+Pull requests, including forks and Dependabot, can run without repository secrets; the
+workflow then skips the fixed keystore and builds with Android's debug key. A push to `main`
+and a manual run require all four secrets and fail before Gradle when one is missing.
+
+### Keystore and secrets (once)
+
+The local original lives in `/mnt/oc-storage/keystore/` and is neither in git nor served:
+`android.jks` plus its password in `password`. Generate it there:
+
+```bash
+mkdir -p /mnt/oc-storage/keystore
+python3 -c 'import secrets; print(secrets.token_urlsafe(24))' \
+  > /mnt/oc-storage/keystore/password
+chmod 600 /mnt/oc-storage/keystore/password
+PW=$(tr -d '\n' < /mnt/oc-storage/keystore/password)
+keytool -genkeypair -v \
+  -keystore /mnt/oc-storage/keystore/android.jks \
+  -storetype PKCS12 \
+  -alias agent-everywhere \
+  -keyalg RSA -keysize 2048 -validity 10000 \
+  -dname "CN=Agent Everywhere" \
+  -storepass "$PW" -keypass "$PW" -noprompt
+```
+
+Store the keystore and its passwords in the repository's GitHub Actions secrets:
+
+```bash
+base64 -w0 /mnt/oc-storage/keystore/android.jks \
+  | gh secret set ANDROID_KEYSTORE_BASE64 --repo Chris-1995/agent-everywhere
+tr -d '\n' < /mnt/oc-storage/keystore/password \
+  | gh secret set ANDROID_KEYSTORE_PASSWORD --repo Chris-1995/agent-everywhere
+printf '%s' agent-everywhere \
+  | gh secret set ANDROID_KEY_ALIAS --repo Chris-1995/agent-everywhere
+tr -d '\n' < /mnt/oc-storage/keystore/password \
+  | gh secret set ANDROID_KEY_PASSWORD --repo Chris-1995/agent-everywhere
+gh secret list --repo Chris-1995/agent-everywhere
+```
+
+The Gradle build reads the secrets through `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`
+and `KEY_PASSWORD`. `KEYSTORE_PATH` is empty when the signing step is skipped, and
+`app/build.gradle.kts` then leaves the default debug signing in place.
+
+### Get the APK onto the phone
+
+The workflow uploads the artifact `agent-everywhere-debug` with `app-debug.apk`. Download it
+on the Pi:
+
+```bash
+gh run download --repo Chris-1995/agent-everywhere \
+  --name agent-everywhere-debug --dir ~/agent-everywhere-apk
+```
+
+Install `adb` once with `sudo apt-get install -y adb`. With the phone on Pi USB and USB
+debugging enabled, check that it is listed and install over the old app:
+
+```bash
+adb devices
+adb install -r ~/agent-everywhere-apk/app-debug.apk
+```
+
+`-r` keeps the app data. A `INSTALL_FAILED_UPDATE_INCOMPATIBLE` error means the installed
+APK came from a different key; remove it once with
+`adb uninstall de.hohlbein.agenteverywhere` and install again.
+
+For download inside the tailnet, copy the APK to the served folder:
+
+```bash
+cp ~/agent-everywhere-apk/app-debug.apk \
+  /mnt/oc-storage/agent-everywhere/agent-everywhere.apk
+```
+
+The Tailscale entry points at that folder:
+
+```bash
+sudo tailscale serve --bg --https=8446 /mnt/oc-storage/agent-everywhere
+```
+
+Then the APK is reachable at
+`https://opencode-server.tail310833.ts.net:8446/agent-everywhere.apk`, and
+`bin/download-link /mnt/oc-storage/agent-everywhere/agent-everywhere.apk` builds the same
+address. Tailscale serves it only in the tailnet, Funnel stays off.
+
+A later release build is prepared in `app/build.gradle.kts` (release build type uses the
+same signing config); the workflow then needs a matching `:app:assembleRelease` step and the
+artifact path `app/build/outputs/apk/release/app-release.apk`.
+
+### State (2026-12-18)
+
+What is set up and what has not run yet:
+
+- Keystore generated at `/mnt/oc-storage/keystore/android.jks` with the password in
+  `/mnt/oc-storage/keystore/password`; the four Actions secrets are set.
+- `adb` is installed on the Pi; `tailscale serve` on port 8446 points at
+  `/mnt/oc-storage/agent-everywhere`; `bin/download-link` has the 8446 route.
+- The workflow has not run for this change (the branch is not pushed), no artifact has been
+  downloaded, and no phone was attached (`adb devices` listed none). So the signed APK, the
+  install over USB and a repeat install over the old app are still unverified. The first
+  push to `main` has to confirm them and this note gets updated.
+
 ## Services on the machine
 
 | Service | Port | Purpose |
