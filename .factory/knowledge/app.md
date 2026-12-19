@@ -404,9 +404,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   session rows and delete, delete confirmation, chat input/send/back and decision
   options/buttons. Seven tests cover list/chat/reply, waiting and failed send, decision
   selection/end, delete cancel/confirm, empty-list creation, list error/retry and
-  notification/deep-link intents. Tests launch the real activity via shell `am start`,
-  wait for its window and capture screenshots with shell `screencap` under
-  `/data/local/tmp/agenteverywhere-e2e`. Workflow job `emulator-e2e` depends on `debug`,
+  notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  deliver later intents through activity-task flags, and capture screenshots with shell
+  `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Workflow job `emulator-e2e`
+  depends on `debug`,
   boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
   it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
   APKs as `phone-e2e-apks` even on failure. Both jobs sign with the fixed keystore when
