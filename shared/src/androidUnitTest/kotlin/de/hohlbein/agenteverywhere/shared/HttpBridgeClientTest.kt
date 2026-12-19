@@ -112,9 +112,11 @@ class HttpBridgeClientTest {
     }
 
     @Test
-    fun createSessionRejectsInvalidJson() = withStub(body = "{not json") { stub ->
-        assertFailsWith<BridgeResponseException> {
-            HttpBridgeClient(stub.url).createSession("Treadmill question")
+    fun createSessionRejectsInvalidJson() {
+        withStub(body = "{not json") { stub ->
+            assertFailsWith<BridgeResponseException> {
+                HttpBridgeClient(stub.url).createSession("Treadmill question")
+            }
         }
     }
 

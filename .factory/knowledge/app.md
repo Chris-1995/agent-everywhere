@@ -46,7 +46,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `gradle :shared:testDebugUnitTest --no-daemon`; they cover the shared state and
   decision call arguments. `HttpBridgeClientTest` uses a local JDK `HttpServer` and
   the `org.json:json:20240303` test dependency to check `createSession` request bodies,
-  id parsing and the error mapping.
+  id parsing and the error mapping. JUnit 4 rejects `@Test` methods that do not return
+  `Unit` (`InvalidTestClassError`); do not write them as expression bodies ending in a
+  value-returning call such as `assertFailsWith`.
 
 ## Design system (shared, app, car)
 
