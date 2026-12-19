@@ -1,8 +1,9 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -16,11 +17,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
-import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
-import androidx.test.runner.lifecycle.Stage
 import java.util.concurrent.CountDownLatch
 import org.json.JSONObject
 import org.junit.After
@@ -42,6 +43,7 @@ class PhoneE2ETest {
         GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
 
     private lateinit var server: FakeBridgeServer
+    private var scenario: ActivityScenario<MainActivity>? = null
 
     @Before
     fun setUp() {
@@ -51,6 +53,8 @@ class PhoneE2ETest {
     @After
     fun tearDown() {
         server.sayGate?.countDown()
+        scenario?.close()
+        scenario = null
         server.stop()
     }
 
@@ -292,37 +296,28 @@ class PhoneE2ETest {
         kind: String? = null,
         reuseTask: Boolean = false,
     ) {
-        val extras = buildString {
-            append(" --es bridge_url ").append(server.baseUrl)
-            if (sessionId != null) append(" --es session_id ").append(sessionId)
-            if (title != null) append(" --es session_title ").append(title)
-            if (kind != null) append(" --es session_kind ").append(kind)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
+            if (sessionId != null) putExtra("session_id", sessionId)
+            if (title != null) putExtra("session_title", title)
+            if (kind != null) putExtra("session_kind", kind)
+            addFlags(
+                if (reuseTask) {
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                } else {
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+                },
+            )
         }
-        val flags = if (reuseTask) "0x34000000" else "0x10008000"
-        shellCommand(
-            "am start -W -f $flags -n de.hohlbein.agenteverywhere/.MainActivity$extras",
-        )
-        waitForAppWindow()
-    }
-
-    // Let the real activity reach RESUMED and finish its first frame before Compose tests run.
-    private fun waitForAppWindow() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
-        val deadline = SystemClock.uptimeMillis() + 15_000
-        while (SystemClock.uptimeMillis() < deadline) {
-            var resumed = false
-            instrumentation.runOnMainSync {
-                resumed = monitor.getActivitiesInStage(Stage.RESUMED)
-                    .any { it is MainActivity }
-            }
-            if (resumed) {
-                instrumentation.uiAutomation.waitForIdle(500, 5_000)
-                return
-            }
-            Thread.sleep(100)
+        if (reuseTask) {
+            context.startActivity(intent)
+        } else {
+            scenario?.close()
+            scenario = ActivityScenario.launch(intent)
         }
-        throw AssertionError("MainActivity did not reach RESUMED")
     }
 
     private fun waitForTag(tag: String) {

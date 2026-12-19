@@ -24,10 +24,9 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `phone-e2e-results` from both success and failed runs. Artifact `phone-e2e-apks`
   carries the app and instrumentation APKs signed with the fixed key when repository
   secrets are available.
-- Tests start the real activity through the shell (`am start` via `UiAutomation`) and
-  wait for its window before Compose assertions. This avoids MIUI aborting a background
-  activity start from the instrumentation process; it passes on the Pixel emulator and
-  can be used on HyperOS/MIUI phones.
+- Tests launch the real activity with `ActivityScenario`; notification-style extras and
+  later `onNewIntent` delivery use the same activity-task flags as the notification
+  intent. This keeps Compose recomposition on the Android main looper.
 
 Cases in `PhoneE2ETest`:
 
@@ -99,5 +98,5 @@ Findings from that pass:
 The three fixed layout findings are verified by the emulator screenshots and the
 keyboard-open chat test; the remaining findings are intentionally not encoded as expected
 behavior. The physical Poco run was stopped after MIUI blocked background activity starts;
-the suite now launches through the shell, but CI is the primary target. After the remaining
-findings are fixed, add assertions for plain-text previews and the single loading indicator.
+the CI emulator is the primary target. After the remaining findings are fixed, add
+assertions for plain-text previews and the single loading indicator.
