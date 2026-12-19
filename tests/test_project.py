@@ -468,6 +468,38 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(unknown_option, 400)
         self.assertEqual(seen, [])
 
+    def test_create_session_without_title_does_not_force_voice_session(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_new"}}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions", {"channel": "phone"})
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"id": "ses_new"})
+        payload = json.loads(seen[-1][-1])
+        self.assertEqual(payload.get("title"), "")
+        self.assertNotEqual(payload.get("title"), "Voice session")
+        self.assertEqual(payload.get("agent"), "general")
+
+    def test_create_session_keeps_explicit_title(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_named"}}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, _ = self._post("/sessions", {"title": "Treadmill question"})
+
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(seen[-1][-1]).get("title"), "Treadmill question")
+
     def test_sessions_returns_kind_for_each_session(self):
         self.bridge.set_card("ses_dec", {"title": "Card", "questions": []})
         sessions = {"data": [

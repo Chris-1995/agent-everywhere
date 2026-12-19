@@ -11,7 +11,7 @@ interface BridgeClient {
     fun sessions(limit: Int = 20): List<Session>
 
     fun createSession(
-        title: String,
+        title: String = "",
         channel: String? = null,
         device: String? = null,
         agent: String = "general",

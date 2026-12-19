@@ -1,0 +1,101 @@
+package de.hohlbein.agenteverywhere.shared
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PhoneSessionsStateTest {
+    private val existing = Session("ses_one", "Nightly run")
+
+    @Test
+    fun emptyLoadCreatesDirectly() {
+        val state = PhoneSessionsState().loaded(emptyList())
+
+        assertTrue(state.createDirectly)
+        assertFalse(state.hasNewSessionRow)
+        assertFalse(state.loading)
+    }
+
+    @Test
+    fun existingSessionsShowTheNewSessionRowAndDoNotCreate() {
+        val state = PhoneSessionsState().loaded(listOf(existing))
+
+        assertFalse(state.createDirectly)
+        assertTrue(state.hasNewSessionRow)
+        assertEquals("Nightly run", state.sessions!!.single().title)
+    }
+
+    @Test
+    fun failedLoadDoesNotCreateDirectly() {
+        val state = PhoneSessionsState().startLoad().loadFailed("Bridge offline")
+
+        assertFalse(state.createDirectly)
+        assertEquals("Bridge offline", state.loadError)
+        assertNull(state.sessions)
+    }
+
+    @Test
+    fun startingCreateStopsTheDirectTrigger() {
+        val state = PhoneSessionsState().loaded(emptyList()).startCreate()
+
+        assertTrue(state.creating)
+        assertFalse(state.createDirectly)
+    }
+
+    @Test
+    fun creationFailureKeepsTheErrorAndRetryStartsAgain() {
+        val failed = PhoneSessionsState().loaded(emptyList())
+            .startCreate()
+            .createFailed("model unavailable")
+
+        assertFalse(failed.creating)
+        assertFalse(failed.createDirectly)
+        assertEquals("model unavailable", failed.createError)
+
+        val retried = failed.startCreate()
+        assertTrue(retried.creating)
+        assertNull(retried.createError)
+        assertFalse(retried.createDirectly)
+    }
+
+    @Test
+    fun createdSessionIsAddedAndOpened() {
+        val state = PhoneSessionsState().loaded(listOf(existing))
+            .startCreate()
+            .created(Session("ses_new", ""))
+
+        assertEquals(listOf("ses_one", "ses_new"), state.sessions!!.map { it.id })
+        assertEquals("", state.sessions!!.last().title)
+        assertEquals("ses_new", state.openedSessionId)
+        assertFalse(state.creating)
+        assertNull(state.createError)
+        assertTrue(state.hasNewSessionRow)
+
+        val handled = state.openedSessionHandled()
+        assertNull(handled.openedSessionId)
+        assertEquals(listOf("ses_one", "ses_new"), handled.sessions!!.map { it.id })
+    }
+
+    @Test
+    fun createdSessionAddsToEmptyListAndDoesNotDuplicate() {
+        val created = PhoneSessionsState().loaded(emptyList())
+            .startCreate()
+            .created(Session("ses_new", ""))
+        assertEquals(listOf("ses_new"), created.sessions!!.map { it.id })
+
+        val again = created.loaded(listOf(Session("ses_new", "Named"))).created(Session("ses_new", ""))
+
+        assertEquals(1, again.sessions!!.count { it.id == "ses_new" })
+        assertEquals("Named", again.sessions!!.single().title)
+    }
+
+    @Test
+    fun loadedListKeepsTheOpencodeTitle() {
+        val state = PhoneSessionsState().loaded(listOf(Session("ses_one", "Treadmill question")))
+
+        assertEquals("Treadmill question", state.find("ses_one")!!.title)
+        assertFalse(state.sessions!!.any { it.title == "Voice session" })
+    }
+}

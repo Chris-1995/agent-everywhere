@@ -68,6 +68,17 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun createSessionKeepsEmptyTitleWithoutVoiceFallback() = withStub { stub ->
+        val id = HttpBridgeClient(stub.url).createSession(title = "", channel = "phone")
+
+        assertEquals("ses_new", id)
+        val json = JSONObject(stub.requests.single().body)
+        assertEquals("", json.getString("title"))
+        assertEquals("phone", json.getString("channel"))
+        assertEquals("general", json.getString("agent"))
+    }
+
+    @Test
     fun createSessionPostsOptionalChannelDeviceAndAgent() = withStub { stub ->
         val id = HttpBridgeClient(stub.url).createSession(
             title = "Nightly run",

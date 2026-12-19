@@ -41,8 +41,9 @@ Existing routes:
   `channel`. `kind` is `decision` when an open card exists, else the opencode `agent`
   name when it is one of `general`, `decision`, `work`, `factory`, else `general`.
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
-  A blank title falls back to `Voice session`, a missing agent to `general`; the channel is
-  stored only when `channel` is set.
+  A blank title stays empty so opencode titles the session from the conversation (no
+  `Voice session` fallback), a missing agent defaults to `general`; the channel is stored
+  only when `channel` is set.
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
   `/api/session/<id>/prompt`, then waits with `/api/experimental/session/<id>/wait`
