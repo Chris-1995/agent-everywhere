@@ -98,23 +98,7 @@ jobs:
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
             -no-snapshot -camera-back none -camera-front none
-          script: |
-            set +e
-            pwd
-            id
-            out="build/outputs/phone-e2e"
-            mkdir -p "$out/screenshots"
-            adb logcat -c
-            gradle :app:connectedDebugAndroidTest --no-daemon
-            status=$?
-            adb shell 'ls /sdcard/Android/data/de.hohlbein.agenteverywhere/files/screenshots/*.png' \
-              > "$out/screenshots.txt" 2>/dev/null || true
-            while IFS= read -r shot; do
-              [ -n "$shot" ] && adb pull "$shot" "$out/screenshots/" || true
-            done < "$out/screenshots.txt"
-            adb logcat -d > "$out/logcat.txt" || true
-            ls -la "$out/screenshots"
-            exit "$status"
+          script: bash .github/scripts/emulator-e2e.sh
       - name: Upload E2E results
         if: always()
         uses: actions/upload-artifact@v4
