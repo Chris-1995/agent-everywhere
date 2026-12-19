@@ -132,6 +132,12 @@ class PhoneChatUiTest {
     }
 
     @Test
+    fun failedSendTextIsRestoredWithoutLosingADraft() {
+        assertEquals("Are you there?", restoreFailedSend("Are you there?", ""))
+        assertEquals("Are you there? next", restoreFailedSend("Are you there?", "  next"))
+    }
+
+    @Test
     fun overlayOpensAndCloses() {
         val closed = PageOverlayState()
         assertFalse(closed.isOpen)

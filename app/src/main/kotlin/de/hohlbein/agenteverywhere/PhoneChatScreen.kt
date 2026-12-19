@@ -75,6 +75,7 @@ import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.PageOverlayState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
+import de.hohlbein.agenteverywhere.shared.restoreFailedSend
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import java.time.Instant
 import java.time.ZoneId
@@ -156,8 +157,8 @@ fun PhoneChatScreen(
             input = ""
             scope.launch {
                 val handled = state.send(text) { revision++ }
-                if (handled && state.error != null && input.isBlank()) {
-                    input = text
+                if (handled && state.error != null) {
+                    input = restoreFailedSend(text, input)
                 }
             }
         }
@@ -250,9 +251,9 @@ fun PhoneChatScreen(
                         focusedTextColor = AeTheme.colors.ink,
                         unfocusedTextColor = AeTheme.colors.ink,
                         focusedBorderColor = AeTheme.colors.primary,
-                        unfocusedBorderColor = AeTheme.colors.line,
-                        focusedContainerColor = AeTheme.colors.surfaceRaised,
-                        unfocusedContainerColor = AeTheme.colors.surfaceRaised,
+                        unfocusedBorderColor = AeTheme.colors.lineStrong,
+                        focusedContainerColor = AeTheme.colors.surfaceSunken,
+                        unfocusedContainerColor = AeTheme.colors.surfaceSunken,
                         cursorColor = AeTheme.colors.primary,
                         focusedPlaceholderColor = AeTheme.colors.inkMuted,
                         unfocusedPlaceholderColor = AeTheme.colors.inkMuted,

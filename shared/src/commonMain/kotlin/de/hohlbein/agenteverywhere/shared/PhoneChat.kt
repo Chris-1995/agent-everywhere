@@ -25,6 +25,10 @@ fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneCha
         page = page?.trim()?.takeIf { it.isNotEmpty() },
     )
 
+/** Keeps the failed text when the user typed a draft while the turn was pending. */
+fun restoreFailedSend(failed: String, draft: String): String =
+    if (draft.isBlank()) failed else failed + " " + draft.trimStart()
+
 /** Overlay host state for a session's HTML or Lavish page. */
 data class PageOverlayState(val page: String? = null) {
     val isOpen: Boolean get() = page != null
