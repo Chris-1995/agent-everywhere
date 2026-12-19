@@ -13,6 +13,7 @@ The condensed knowledge for factory runs lives here:
 - `decisions.md` — settled decisions and why.
 - `api.md` — opencode service API, field paths, timing numbers, bridge contract.
 - `app.md` — app modules, Android Auto templates, voice path, build and test setup.
+- `design.md` — design sources, tokens, brand state and the implementation contract.
 
 The long form lives in `docs/`; `STRATEGY.md` is the vision and wins when a ticket conflicts.
 Everything committed is in English. Python is standard library only.

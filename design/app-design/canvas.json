@@ -1,0 +1,112 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-18T15:34:00Z"
+  },
+  "title": "Agent Everywhere – App-Design",
+  "launch": {
+    "view": "canvas",
+    "page": "overview"
+  },
+  "pages": [
+    {
+      "id": "overview",
+      "name": "Überblick"
+    },
+    {
+      "id": "phone",
+      "name": "Handy"
+    },
+    {
+      "id": "car",
+      "name": "Auto"
+    }
+  ],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 880,
+      "h": 600,
+      "title": "Einleitung",
+      "page": "overview"
+    },
+    "Palette.dc.html": {
+      "x": 0,
+      "y": 720,
+      "w": 880,
+      "h": 640,
+      "title": "Farben & Typografie",
+      "page": "overview"
+    },
+    "Sessions.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Sitzungen",
+      "page": "phone"
+    },
+    "Chat.dc.html": {
+      "x": 470,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Chat",
+      "page": "phone"
+    },
+    "Decision.dc.html": {
+      "x": 940,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Entscheidung",
+      "page": "phone"
+    },
+    "Session-New.dc.html": {
+      "x": 1410,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Neue Sitzung",
+      "page": "phone"
+    },
+    "Dark.dc.html": {
+      "x": 1880,
+      "y": 0,
+      "w": 390,
+      "h": 844,
+      "title": "Sitzungen dunkel",
+      "page": "phone"
+    },
+    "Head-Unit.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 800,
+      "h": 480,
+      "title": "Head-Unit",
+      "page": "car"
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Palette.dc.html",
+    "Sessions.dc.html",
+    "Chat.dc.html",
+    "Decision.dc.html",
+    "Session-New.dc.html",
+    "Dark.dc.html",
+    "Head-Unit.dc.html"
+  ],
+  "notes": {},
+  "designSystems": [
+    {
+      "title": "Agent Everywhere Design System",
+      "namespace": "agent-everywhere",
+      "artifact": "open-artifacts://artifact/art_0mxt4yvrue0bbe86def9a768f",
+      "version": null,
+      "copiedAt": "2026-12-18T16:42:26Z"
+    }
+  ]
+}

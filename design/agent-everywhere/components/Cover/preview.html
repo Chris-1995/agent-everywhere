@@ -1,0 +1,55 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Agent Everywhere — Cover</title>
+<style>
+  html, body { margin:0; height:100%; }
+  body { background:var(--surface); color:var(--ink); font-family:var(--font-sans); overflow:hidden; }
+  .cover { position:relative; height:288px; width:960px; overflow:hidden; }
+  .art { position:absolute; top:0; left:480px; width:480px; height:288px; overflow:hidden; }
+  .art svg { display:block; width:640px; height:288px; }
+  .brand { fill:var(--primary); }
+  .tint { fill:var(--primary-soft); }
+  .clay { fill:var(--secondary); }
+  .deep { fill:var(--ink); }
+  .ground { fill:var(--surface); }
+  .blk { rx:var(--radius-lg); }
+  .tint-stroke { fill:none; stroke:var(--primary-soft); }
+  .ground-stroke { fill:none; stroke:var(--surface); }
+  .clay-stroke { fill:none; stroke:var(--secondary); }
+  .words { position:absolute; left:var(--space-6); bottom:var(--space-6); max-width:440px; }
+  .name { margin:0; font-size:72px; line-height:.93; font-weight:600; letter-spacing:-.02em; color:var(--ink); }
+  .tag { margin:var(--space-2) 0 0 2px; font-size:14px; line-height:20px; color:var(--ink-muted); }
+</style>
+</head>
+<body>
+<div class="cover">
+  <div class="art" aria-hidden="true">
+    <svg viewBox="0 0 640 288" width="640" height="288">
+      <!--
+        blocks      primary 168×288, oben angeschnitten · secondary 112×168 · ink 192×232, rechts angeschnitten · primary-soft 168×40 als Satellite
+        arrangement gestaffelter Stapel, Unterkanten auf einer Linie space-6 über dem Rand, Fugen space-4; Flächen rechts von x = 480
+        pattern     Orbit-Ringe aus dem Globus-Motiv: ein Ring mit Kern auf jeder Fläche, in Flächen- und Grundfarben geschnitten (primary-soft auf primary, surface auf secondary, secondary auf ink)
+        scales      Seiten in space-2-Schritten; Fugen space-4; Ecken radius-lg; Ringdurchmesser in space-8-Schritten
+      -->
+      <rect class="brand blk" x="16" y="-24" width="168" height="288"/>
+      <rect class="clay blk" x="200" y="96" width="112" height="168"/>
+      <rect class="deep blk" x="336" y="32" width="192" height="232"/>
+      <rect class="tint blk" x="16" y="248" width="168" height="40"/>
+      <circle class="tint-stroke" cx="100" cy="128" r="46" stroke-width="14"/>
+      <circle class="tint" cx="100" cy="128" r="12"/>
+      <circle class="ground-stroke" cx="256" cy="180" r="34" stroke-width="12"/>
+      <circle class="ground" cx="256" cy="180" r="8"/>
+      <circle class="clay-stroke" cx="432" cy="148" r="56" stroke-width="14"/>
+      <circle class="clay" cx="432" cy="148" r="10"/>
+    </svg>
+  </div>
+  <div class="words">
+    <p class="name">Agent<br>Everywhere</p>
+    <p class="tag">Dein Agent. Überall.</p>
+  </div>
+</div>
+</body>
+</html>

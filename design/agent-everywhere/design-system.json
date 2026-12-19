@@ -1,0 +1,63 @@
+{
+  "v": 3,
+  "layout": "files",
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-18T15:30:00Z"
+  },
+  "title": "Agent Everywhere Design System",
+  "namespace": "AgentEverywhere",
+  "libraries": [],
+  "sections": {},
+  "groups": [
+    "Logos",
+    "App-Icons",
+    "Session-Icons"
+  ],
+  "assetGroups": {
+    "Logos": {
+      "name": "Logos",
+      "tile": "l",
+      "order": [
+        "ae-mark.svg",
+        "ae-mark-dark.svg",
+        "ae-wordmark.svg",
+        "ae-lockup.svg"
+      ],
+      "files": {}
+    },
+    "App-Icons": {
+      "name": "App Icons",
+      "tile": "l",
+      "order": [
+        "app-icon.svg",
+        "adaptive-foreground.svg",
+        "adaptive-background.svg",
+        "adaptive-monochrome.svg"
+      ],
+      "files": {}
+    },
+    "Session-Icons": {
+      "name": "Session Icons",
+      "tile": "s",
+      "order": [
+        "session-general.svg",
+        "session-decision.svg",
+        "session-work.svg",
+        "session-factory.svg"
+      ],
+      "files": {}
+    }
+  },
+  "blobs": {},
+  "docs": {
+    "readme": "project/README.md",
+    "sections": []
+  },
+  "lastChange": {
+    "by": "Christian Hohlbein",
+    "via": "opencode general",
+    "at": "2026-12-18T16:50:00Z",
+    "note": "Illustration entfernt, Session-Icons bleiben; Logo mit Globus-Raster und ohne Bogen"
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "manifestVersion": 3,
+  "name": "Agent Everywhere Design System",
+  "namespace": "AgentEverywhere",
+  "files": [
+    "assets/App-Icons/README.md",
+    "assets/Logos/README.md",
+    "assets/Session-Icons/README.md",
+    "tokens.css"
+  ],
+  "libraries": [],
+  "components": [],
+  "assetGroups": [
+    {
+      "name": "Logos",
+      "tile": "l",
+      "order": [
+        "ae-mark.svg",
+        "ae-mark-dark.svg",
+        "ae-wordmark.svg",
+        "ae-lockup.svg"
+      ]
+    },
+    {
+      "name": "App-Icons",
+      "tile": "l",
+      "order": [
+        "app-icon.svg",
+        "adaptive-foreground.svg",
+        "adaptive-background.svg",
+        "adaptive-monochrome.svg"
+      ]
+    },
+    {
+      "name": "Session-Icons",
+      "tile": "s",
+      "order": [
+        "session-general.svg",
+        "session-decision.svg",
+        "session-work.svg",
+        "session-factory.svg"
+      ]
+    }
+  ],
+  "lastChange": {
+    "by": "Christian Hohlbein",
+    "via": "opencode general",
+    "at": "2026-12-18T16:50:00Z",
+    "note": "Illustration entfernt, Session-Icons bleiben; Logo mit Globus-Raster und ohne Bogen"
+  }
+}

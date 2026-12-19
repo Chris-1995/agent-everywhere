@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Agent Everywhere — Neue Sitzung</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/agent-everywhere/tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+  body { margin: 0; }
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; padding: 24px 16px 16px 16px; display: flex; flex-direction: column; gap: 18px; background: var(--surface); color: var(--ink); font-family: var(--font-sans);">
+  <div style="display: flex; flex-direction: column; gap: 4px;">
+    <h1 class="display" style="margin: 0;">Neue Sitzung</h1>
+    <p class="caption" style="margin: 0; color: var(--ink-muted);">Agent general · dein Server</p>
+  </div>
+
+  <div style="display: flex; flex-direction: column; gap: 8px;">
+    <span class="label" style="font-weight: 600;">Gerät</span>
+    <div style="display: flex; gap: 8px;">
+      <button style="flex: 1; min-height: 44px; border: 1px solid var(--primary); border-radius: var(--radius-full); background: var(--primary-soft); color: var(--primary); font-family: var(--font-sans); font-size: 14px; font-weight: 600; cursor: pointer;">Handy</button>
+      <button style="flex: 1; min-height: 44px; border: 1px solid var(--line-strong); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--ink); font-family: var(--font-sans); font-size: 14px; font-weight: 500; cursor: pointer;">Auto</button>
+      <button style="flex: 1; min-height: 44px; border: 1px solid var(--line-strong); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--ink); font-family: var(--font-sans); font-size: 14px; font-weight: 500; cursor: pointer;">Desktop</button>
+    </div>
+  </div>
+
+  <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;">
+    <div style="display: flex; flex-direction: column; gap: 8px;">
+      <span class="label" style="font-weight: 600;">Eingabe</span>
+      <div style="display: flex; gap: 8px;">
+        <button style="flex: 1; min-height: 44px; border: 1px solid var(--primary); border-radius: var(--radius-full); background: var(--primary-soft); color: var(--primary); font-family: var(--font-sans); font-size: 14px; font-weight: 600; cursor: pointer;">Text</button>
+        <button style="flex: 1; min-height: 44px; border: 1px solid var(--line-strong); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--ink); font-family: var(--font-sans); font-size: 14px; font-weight: 500; cursor: pointer;">Sprache</button>
+      </div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 8px;">
+      <span class="label" style="font-weight: 600;">Ausgabe</span>
+      <div style="display: flex; gap: 8px;">
+        <button style="flex: 1; min-height: 44px; border: 1px solid var(--primary); border-radius: var(--radius-full); background: var(--primary-soft); color: var(--primary); font-family: var(--font-sans); font-size: 14px; font-weight: 600; cursor: pointer;">Text</button>
+        <button style="flex: 1; min-height: 44px; border: 1px solid var(--line-strong); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--ink); font-family: var(--font-sans); font-size: 14px; font-weight: 500; cursor: pointer;">Sprache</button>
+      </div>
+    </div>
+  </div>
+  <p class="caption" style="margin: 0; color: var(--ink-muted);">Eingaben gehören zur Sitzung und werden beim Start gewählt, nicht aus Sensoren geraten.</p>
+
+  <div style="display: flex; flex-direction: column; gap: 8px;">
+    <label for="first" class="label" style="font-weight: 600;">Erste Nachricht</label>
+    <textarea id="first" rows="5" placeholder="Worum soll es gehen?" style="width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--surface-sunken); color: var(--ink); font-family: var(--font-sans); font-size: 16px; line-height: 24px; resize: none;"></textarea>
+  </div>
+
+  <div style="margin-top: auto; display: flex; flex-direction: column; gap: 10px;">
+    <button style="height: 48px; width: 100%; border: none; border-radius: var(--radius-md); background: var(--primary); color: var(--on-primary); font-family: var(--font-sans); font-size: 14px; font-weight: 600; cursor: pointer;">Sitzung starten</button>
+    <button style="height: 48px; width: 100%; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: transparent; color: var(--ink); font-family: var(--font-sans); font-size: 14px; font-weight: 600; cursor: pointer;">Abbrechen</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

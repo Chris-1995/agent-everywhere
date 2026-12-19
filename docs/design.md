@@ -1,9 +1,16 @@
 # Design system
 
-`design/agent-everywhere/` is the source of the Agent Everywhere design system,
-imported from Open Artifacts (see `ORIGIN.md`). `tokens.json` is the truth for all
-values; `tokens.css`, `README.md` and `api/` are the web and reference views.
-The assets are SVG originals.
+The design sources live in this repository:
+
+- `design/agent-everywhere/` holds the design system, originally created in
+  Open Artifacts and imported on 2026-12-18 (see `ORIGIN.md`). `tokens.json` is
+  the truth for all values; `tokens.css`, `README.md` and `api/` are the web and
+  reference views. The assets are SVG originals.
+- `design/app-design/` holds the app design canvas with the overview, phone and
+  car boards. `canvas.json` lists the pages and boards.
+- `docs/screenshots/` holds captures of the mockups.
+
+`design/agent-everywhere/` is the source for the app integration described below.
 
 ## Tokens and themes
 
