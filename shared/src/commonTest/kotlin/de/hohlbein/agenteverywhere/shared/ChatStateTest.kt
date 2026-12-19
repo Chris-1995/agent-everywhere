@@ -1,20 +1,13 @@
-package de.hohlbein.agenteverywhere.car
+package de.hohlbein.agenteverywhere.shared
 
-import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.BridgeResponseException
-import de.hohlbein.agenteverywhere.shared.DecisionCard
-import de.hohlbein.agenteverywhere.shared.Message
-import de.hohlbein.agenteverywhere.shared.Reply
-import de.hohlbein.agenteverywhere.shared.Session
-import java.io.IOException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
 
-private class FakeBridgeClient(
+private class ChatFakeBridgeClient(
     var historyResult: () -> List<Message> = { emptyList() },
     var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
 ) : BridgeClient {
@@ -51,7 +44,7 @@ private class FakeBridgeClient(
 class ChatStateTest {
     @Test
     fun loadsHistory() = runBlocking {
-        val client = FakeBridgeClient(
+        val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
         )
         val state = ChatState(client, "ses_one")
@@ -68,8 +61,8 @@ class ChatStateTest {
 
     @Test
     fun loadErrorIsShown() = runBlocking {
-        val client = FakeBridgeClient(
-            historyResult = { throw IOException("Bridge down") },
+        val client = ChatFakeBridgeClient(
+            historyResult = { throw IllegalStateException("Bridge down") },
         )
         val state = ChatState(client, "ses_one")
 
@@ -84,7 +77,7 @@ class ChatStateTest {
 
     @Test
     fun loadHttpErrorKeepsBridgeReachable() = runBlocking {
-        val client = FakeBridgeClient(
+        val client = ChatFakeBridgeClient(
             historyResult = { throw BridgeResponseException(502, "model unavailable") },
         )
         val state = ChatState(client, "ses_one")
@@ -98,7 +91,7 @@ class ChatStateTest {
 
     @Test
     fun sendWaitsInvalidatesAndAppendsAnswer() = runBlocking {
-        val client = FakeBridgeClient(
+        val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
         )
         val state = ChatState(client, "ses_one")
@@ -131,7 +124,7 @@ class ChatStateTest {
 
     @Test
     fun keepsOnlyTheLatestFiveMessages() = runBlocking {
-        val client = FakeBridgeClient(
+        val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
             sayResult = {
                 val turn = it.removePrefix("msg")
@@ -153,9 +146,9 @@ class ChatStateTest {
 
     @Test
     fun sendErrorClearsWaitingAndKeepsTurns() = runBlocking {
-        val client = FakeBridgeClient(
+        val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
-            sayResult = { throw IOException("Bridge down") },
+            sayResult = { throw IllegalStateException("Bridge down") },
         )
         val state = ChatState(client, "ses_one")
         state.load()
@@ -172,9 +165,9 @@ class ChatStateTest {
 
     @Test
     fun reloadAfterFailedSendClearsStaleUnreachable() = runBlocking {
-        val client = FakeBridgeClient(
+        val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
-            sayResult = { throw IOException("Bridge down") },
+            sayResult = { throw IllegalStateException("Bridge down") },
         )
         val state = ChatState(client, "ses_one")
         state.load()
@@ -192,7 +185,7 @@ class ChatStateTest {
 
     @Test
     fun sendHttpErrorDoesNotMarkBridgeOffline() = runBlocking {
-        val client = FakeBridgeClient(
+        val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
             sayResult = { throw BridgeResponseException(502, "model unavailable") },
         )

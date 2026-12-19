@@ -32,6 +32,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   sets `createDirectly`, `hasNewSessionRow` marks existing-list entries, `startCreate` /
   `createFailed` / `created` / `openedSessionHandled` cover retry, adding the created
   session and opening its chat; `commonTest/PhoneSessionsStateTest.kt` covers it.
+  `ChatState` (`ChatState.kt`, `CHAT_TURNS = 5`) and `DecisionState` (`DecisionState.kt`)
+  hold the conversation and decision state shared by phone and car renderers: load,
+  waiting/sending, errors, bounded message list, decision answers, and the
+  `unreachable`/`loaded` flags. Shared code runs bridge calls on `ioDispatcher`
+  (`commonMain` expect / `androidMain` actual = `Dispatchers.IO`, because commonMain
+  has no `Dispatchers.IO`); `kotlinx-coroutines-core:1.9.0` is a shared `commonMain`
+  dependency. `shouldReloadOnVpnReconnect` lives in `ConnectionStatus.kt`.
 - `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
   timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
   calls `GET /sessions?limit=N`, `POST /sessions` with `{"title", "agent"}` plus non-null
@@ -87,10 +94,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
   `GET /sessions`. Selecting one pushes `ChatScreen`. Everything comes from the bridge.
-- Chat: `ChatState` (plain class, `ChatState.kt`) holds `messages`, `waiting`, `error`,
-  `loading`, loads `history(session.id, limit = 5)` and trims it to the latest five messages,
-  and sends through `BridgeClient.say` on `Dispatchers.IO`; `ChatScreen` owns a `ChatState`,
-  launches on `Dispatchers.Main` and
+- Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
+  `error`, `loading`, loads `history(session.id, limit = 5)` and trims it to the latest five
+  messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
+  wrapper that owns a `ChatState`, launches on `Dispatchers.Main` and
   calls `invalidate()` on load completion and through the change callback around a send.
   `send` sets `waiting` and calls the callback before `say` (loading template), appends
   `reply.user` plus assistant message with `reply.time` or sets `error`, trims `messages`
@@ -105,9 +112,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `loadingTemplate` used by both car templates. `ConversationItem` keeps the message
   sender as a `Bundle` and `Person` reads it back through `Bundle`; JVM unit tests stub
   `Bundle`, so the sender name is asserted through the pure `senderNameFor`, not through
-  `CarMessage.sender`. `ChatStateTest.kt` covers load, error, waiting/invalidate order,
-  unchanged say text, the second-reply guard, the answer time and the bounded five-message
-  list; `ChatTemplateTest.kt` covers the template
+  `CarMessage.sender`. Shared `shared/src/commonTest/.../ChatStateTest.kt` covers load,
+  error, waiting/invalidate order, unchanged say text, the second-reply guard, the answer
+  time and the bounded five-message list; `ChatTemplateTest.kt` covers the template
   states and `chatCallback` pass-through.
 - Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message,
   time)`) is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient`
@@ -153,8 +160,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   requests it at runtime on API 33+ before showing the decision page; `car` depends on
   `androidx.core:core:1.15.0`.
 - Decisions: selecting a `SessionKind.DECISION` session pushes `DecisionScreen`; other
-  sessions push `ChatScreen`. `DecisionState` (`DecisionState.kt`) loads
-  `client.card(sessionId)` on `Dispatchers.IO`, treats a `null` card (404 or `closed`) as
+  sessions push `ChatScreen`. Shared `DecisionState` (plain class in `shared/commonMain`)
+  loads `client.card(sessionId)` on `ioDispatcher`, treats a `null` card (404 or `closed`) as
   `closed`, posts an option tap immediately with `end = false`, ignores already answered
   questions from `card.answers`, and `sendAndEnd()` posts the current answer with `end = true`
   then marks the card closed. `buildDecisionTemplate` (`DecisionTemplate.kt`) builds a
@@ -186,14 +193,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `unreachable` (only transport failures from `isBridgeUnreachable()`) and `loaded`; the
   screens derive `BridgeStatus` from those flags, not from any `error`. `VpnWatcher` passes
   the new connected state to its callback; `shouldReloadOnVpnReconnect(connected, loaded,
-  unreachable)` triggers a retry on VPN reconnect when the screen is not loaded or still
-  carries a stale `unreachable` flag from a failed send or decision, so the reload clears it
-  (sessions `reload()`, chat/decision `load()`, without replaying the failed request); then
-  the screen calls `invalidate()`. Unit tests: `shared/ConnectionStatusTest.kt`,
-  `shared/BridgeClientTest.kt`, `car/CarStatusTest.kt`, `car/ChatStateTest.kt`,
-  `car/DecisionStateTest.kt` cover header actions, tints, offline rows, the static
-  checking glyph and the reconnect retry rule for connected, checking, bridge-offline and
-  vpn-offline; a plain
+  unreachable)` (shared `ConnectionStatus.kt`) triggers a retry on VPN reconnect when the
+  screen is not loaded or still carries a stale `unreachable` flag from a failed send or
+  decision, so the reload clears it (sessions `reload()`, chat/decision `load()`, without
+  replaying the failed request); then the screen calls `invalidate()`. Unit tests:
+  `shared/ConnectionStatusTest.kt`, `shared/BridgeClientTest.kt`,
+  `shared/ChatStateTest.kt`, `shared/DecisionStateTest.kt`, `car/CarStatusTest.kt` cover
+  header actions, tints, offline rows, the static checking glyph and the reconnect retry
+  rule for connected, checking, bridge-offline and vpn-offline; a plain
   `ContextWrapper` test context lets `IconCompat` build resource icons in JVM tests.
 
 ## Phone (Compose Multiplatform)

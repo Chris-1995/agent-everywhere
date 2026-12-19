@@ -1,9 +1,5 @@
-package de.hohlbein.agenteverywhere.car
+package de.hohlbein.agenteverywhere.shared
 
-import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.DecisionCard
-import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
@@ -38,7 +34,7 @@ class DecisionState(
     val canEnd: Boolean get() = !closed && !sending && currentAnswer != null
 
     suspend fun load() {
-        val result = withContext(Dispatchers.IO) {
+        val result = withContext(ioDispatcher) {
             runCatching { client.card(sessionId) }
         }
         result.onSuccess { loadedCard ->
@@ -63,7 +59,7 @@ class DecisionState(
         if (open.answers.containsKey(questionId)) return
         sending = true
         error = null
-        val result = withContext(Dispatchers.IO) {
+        val result = withContext(ioDispatcher) {
             runCatching { client.decision(sessionId, questionId, optionId, false) }
         }
         result.onSuccess { updated ->
@@ -87,7 +83,7 @@ class DecisionState(
         val (questionId, optionId) = currentAnswer ?: return
         sending = true
         error = null
-        val result = withContext(Dispatchers.IO) {
+        val result = withContext(ioDispatcher) {
             runCatching { client.decision(sessionId, questionId, optionId, true) }
         }
         result.onSuccess { updated ->

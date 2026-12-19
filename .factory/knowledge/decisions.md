@@ -94,3 +94,9 @@ recognition, no cached answers.
   round 3): the car host renders header action icons statically and never starts an
   `Animatable` drawable, so the checking bridge stays a static amber glyph (broken deck)
   instead of pulsing.
+
+- Shared conversation and decision state (#45, 2026-12-19): `ChatState` and `DecisionState`
+  live in `shared/commonMain` so phone and car use the same transitions; the car screens
+  are thin wrappers that call `invalidate()`, and car templates stay unchanged. The
+  `unreachable`/`loaded` flags and `shouldReloadOnVpnReconnect` live in shared code; shared
+  tests cover both state classes and the reconnect rule.
