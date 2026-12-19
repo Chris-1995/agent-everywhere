@@ -1,8 +1,6 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
-import android.content.Context
-import android.content.Intent
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,8 +15,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
-import androidx.test.core.app.ActivityScenario
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -43,7 +39,6 @@ class PhoneE2ETest {
         GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
 
     private lateinit var server: FakeBridgeServer
-    private var scenario: ActivityScenario<MainActivity>? = null
 
     @Before
     fun setUp() {
@@ -53,7 +48,6 @@ class PhoneE2ETest {
     @After
     fun tearDown() {
         server.sayGate?.countDown()
-        scenario?.close()
         server.stop()
     }
 
@@ -253,8 +247,8 @@ class PhoneE2ETest {
 
     @Test
     fun notificationIntent_opensChat_andNewIntentSwitchesToDecision() {
-        server.addSession(FakeSession(id = "chat-1", title = "Deep linked chat"))
-        server.addSession(FakeSession(id = "decision-1", title = "Deep linked decision", kind = "decision"))
+        server.addSession(FakeSession(id = "chat-1", title = "Deep_linked_chat"))
+        server.addSession(FakeSession(id = "decision-1", title = "Deep_linked_decision", kind = "decision"))
             .setCard(
                 "decision-1",
                 FakeCard(
@@ -271,41 +265,37 @@ class PhoneE2ETest {
                     ),
                 ),
             )
-        launchActivity {
-            putExtra("session_id", "chat-1")
-            putExtra("session_title", "Deep linked chat")
-            putExtra("session_kind", "general")
-        }
+        launchActivity(sessionId = "chat-1", title = "Deep_linked_chat", kind = "general")
         waitForTag("chat_input")
-        onNodeWithText("Deep linked chat").assertIsDisplayed()
+        onNodeWithText("Deep_linked_chat").assertIsDisplayed()
 
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        context.startActivity(
-            Intent(context, MainActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                )
-                putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
-                putExtra("session_id", "decision-1")
-                putExtra("session_title", "Deep linked decision")
-                putExtra("session_kind", "decision")
-            },
+        launchActivity(
+            sessionId = "decision-1",
+            title = "Deep_linked_decision",
+            kind = "decision",
+            reuseTask = true,
         )
         waitForTag("decision_send")
         onNodeWithText("Proceed?").assertIsDisplayed()
         screenshot("14-deep-link-decision")
     }
 
-    private fun launchActivity(configure: Intent.() -> Unit = {}) {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val intent = Intent(context, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
-            configure()
+    private fun launchActivity(
+        sessionId: String? = null,
+        title: String? = null,
+        kind: String? = null,
+        reuseTask: Boolean = false,
+    ) {
+        val extras = buildString {
+            append(" --es bridge_url ").append(server.baseUrl)
+            if (sessionId != null) append(" --es session_id ").append(sessionId)
+            if (title != null) append(" --es session_title ").append(title)
+            if (kind != null) append(" --es session_kind ").append(kind)
         }
-        scenario = ActivityScenario.launch(intent)
+        val flags = if (reuseTask) "0x34000000" else "0x10008000"
+        shellCommand(
+            "am start -W -f $flags -n de.hohlbein.agenteverywhere/.MainActivity$extras",
+        )
     }
 
     private fun waitForTag(tag: String) {
