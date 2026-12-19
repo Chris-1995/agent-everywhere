@@ -352,13 +352,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   delete, delete confirmation, chat input/send/back and decision options/buttons. Seven
   tests cover list/chat/reply, waiting and failed send, decision selection/end, delete
   cancel/confirm, empty-list creation, list error/retry and notification/deep-link
-  intents. Tests save UI screenshots under the app's external `screenshots` directory.
+  intents. Tests launch the real activity via shell `am start`, wait for its window and
+  capture screenshots with shell `screencap` under `/data/local/tmp/agenteverywhere-e2e`.
   Workflow job `emulator-e2e` depends on `debug`, boots Pixel 6 API 35 on KVM and runs
   `gradle :app:connectedDebugAndroidTest --no-daemon`; it uploads screenshots, XML,
-  reports and logcat as artifact `phone-e2e-results` even on failure. It is a required
-  check on `main`. Same command runs on a connected phone; see `docs/testing.md` for the
-  2026-12-19 manual Poco pass and its open findings (status bar overlap, keyboard pan,
-  light nav bar, raw Markdown previews, slow initial load, dominant row Delete action).
+  reports and logcat as artifact `phone-e2e-results` and both APKs as `phone-e2e-apks`
+  even on failure. Both jobs sign with the fixed keystore when secrets exist;
+  `android.injected.testOnly=false` lets the test APK install over ADB on MIUI. It is a
+  required check on `main`. Fixed after the 2026-12-19 Poco pass: safe-drawing/status-bar
+  insets, keyboard resize instead of pan, and transparent themed system bars. Still open
+  and listed in `docs/testing.md`: raw Markdown previews, slow initial load, dominant row
+  Delete action and overlapping reload indicator.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.

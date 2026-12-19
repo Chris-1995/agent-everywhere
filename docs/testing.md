@@ -18,10 +18,16 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `delete_cancel`, `delete_confirm`, `chat_back`, `chat_input`, `chat_send`,
   `decision_back`, `decision_option_<question>_<option>`, `decision_send`,
   `decision_send_end`.
-- Every test saves screenshots at its main states through `UiAutomation.takeScreenshot()`
-  into the app's external `screenshots` directory. In CI the workflow downloads them with
-  the test XML, Gradle reports and `logcat.txt` as artifact `phone-e2e-results` from both
-  success and failed runs.
+- Every test saves a full-screen PNG through `UiAutomation.executeShellCommand` and
+  `screencap` in `/data/local/tmp/agenteverywhere-e2e`. In CI the workflow pulls the
+  directory with the test XML, Gradle reports and `logcat.txt` as artifact
+  `phone-e2e-results` from both success and failed runs. Artifact `phone-e2e-apks`
+  carries the app and instrumentation APKs signed with the fixed key when repository
+  secrets are available.
+- Tests start the real activity through the shell (`am start` via `UiAutomation`) and
+  wait for its window before Compose assertions. This avoids MIUI aborting a background
+  activity start from the instrumentation process; it passes on the Pixel emulator and
+  can be used on HyperOS/MIUI phones.
 
 Cases in `PhoneE2ETest`:
 
@@ -51,8 +57,12 @@ both phone paths run on GitHub Actions.
 - `debug` builds the signed debug APK and runs shared and car unit tests.
 - `emulator-e2e` depends on `debug`, enables KVM, starts a Pixel 6 with API 35 and runs
   `gradle :app:connectedDebugAndroidTest --no-daemon`. It uploads screenshots, test XML,
-  reports and logcat as `phone-e2e-results`. The job is required on the `main` branch
-  protection so a phone E2E failure blocks merging.
+  reports and logcat as `phone-e2e-results`, plus both APKs as `phone-e2e-apks`. The job is
+  required on the `main` branch protection so a phone E2E failure blocks merging.
+- Both jobs use the fixed keystore when secrets are available; forks fall back to the
+  default debug key for both APKs so instrumentation still matches. `gradle.properties`
+  sets `android.injected.testOnly=false`, so the test APK also installs over ADB on
+  MIUI/HyperOS, which rejects test-only packages.
 
 A physical phone is still useful for MIUI/OEM behavior, real input methods, real VPN and
 notifications. The suite is the same; only the target device changes.
@@ -74,19 +84,20 @@ Checked manually:
 - delete confirmation with Cancel and Delete;
 - status bar, keyboard/IME and dark-theme rendering in those states.
 
-Findings from that pass, still open:
+Findings from that pass:
 
-| ID | Severity | Finding |
-|---|---|---|
-| P1 | High | The app draws under the status bar. `Sessions` title bounds start at y=56 (status bar to about y=96), the `Bridge checking` pill sits at y=70 and overlaps the clock/icons, and the decision `Back` label starts at y=84. Taps on the upper part of that Back label (y=115/130) did not trigger it; only near its lower edge (y=138) did. Top-level screens need status-bar insets and a non-overlapping top bar. |
-| P1 | High | Opening a chat auto-focuses the composer and opens the keyboard. The window is panned up instead of resized: the chat header and all history move off-screen (semantics bounds `[0,0][0,0]`) and the upper half of the screen is blank above the input. Pressing Back to hide the keyboard brings header and history back. Fix the activity/window IME mode and reserved insets, or do not auto-open the keyboard. |
-| P2 | Medium | In the dark theme the Android navigation bar stays light grey with a dark gesture pill, creating a bright strip under the dark app. Set the system bar appearance/background in both themes. |
-| P2 | Medium | Session previews and chat messages show raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. Either render Markdown or produce a plain-text preview/body for the phone. |
-| P2 | Medium | Cold list loading on the phone shows only a full-screen spinner, with no header or status. In the manual pass it took about 13 seconds. `sessionsWithMessages` fetches ten sessions and their last five messages before anything is shown; consider showing the shell/list first or parallelising and caching. |
-| P2 | Medium | Every session row carries a red `Delete` button. It consumes horizontal space and dominates the list, truncating titles and previews; a row overflow/menu or swipe action should carry the destructive action. |
-| P3 | Low | The pull-to-refresh indicator overlaps the top of the `+ New Session` row while reloading, and the `Bridge checking` status pill is easy to confuse with the reload spinner. Keep one clear loading indicator in the content area. |
+| ID | Severity | Status | Finding |
+|---|---|---|---|
+| P1 | High | Fixed on this branch | The app drew under the status bar (`Sessions` at y=56, `Bridge checking` pill at y=70, decision `Back` at y=84; upper taps hit the status bar). `enableEdgeToEdge` plus `WindowInsets.safeDrawing` on the list, chat and decision screens now reserve the status/nav bars. |
+| P1 | High | Fixed on this branch | Opening a chat auto-focused the composer and the keyboard panned the window: header and history moved off-screen (semantics bounds `[0,0][0,0]`) and left a blank area. The activity now uses `adjustResize`, the chat applies `safeDrawing` including IME insets, and the emulator test asserts a sent message stays visible while the keyboard is open. |
+| P2 | Medium | Fixed on this branch | In the dark theme the navigation bar stayed light grey with a dark gesture pill. `enableEdgeToEdge` uses transparent system bars with icon appearance derived from the system dark-mode setting; the screens draw their surface behind the bars. |
+| P2 | Medium | Open | Session previews and chat messages show raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. Either render Markdown or produce a plain-text preview/body for the phone. |
+| P2 | Medium | Open | Cold list loading on the phone shows only a full-screen spinner, with no header or status. In the manual pass it took about 13 seconds. `sessionsWithMessages` fetches ten sessions and their last five messages before anything is shown; consider showing the shell/list first or parallelising and caching. |
+| P2 | Medium | Open | Every session row carries a red `Delete` button. It consumes horizontal space and dominates the list, truncating titles and previews; a row overflow/menu or swipe action should carry the destructive action. |
+| P3 | Low | Open | The pull-to-refresh indicator overlaps the top of the `+ New Session` row while reloading, and the `Bridge checking` status pill is easy to confuse with the reload spinner. Keep one clear loading indicator in the content area. |
 
-These findings are intentionally not encoded as expected behavior in the E2E tests.
-Screenshots from each run are the visual record; after the layout fixes the same flows
-should add assertions for status bar/no overlap, the keyboard-open state, navigation bar
-theme and plain-text previews.
+The three fixed layout findings are verified by the emulator screenshots and the
+keyboard-open chat test; the remaining findings are intentionally not encoded as expected
+behavior. The physical Poco run was stopped after MIUI blocked background activity starts;
+the suite now launches through the shell, but CI is the primary target. After the remaining
+findings are fixed, add assertions for plain-text previews and the single loading indicator.
