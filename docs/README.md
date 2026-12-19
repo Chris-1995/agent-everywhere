@@ -20,6 +20,7 @@ were measured, where things are stuck. Decisions and their reasoning live in
 | `channels.md` | the three channels and their rules |
 | `opencode-api.md` | interface of the service, measured times, pitfalls |
 | `design.md` | design tokens, theme, launcher and session icons, session kinds |
+| `testing.md` | instrumented phone E2E suite, CI emulator gate, manual phone findings |
 
 ## Searching
 

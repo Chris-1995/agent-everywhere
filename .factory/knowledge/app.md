@@ -389,12 +389,32 @@ Application ID: `de.hohlbein.agenteverywhere`.
 ## Build and test
 
 - The Pi cannot build Android; GitHub Actions does (#6). Workflow
-  `.github/workflows/android.yml` runs Gradle 8.9 on JDK 17 with
+  `.github/workflows/android.yml` job `debug` runs Gradle 8.9 on JDK 17 with
   `gradle :app:assembleDebug` (plugins: Kotlin 2.1.0, AGP 8.7.2, Compose Multiplatform
   1.7.3, `androidx.car.app:app:1.7.0`). The same workflow builds desktop with
   `gradle :desktop:build :shared:desktopTest --no-daemon`. No Gradle wrapper in the repo;
   CI installs Gradle through `gradle/actions/setup-gradle@v4`. Locally on the Pi no
   Android or desktop Gradle build is possible.
+- Phone E2E: `app/src/androidTest/.../PhoneE2ETest.kt` drives the real `MainActivity`,
+  `HttpBridgeClient` and the shared `Ae*` Compose screens against loopback
+  `FakeBridgeServer` (sessions, history, create, say, card, decision, delete). Debug
+  builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
+  `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
+  Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
+  session rows and delete, delete confirmation, chat input/send/back and decision
+  options/buttons. Seven tests cover list/chat/reply, waiting and failed send, decision
+  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
+  notification/deep-link intents. Tests launch the real activity via shell `am start`,
+  wait for its window and capture screenshots with shell `screencap` under
+  `/data/local/tmp/agenteverywhere-e2e`. Workflow job `emulator-e2e` depends on `debug`,
+  boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
+  it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
+  APKs as `phone-e2e-apks` even on failure. Both jobs sign with the fixed keystore when
+  secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
+  MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
+  safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
+  system bars. Still open in issues #68-#71: raw Markdown previews, slow initial load,
+  dominant row Delete action and overlapping reload indicator.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.

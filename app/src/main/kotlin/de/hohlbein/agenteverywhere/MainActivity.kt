@@ -2,11 +2,16 @@ package de.hohlbein.agenteverywhere
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,12 +21,18 @@ import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_ID
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_KIND
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_TITLE
 import de.hohlbein.agenteverywhere.car.ensureMessageChannel
+import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.ui.AgentEverywhereTheme
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        // Instrumentation tests point the real activity at a local fake bridge.
+        const val EXTRA_BRIDGE_URL = "bridge_url"
+    }
+
     private var openSession by mutableStateOf<Session?>(null)
     private var directDecisionId by mutableStateOf<String?>(null)
     private var openRequest by mutableStateOf(0)
@@ -31,6 +42,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val dark = resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -39,9 +56,10 @@ class MainActivity : ComponentActivity() {
         }
         ensureMessageChannel(this)
         applyIntent(intent)
+        val bridgeUrl = debugBridgeUrl(intent)
         setContent {
             AgentEverywhereTheme {
-                val client = remember { HttpBridgeClient() }
+                val client = remember { HttpBridgeClient(bridgeUrl ?: DEFAULT_BRIDGE_URL) }
                 val decisionId = directDecisionId
                 if (decisionId != null) {
                     DecisionPage(
@@ -63,6 +81,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyIntent(intent)
+    }
+
+    private fun debugBridgeUrl(intent: Intent): String? {
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        return if (debuggable) intent.getStringExtra(EXTRA_BRIDGE_URL) else null
     }
 
     private fun applyIntent(intent: Intent) {

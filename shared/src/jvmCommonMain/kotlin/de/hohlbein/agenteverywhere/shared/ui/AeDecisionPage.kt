@@ -5,12 +5,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -94,6 +98,7 @@ fun AeDecisionPage(
                 modifier = Modifier
                     .widthIn(max = 960.dp)
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(contentPadding),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
             ) {
@@ -103,7 +108,10 @@ fun AeDecisionPage(
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                 ) {
                     if (onBack != null) {
-                        TextButton(onClick = onBack) {
+                        TextButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("decision_back"),
+                        ) {
                             Text("Back", style = AeTheme.type.label)
                         }
                     }
@@ -190,7 +198,7 @@ private fun AeDecisionForm(
             Button(
                 onClick = { onSend(DecisionAction.SEND) },
                 enabled = state.sending == null && state.answers.isNotEmpty(),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("decision_send"),
                 shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = AeTheme.colors.primary,
@@ -207,7 +215,7 @@ private fun AeDecisionForm(
             OutlinedButton(
                 onClick = { onSend(DecisionAction.SEND_AND_END) },
                 enabled = state.sending == null && state.answers.isNotEmpty(),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("decision_send_end"),
                 shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = AeTheme.colors.primary,
@@ -251,6 +259,7 @@ private fun AeQuestionSection(
                 selected = option.id == selected,
                 recommended = option.id == question.recommended,
                 enabled = enabled,
+                testTag = "decision_option_${question.id}_${option.id}",
                 onClick = { onSelect(option.id) },
             )
         }
@@ -263,11 +272,13 @@ private fun AeOptionRow(
     selected: Boolean,
     recommended: Boolean,
     enabled: Boolean,
+    testTag: String,
     onClick: () -> Unit,
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag(testTag)
             .selectable(
                 selected = selected,
                 enabled = enabled,

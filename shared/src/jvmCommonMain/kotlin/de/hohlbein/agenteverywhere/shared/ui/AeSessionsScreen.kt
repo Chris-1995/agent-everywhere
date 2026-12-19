@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -66,12 +70,18 @@ fun AeSessionsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = onConfirmDelete) {
+                TextButton(
+                    onClick = onConfirmDelete,
+                    modifier = Modifier.testTag("delete_confirm"),
+                ) {
                     Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
                 }
             },
             dismissButton = {
-                TextButton(onClick = onCancelDelete) {
+                TextButton(
+                    onClick = onCancelDelete,
+                    modifier = Modifier.testTag("delete_cancel"),
+                ) {
                     Text("Cancel", style = AeTheme.type.label)
                 }
             },
@@ -91,6 +101,7 @@ fun AeSessionsScreen(
                 modifier = Modifier
                     .widthIn(max = 960.dp)
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(contentPadding),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
             ) {
@@ -236,6 +247,7 @@ private fun AeNewSessionRow(onClick: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("new_session")
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
         color = AeTheme.colors.primarySoft,
@@ -262,6 +274,7 @@ private fun AeSessionRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("session_row_${session.id}")
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
         color = AeTheme.colors.surfaceRaised,
@@ -300,7 +313,11 @@ private fun AeSessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(onClick = onDelete, enabled = !deleting) {
+            TextButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("session_delete_${session.id}"),
+                enabled = !deleting,
+            ) {
                 Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
             }
         }
