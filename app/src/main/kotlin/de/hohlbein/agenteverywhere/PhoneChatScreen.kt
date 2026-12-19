@@ -3,9 +3,6 @@ package de.hohlbein.agenteverywhere
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -74,9 +71,9 @@ import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.PageOverlayState
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
-import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -87,6 +84,7 @@ import kotlinx.coroutines.launch
 fun PhoneChatScreen(
     session: Session,
     client: BridgeClient,
+    vpnConnected: Boolean,
     onBack: () -> Unit,
 ) {
     val state = remember(session.id) { ChatState(client, session.id) }
@@ -96,11 +94,11 @@ fun PhoneChatScreen(
     var loadInFlight by remember(session.id) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
 
     val load: () -> Unit = {
         if (!loadInFlight) {
             loadInFlight = true
+            state.beginLoad()
             scope.launch {
                 state.load()
                 loadInFlight = false
@@ -114,35 +112,20 @@ fun PhoneChatScreen(
         load()
     }
 
-    DisposableEffect(session.id) {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            private fun changed() {
-                scope.launch {
-                    val connected = vpnConnected(connectivity)
-                    if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) {
-                        load()
-                    }
-                    revision++
-                }
-            }
+    rememberVpnReconnect(
+        key = session.id,
+        vpnConnected = vpnConnected,
+        loaded = state.loaded,
+        unreachable = state.unreachable,
+    ) { load() }
 
-            override fun onAvailable(network: Network) = changed()
-            override fun onLost(network: Network) = changed()
-            override fun onCapabilitiesChanged(
-                network: Network,
-                capabilities: NetworkCapabilities,
-            ) = changed()
-        }
-        runCatching { connectivity?.registerDefaultNetworkCallback(callback) }
-        onDispose {
-            runCatching { connectivity?.unregisterNetworkCallback(callback) }
-        }
-    }
-
-    val ui = remember(revision, input, session.page) {
+    val ui = remember(revision, loadInFlight, input, session.page) {
         phoneChatUi(state, input, session.page)
     }
+    val status = ConnectionStatus.of(
+        bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
+        vpnConnected,
+    )
     val speech = rememberSpeechInput { recognized ->
         input = if (input.isBlank()) {
             recognized
@@ -193,6 +176,7 @@ fun PhoneChatScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            PhoneStatusIndicators(status = status, modifier = Modifier.fillMaxWidth())
             ui.page?.let { page ->
                 PageLinkRow(onClick = { overlay = overlay.open(page) })
             }
@@ -222,13 +206,6 @@ fun PhoneChatScreen(
                         item { WaitingRow() }
                     }
                 }
-            }
-            if (ui.bridgeOffline) {
-                Text(
-                    ConnectionStatus.BRIDGE_OFFLINE,
-                    style = AeTheme.type.label,
-                    color = AeTheme.colors.danger,
-                )
             }
             ui.error?.let { message ->
                 Text(message, style = AeTheme.type.body, color = AeTheme.colors.danger)
@@ -295,12 +272,6 @@ fun PhoneChatScreen(
             onClose = { overlay = overlay.close() },
         )
     }
-}
-
-private fun vpnConnected(connectivity: ConnectivityManager?): Boolean {
-    val network = connectivity?.activeNetwork ?: return false
-    val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
-    return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
 }
 
 @Composable

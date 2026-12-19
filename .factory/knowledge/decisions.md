@@ -108,3 +108,15 @@ recognition, no cached answers.
   the new chat opens immediately while the session is added to the list. Creation errors
   appear as a row and keep the list and retry row usable; the existing loading, error and
   connection-status rows stay. Pure `CarSessionsState` plus template tests cover the flow.
+
+- Phone connection status (#48, 2026-12-19): `VpnWatcher` and the `ic_status_*`
+  drawables moved into `shared/androidMain` (`StatusIcons.kt`, `statusTone` in
+  `ConnectionStatus.kt`) so car and phone share one status model, colour tone mapping and
+  icon set; car header behaviour is unchanged. The phone uses a persistent
+  `rememberVpnConnection` watcher, shows quiet when connected, a pulsing amber checking
+  glyph, and danger-coloured `Bridge offline` / `VPN offline` pills from
+  `ConnectionStatus.of` (no VPN forces both offline). Transport-failed phone screens show
+  the offline status instead of an error row; VPN reconnect runs the shared
+  `shouldReloadOnVpnReconnect` rule to retry a failed load and clear stale unreachable
+  flags without replaying a failed send or decision; a retry shows checking while the
+  load runs, and a decision card reload keeps the user's pending selections.

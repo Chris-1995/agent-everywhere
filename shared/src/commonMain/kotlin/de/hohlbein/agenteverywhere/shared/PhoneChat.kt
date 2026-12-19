@@ -16,7 +16,7 @@ fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneCha
         messages = state.messages.orEmpty()
             .filter { it.text.isNotBlank() }
             .takeLast(CHAT_TURNS),
-        loading = state.messages == null,
+        loading = state.messages == null || state.reloading,
         waiting = state.waiting,
         // An unreachable bridge belongs in the status indicator, not an error row.
         error = state.error?.takeIf { !state.unreachable },

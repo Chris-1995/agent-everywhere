@@ -7,12 +7,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.DecisionState
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
+import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -83,12 +84,6 @@ class DecisionScreen(
         }
     }
 
-    private fun bridgeStatus(): BridgeStatus = when {
-        state.unreachable -> BridgeStatus.OFFLINE
-        state.loading -> BridgeStatus.CHECKING
-        else -> BridgeStatus.CONNECTED
-    }
-
     override fun onGetTemplate(): Template =
         buildDecisionTemplate(
             title = session.title,
@@ -100,6 +95,9 @@ class DecisionScreen(
             onSelect = ::select,
             onSendAndEnd = ::sendAndEnd,
             context = carContext,
-            status = ConnectionStatus.of(bridgeStatus(), vpn.connected),
+            status = ConnectionStatus.of(
+                bridgeStatus(checking = state.loading, unreachable = state.unreachable),
+                vpn.connected,
+            ),
         )
 }

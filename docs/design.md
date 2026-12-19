@@ -17,11 +17,12 @@ The assets are SVG originals.
 - `car`: `CarTheme` turns token colours into day/night `CarColor` pairs and tints
   icons with them. Android Auto templates only accept colour on icons and actions;
   the rest stays with the host.
-- The status tokens `success`, `warning` and `danger` tint the car bridge and VPN
-  status icons; the bridge, shield, slashed offline and static checking (bridge with
-  broken deck) vectors live in `car/src/main/res/drawable/` (`ic_status_*`). The checking
-  glyph is static because car template hosts render header action icons without starting
-  animated drawables.
+- The status tokens `success`, `warning` and `danger` map to status tones shared by car
+  and phone (`statusTone` in `ConnectionStatus.kt`). The bridge, shield, slashed offline
+  and static checking (bridge with broken deck) vectors live in
+  `shared/src/androidMain/res/drawable/` (`ic_status_*`); `StatusIcons.kt` maps each state
+  to its drawable. The checking glyph is static because car template hosts render header
+  action icons without starting animated drawables; the phone pulses the same glyph.
 
 ## Assets and icons
 

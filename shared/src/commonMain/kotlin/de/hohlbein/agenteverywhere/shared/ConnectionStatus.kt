@@ -4,6 +4,10 @@ enum class BridgeStatus { CONNECTED, CHECKING, OFFLINE }
 
 enum class VpnStatus { CONNECTED, OFFLINE }
 
+enum class StatusKind { BRIDGE, VPN }
+
+enum class StatusTone { SUCCESS, WARNING, DANGER }
+
 data class ConnectionStatus(
     val bridge: BridgeStatus = BridgeStatus.CONNECTED,
     val vpn: VpnStatus = VpnStatus.CONNECTED,
@@ -24,6 +28,24 @@ data class ConnectionStatus(
                 // Without the VPN transport the bridge is unreachable too.
                 ConnectionStatus(BridgeStatus.OFFLINE, VpnStatus.OFFLINE)
             }
+    }
+}
+
+fun bridgeStatus(checking: Boolean, unreachable: Boolean): BridgeStatus = when {
+    unreachable -> BridgeStatus.OFFLINE
+    checking -> BridgeStatus.CHECKING
+    else -> BridgeStatus.CONNECTED
+}
+
+fun statusTone(kind: StatusKind, status: ConnectionStatus): StatusTone = when (kind) {
+    StatusKind.BRIDGE -> when (status.bridge) {
+        BridgeStatus.CONNECTED -> StatusTone.SUCCESS
+        BridgeStatus.CHECKING -> StatusTone.WARNING
+        BridgeStatus.OFFLINE -> StatusTone.DANGER
+    }
+    StatusKind.VPN -> when (status.vpn) {
+        VpnStatus.CONNECTED -> StatusTone.SUCCESS
+        VpnStatus.OFFLINE -> StatusTone.DANGER
     }
 }
 

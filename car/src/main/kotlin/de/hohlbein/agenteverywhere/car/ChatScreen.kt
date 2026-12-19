@@ -7,12 +7,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
+import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -68,12 +69,6 @@ class ChatScreen(
         }
     }
 
-    private fun bridgeStatus(): BridgeStatus = when {
-        state.unreachable -> BridgeStatus.OFFLINE
-        state.messages == null -> BridgeStatus.CHECKING
-        else -> BridgeStatus.CONNECTED
-    }
-
     override fun onGetTemplate(): Template =
         buildChatTemplate(
             sessionId = session.id,
@@ -84,6 +79,9 @@ class ChatScreen(
             onReply = ::reply,
             kind = session.kind,
             context = carContext,
-            status = ConnectionStatus.of(bridgeStatus(), vpn.connected),
+            status = ConnectionStatus.of(
+                bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
+                vpn.connected,
+            ),
         )
 }

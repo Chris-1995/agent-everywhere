@@ -30,7 +30,7 @@ data class CarSessionsState(
             createError == null
 
     fun loadStarted(): CarSessionsState =
-        copy(loading = true, error = null, createError = null)
+        copy(loading = true, error = null, createError = null, unreachable = false)
 
     fun loaded(list: List<Session>): CarSessionsState = copy(
         sessions = list,

@@ -209,6 +209,33 @@ class ChatStateTest {
     }
 
     @Test
+    fun retryLoadShowsCheckingAndClearsStaleUnreachable() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { throw IllegalStateException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+        state.send("Are you there?")
+        assertTrue(state.unreachable)
+
+        state.beginLoad()
+
+        assertFalse(state.unreachable)
+        assertTrue(state.reloading)
+        assertTrue(state.loading)
+        assertEquals(
+            BridgeStatus.CHECKING,
+            bridgeStatus(checking = state.reloading || state.messages == null, unreachable = state.unreachable),
+        )
+
+        state.load()
+
+        assertFalse(state.reloading)
+        assertFalse(state.unreachable)
+    }
+
+    @Test
     fun sendHttpErrorDoesNotMarkBridgeOffline() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },

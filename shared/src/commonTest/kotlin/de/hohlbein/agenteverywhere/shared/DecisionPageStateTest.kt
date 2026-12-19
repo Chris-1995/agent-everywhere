@@ -128,6 +128,25 @@ class DecisionPageStateTest {
     }
 
     @Test
+    fun reloadMergesPendingSelectionWithServerAnswers() {
+        val answered = card.copy(answers = mapOf("q2" to "keep"))
+        val pending = mapOf("q1" to "b", "gone" to "x", "q2" to "drop")
+
+        val state = DecisionPageState.loaded(answered, pending)
+
+        val open = assertIs<DecisionPageState.Open>(state)
+        assertEquals(mapOf("q1" to "b", "q2" to "drop"), open.selected)
+    }
+
+    @Test
+    fun reloadDropsPendingSelectionForInvalidOption() {
+        val state = DecisionPageState.loaded(card, mapOf("q1" to "missing"))
+
+        val open = assertIs<DecisionPageState.Open>(state)
+        assertTrue(open.selected.isEmpty())
+    }
+
+    @Test
     fun selectionIsIgnoredWhileSending() {
         val started = assertIs<DecisionPageState.Open>(DecisionPageState.loaded(card))
             .select("q1", "a")

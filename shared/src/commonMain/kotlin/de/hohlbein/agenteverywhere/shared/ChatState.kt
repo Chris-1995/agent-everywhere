@@ -20,10 +20,18 @@ class ChatState(
         private set
     var loaded: Boolean = false
         private set
+    var reloading: Boolean = false
+        private set
 
-    val loading: Boolean get() = messages == null || waiting
+    val loading: Boolean get() = messages == null || waiting || reloading
+
+    fun beginLoad() {
+        reloading = true
+        unreachable = false
+    }
 
     suspend fun load() {
+        beginLoad()
         val result = withContext(ioDispatcher) {
             runCatching { client.history(sessionId, limit = CHAT_TURNS) }
         }
@@ -37,6 +45,7 @@ class ChatState(
             error = it.message ?: FALLBACK_ERROR
             unreachable = it.isBridgeUnreachable()
         }
+        reloading = false
     }
 
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
