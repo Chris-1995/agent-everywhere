@@ -9,7 +9,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.fetchSemanticsNodes
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -282,15 +281,20 @@ class PhoneE2ETest {
         waitForTag("chat_input")
         onNodeWithText("Deep linked chat").assertIsDisplayed()
 
-        scenario?.onActivity { activity ->
-            activity.onNewIntent(
-                Intent(activity, MainActivity::class.java).apply {
-                    putExtra("session_id", "decision-1")
-                    putExtra("session_title", "Deep linked decision")
-                    putExtra("session_kind", "decision")
-                },
-            )
-        }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.startActivity(
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+                putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
+                putExtra("session_id", "decision-1")
+                putExtra("session_title", "Deep linked decision")
+                putExtra("session_kind", "decision")
+            },
+        )
         waitForTag("decision_send")
         onNodeWithText("Proceed?").assertIsDisplayed()
         screenshot("14-deep-link-decision")
