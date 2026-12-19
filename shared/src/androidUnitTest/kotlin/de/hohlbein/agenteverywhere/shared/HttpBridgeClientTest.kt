@@ -1,0 +1,143 @@
+package de.hohlbein.agenteverywhere.shared
+
+import com.sun.net.httpserver.HttpServer
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import org.json.JSONObject
+
+private data class RecordedRequest(
+    val method: String,
+    val path: String,
+    val body: String,
+)
+
+private class BridgeStub(
+    private val status: Int = 200,
+    private val body: String = """{"id":"ses_new"}""",
+) {
+    val requests = mutableListOf<RecordedRequest>()
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val url: String = "http://127.0.0.1:${server.address.port}"
+
+    init {
+        server.createContext("/") { exchange ->
+            val body = exchange.requestBody.bufferedReader().use { it.readText() }
+            requests += RecordedRequest(exchange.requestMethod, exchange.requestURI.path, body)
+            val bytes = this.body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+    }
+
+    fun close() = server.stop(0)
+}
+
+private fun <T> withStub(
+    status: Int = 200,
+    body: String = """{"id":"ses_new"}""",
+    block: (BridgeStub) -> T,
+): T {
+    val stub = BridgeStub(status, body)
+    return try {
+        block(stub)
+    } finally {
+        stub.close()
+    }
+}
+
+class HttpBridgeClientTest {
+    @Test
+    fun createSessionPostsTitleAndAgentWithoutNullOptionals() = withStub { stub ->
+        val id = HttpBridgeClient(stub.url).createSession("Treadmill question")
+
+        assertEquals("ses_new", id)
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions", request.path)
+        val json = JSONObject(request.body)
+        assertEquals(setOf("title", "agent"), json.keys().asSequence().toSet())
+        assertEquals("Treadmill question", json.getString("title"))
+        assertEquals("general", json.getString("agent"))
+    }
+
+    @Test
+    fun createSessionPostsOptionalChannelDeviceAndAgent() = withStub { stub ->
+        val id = HttpBridgeClient(stub.url).createSession(
+            title = "Nightly run",
+            channel = "car",
+            device = "head unit",
+            agent = "work",
+        )
+
+        assertEquals("ses_new", id)
+        val json = JSONObject(stub.requests.single().body)
+        assertEquals(setOf("title", "agent", "channel", "device"), json.keys().asSequence().toSet())
+        assertEquals("Nightly run", json.getString("title"))
+        assertEquals("car", json.getString("channel"))
+        assertEquals("head unit", json.getString("device"))
+        assertEquals("work", json.getString("agent"))
+    }
+
+    @Test
+    fun createSessionMapsNon2xxErrorText() = withStub(
+        status = 502,
+        body = """{"error":"model unavailable"}""",
+    ) { stub ->
+        val error = assertFailsWith<BridgeResponseException> {
+            HttpBridgeClient(stub.url).createSession("Treadmill question")
+        }
+
+        assertEquals(502, error.status)
+        assertEquals("model unavailable", error.message)
+    }
+
+    @Test
+    fun createSessionMaps404ErrorText() = withStub(
+        status = 404,
+        body = """{"error":"unknown path"}""",
+    ) { stub ->
+        val error = assertFailsWith<BridgeResponseException> {
+            HttpBridgeClient(stub.url).createSession("Treadmill question")
+        }
+
+        assertEquals(404, error.status)
+        assertEquals("unknown path", error.message)
+    }
+
+    @Test
+    fun createSessionRejectsInvalidJson() = withStub(body = "{not json") { stub ->
+        assertFailsWith<BridgeResponseException> {
+            HttpBridgeClient(stub.url).createSession("Treadmill question")
+        }
+    }
+
+    @Test
+    fun createSessionRejectsMissingOrBlankId() {
+        for (body in listOf("""{"title":"x"}""", """{"id":null}""", """{"id":"   "}""")) {
+            withStub(body = body) { stub ->
+                val error = assertFailsWith<BridgeResponseException> {
+                    HttpBridgeClient(stub.url).createSession("Treadmill question")
+                }
+                assertFalse(error.message.isNullOrBlank())
+            }
+        }
+    }
+
+    @Test
+    fun createSessionKeepsTransportFailuresAsIoException() {
+        val socket = ServerSocket(0)
+        val port = socket.localPort
+        socket.close()
+
+        assertFailsWith<IOException> {
+            HttpBridgeClient("http://127.0.0.1:$port").createSession("Treadmill question")
+        }
+    }
+}

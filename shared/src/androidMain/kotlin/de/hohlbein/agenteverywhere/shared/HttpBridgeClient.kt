@@ -3,6 +3,7 @@ package de.hohlbein.agenteverywhere.shared
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 class HttpBridgeClient(
@@ -24,6 +25,27 @@ class HttpBridgeClient(
                 )
             }
         }
+    }
+
+    override fun createSession(
+        title: String,
+        channel: String?,
+        device: String?,
+        agent: String,
+    ): String {
+        val body = JSONObject()
+            .put("title", title)
+            .put("agent", agent)
+        if (channel != null) body.put("channel", channel)
+        if (device != null) body.put("device", device)
+        val raw = request("POST", "/sessions", body.toString(), nullOnNotFound = false)
+        val response = try {
+            JSONObject(raw)
+        } catch (e: JSONException) {
+            throw BridgeResponseException(200, "bridge returned invalid JSON")
+        }
+        return optionalString(response, "id")
+            ?: throw BridgeResponseException(200, "bridge response has no session id")
     }
 
     override fun history(sessionId: String, limit: Int): List<Message> {
@@ -122,7 +144,8 @@ class HttpBridgeClient(
         path: String,
         body: String? = null,
         readTimeoutMs: Int = 30_000,
-    ): String = requestOrNull(method, path, body, readTimeoutMs)
+        nullOnNotFound: Boolean = true,
+    ): String = requestOrNull(method, path, body, readTimeoutMs, nullOnNotFound)
         ?: throw BridgeResponseException(404, "bridge returned HTTP 404")
 
     private fun requestOrNull(
@@ -130,6 +153,7 @@ class HttpBridgeClient(
         path: String,
         body: String? = null,
         readTimeoutMs: Int = 30_000,
+        nullOnNotFound: Boolean = true,
     ): String? {
         val connection = URL(baseUrl.trimEnd('/') + path)
             .openConnection() as HttpURLConnection
@@ -144,7 +168,7 @@ class HttpBridgeClient(
             }
             val status = connection.responseCode
             when {
-                status == 404 -> null
+                status == 404 && nullOnNotFound -> null
                 status !in 200..299 -> {
                     val errorBody = runCatching {
                         connection.errorStream?.bufferedReader()?.use { it.readText() }

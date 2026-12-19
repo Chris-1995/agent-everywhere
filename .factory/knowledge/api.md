@@ -40,7 +40,9 @@ Existing routes:
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
   `channel`. `kind` is `decision` when an open card exists, else the opencode `agent`
   name when it is one of `general`, `decision`, `work`, `factory`, else `general`.
-- `POST /sessions` with `{"title","channel","device","agent"}`
+- `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
+  A blank title falls back to `Voice session`, a missing agent to `general`; the channel is
+  stored only when `channel` is set.
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
   `/api/session/<id>/prompt`, then waits with `/api/experimental/session/<id>/wait`

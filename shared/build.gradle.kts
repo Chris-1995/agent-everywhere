@@ -12,6 +12,11 @@ kotlin {
                 implementation(kotlin("test"))
             }
         }
+        val androidUnitTest by getting {
+            dependencies {
+                implementation("org.json:json:20240303")
+            }
+        }
     }
 }
 

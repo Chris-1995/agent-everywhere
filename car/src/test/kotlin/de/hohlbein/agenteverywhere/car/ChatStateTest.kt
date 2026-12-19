@@ -23,6 +23,13 @@ private class FakeBridgeClient(
 
     override fun sessions(limit: Int): List<Session> = emptyList()
 
+    override fun createSession(
+        title: String,
+        channel: String?,
+        device: String?,
+        agent: String,
+    ): String = "ses_new"
+
     override fun history(sessionId: String, limit: Int): List<Message> = historyResult()
 
     override fun say(sessionId: String, text: String): Reply {

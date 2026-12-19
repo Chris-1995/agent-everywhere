@@ -20,25 +20,33 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DecisionOption(id, label, hint)`; `DecisionPageState` (`Loading`, `Closed`, `Failed`,
   `Open`) maps card/selection/sending transitions and `Open.send` posts each selected
   question in card order (end flag only on the last call for `SEND_AND_END`).
-  `BridgeClient` interface (`sessions(limit)`, `history(sessionId, limit)`,
-  `say(sessionId, text)`, `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
+  `BridgeClient` interface (`sessions(limit)`,
+  `createSession(title, channel, device, agent)` returning the new session id,
+  `history(sessionId, limit)`, `say(sessionId, text)`,
+  `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
   `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
   `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
   is the one shared send path used by `ChatState` and the notification reply service.
 - `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
   timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
-  calls `GET /sessions?limit=N`, `GET /sessions/<id>/history?limit=N`,
+  calls `GET /sessions?limit=N`, `POST /sessions` with `{"title", "agent"}` plus non-null
+  `channel` and `device`, `GET /sessions/<id>/history?limit=N`,
   `POST /sessions/<id>/say` with `{"text": text}` unchanged, `GET /sessions/<id>/card` and
-  `POST /sessions/<id>/decision`. `say` parses `answer`, `time` and `user`; a non-2xx
+  `POST /sessions/<id>/decision`. `createSession` parses `id`; invalid JSON and a missing or
+  blank id throw `BridgeResponseException`, and all non-2xx responses including 404 keep the
+  bridge `error` text. `say` parses `answer`, `time` and `user`; a non-2xx
   `error` field becomes the `BridgeResponseException` message (with its HTTP `status`); a 404
   from card or decision returns `null` (closed/missing card), other non-2xx throws
   `BridgeResponseException`; transport failures stay `IOException`. `isBridgeUnreachable()`
   in shared `BridgeClient.kt` treats everything except `BridgeResponseException` as
   unreachable. `sessionsWithMessages` fills each session with its latest history messages
   and falls back to an empty list on error.
-- Shared unit tests live in `shared/src/commonTest/kotlin/...` with `kotlin("test")` and
-  run in CI as `gradle :shared:testDebugUnitTest --no-daemon`; they cover
-  `DecisionPageState` mapping and decision call arguments.
+- Shared unit tests live in `shared/src/commonTest/kotlin/...` and
+  `shared/src/androidUnitTest/kotlin/...` with `kotlin("test")` and run in CI as
+  `gradle :shared:testDebugUnitTest --no-daemon`; they cover the shared state and
+  decision call arguments. `HttpBridgeClientTest` uses a local JDK `HttpServer` and
+  the `org.json:json:20240303` test dependency to check `createSession` request bodies,
+  id parsing and the error mapping.
 
 ## Design system (shared, app, car)
 
