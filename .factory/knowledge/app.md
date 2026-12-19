@@ -21,12 +21,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `Open`) maps card/selection/sending transitions and `Open.send` posts each selected
   question in card order (end flag only on the last call for `SEND_AND_END`).
   `BridgeClient` interface (`sessions(limit)`,
-  `createSession(title, channel, device, agent)` returning the new session id,
+  `createSession(title = "", channel, device, agent)` returning the new session id,
   `history(sessionId, limit)`, `say(sessionId, text)`,
   `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
   `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
   `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
   is the one shared send path used by `ChatState` and the notification reply service.
+  `PhoneSessionsState` (`sessions`, `loading`, `loadError`, `creating`, `createError`,
+  `openedSessionId`) drives the phone list and new-session flow: a successful empty load
+  sets `createDirectly`, `hasNewSessionRow` marks existing-list entries, `startCreate` /
+  `createFailed` / `created` / `openedSessionHandled` cover retry, adding the created
+  session and opening its chat; `commonTest/PhoneSessionsStateTest.kt` covers it.
   `ChatState` (`ChatState.kt`, `CHAT_TURNS = 5`) and `DecisionState` (`DecisionState.kt`)
   hold the conversation and decision state shared by phone and car renderers: load,
   waiting/sending, errors, bounded message list, decision answers, and the
@@ -200,21 +205,29 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 ## Phone (Compose Multiplatform)
 
+- Phone sessions and new session (#47): `MainActivity` shows `PhoneApp` when no
+  `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
+  `client.sessions()`; with an empty list it immediately calls
+  `client.createSession(title = "", channel = "phone")` (no title prompt), with existing
+  sessions the first row is `+ New Session`, and selecting a row or a successful creation
+  opens the chat. Creation errors stay in the list state with a Retry action. After
+  creating, the new session is added to the list state and opening the chat focuses its
+  input; going back reloads `client.sessions()` so the title comes from opencode. The chat
+  shows history, sends via shared `sendReply` only when the user taps Send (nothing is sent
+  on create), and requests focus on its input on open.
 - First slice: the decision page rendered from the card, with "Send" and "Send and end".
   Option hints and the recommended option are shown; the button shows a spinner and is
-  disabled while a request is in flight; a closed card (404) shows a short message. No phone
-  chat in the first slice.
-- `MainActivity` reads the session id from intent extra `session_id` and shows
-  `DecisionPage(sessionId, HttpBridgeClient())`; missing extra shows `No session`. The page
-  loads the card on `Dispatchers.IO` via `BridgeClient.card`, renders `title`, `subtitle`,
-  each question label and option label/hint, marks the option whose id equals
-  `question.recommended` with `Recommended`, and prefills selections from `card.answers`.
-  Selection is disabled while sending. Both buttons are disabled during a request and the
-  active one shows a `CircularProgressIndicator`; `send` posts the selected answers with
-  `end = false` for "Send" (stays open, updates card/answers) and `end = true` on the last
-  answer for "Send and end" (maps to `Closed("Decision sent")`). A 404 from card or a
-  decision maps to `Closed`, other failures to `Failed("Could not load the card")` or
-  `Open.error`. `app` declares `kotlinx-coroutines-android:1.9.0` directly.
+  disabled while a request is in flight; a closed card (404) shows a short message.
+- `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
+  `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
+  label/hint, marks the option whose id equals `question.recommended` with `Recommended`,
+  and prefills selections from `card.answers`. Selection is disabled while sending. Both
+  buttons are disabled during a request and the active one shows a
+  `CircularProgressIndicator`; `send` posts the selected answers with `end = false` for
+  "Send" (stays open, updates card/answers) and `end = true` on the last answer for
+  "Send and end" (maps to `Closed("Decision sent")`). A 404 from card or a decision maps
+  to `Closed`, other failures to `Failed("Could not load the card")` or `Open.error`.
+  `app` declares `kotlinx-coroutines-android:1.9.0` directly.
 
 ## Build and test
 

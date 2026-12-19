@@ -24,10 +24,14 @@ class MainActivity : ComponentActivity() {
         val sessionId = intent.getStringExtra("session_id")
         setContent {
             AgentEverywhereTheme {
-                DecisionPage(
-                    sessionId = sessionId,
-                    client = HttpBridgeClient(),
-                )
+                if (sessionId != null) {
+                    DecisionPage(
+                        sessionId = sessionId,
+                        client = HttpBridgeClient(),
+                    )
+                } else {
+                    PhoneApp(client = HttpBridgeClient())
+                }
             }
         }
     }

@@ -380,7 +380,8 @@ class Handler(BaseHTTPRequestHandler):
         data = self._read()
 
         if parts == ["sessions"]:
-            title = (data.get("title") or "").strip() or "Voice session"
+            # An empty title lets opencode name the session from the conversation.
+            title = (data.get("title") or "").strip()
             status, response = create_session(title, data.get("agent") or "general")
             if status == 200 and isinstance(response, dict):
                 new = (response.get("data") or {}).get("id")
