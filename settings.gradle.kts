@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "agent-everywhere"
-include(":shared", ":app", ":car")
+include(":shared", ":app", ":car", ":desktop")

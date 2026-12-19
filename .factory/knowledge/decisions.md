@@ -148,3 +148,14 @@ recognition, no cached answers.
   a legacy `session_id` without kind still opens the decision page directly. The
   service wraps send and notification post in `receiveNotificationReply` so failures
   neither crash nor leave it started.
+
+- Desktop target (#53, 2026-12-19): a Compose Desktop module (`desktop`) uses the shared
+  bridge client and state (`PhoneSessionsState`, `ChatState`, `PhoneChatUi`,
+  `DecisionPageState`, `ConnectionStatus`) with the notebook channel and design tokens;
+  the phone composables stay Android-bound (speech, WebView, notifications, drawables),
+  so desktop has its own thin renderer rather than a forked state or client. `shared`
+  adds a `jvm("desktop")` target and moves `HttpBridgeClient` plus the `ioDispatcher`
+  actual into `jvmCommonMain` so Android and desktop share one client. Desktop settings
+  persist bridge URL and channel in the user config directory; the channel is passed on
+  `createSession` and set on resume through the shared client; no desktop speech pipeline
+  yet.

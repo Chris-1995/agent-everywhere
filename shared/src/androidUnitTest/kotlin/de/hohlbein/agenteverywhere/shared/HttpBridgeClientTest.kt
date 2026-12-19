@@ -182,6 +182,18 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun setChannelPostsChannelToSession() = withStub(
+        body = """{"channel":"notebook"}""",
+    ) { stub ->
+        HttpBridgeClient(stub.url).setChannel("ses_one", "notebook")
+
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions/ses_one/channel", request.path)
+        assertEquals("notebook", JSONObject(request.body).getString("channel"))
+    }
+
+    @Test
     fun deleteSessionMapsNon2xxErrorText() = withStub(
         status = 502,
         body = """{"error":"opencode unavailable"}""",

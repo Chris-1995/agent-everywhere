@@ -7,8 +7,8 @@ key and the install path.
 ## Modules
 
 - `shared` (Kotlin Multiplatform): models, the bridge HTTP client and shared state.
-- `app` (Compose Multiplatform): the phone UI; desktop later. The first slice is the
-  decision page rendered from a card.
+- `app` (Compose Multiplatform): the phone UI.
+- `desktop` (Compose Desktop): the notebook UI over the same shared state and client.
 - `car` (Android library): `CarAppService`, screens and template builders. It depends on
   `shared`, never on Compose.
 
