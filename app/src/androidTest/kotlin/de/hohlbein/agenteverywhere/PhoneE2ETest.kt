@@ -333,9 +333,12 @@ class PhoneE2ETest {
 
     private fun screenshot(name: String) {
         compose.waitForIdle()
+        shellCommand("mkdir -p /data/local/tmp/agenteverywhere-e2e")
+        shellCommand("screencap -p /data/local/tmp/agenteverywhere-e2e/$name.png")
+    }
+
+    private fun shellCommand(command: String) {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val command = "mkdir -p /data/local/tmp/agenteverywhere-e2e && " +
-            "screencap -p /data/local/tmp/agenteverywhere-e2e/$name.png"
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
             .use { it.readBytes() }
     }
