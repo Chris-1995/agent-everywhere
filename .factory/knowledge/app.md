@@ -35,7 +35,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ChatState` (`ChatState.kt`, `CHAT_TURNS = 5`) and `DecisionState` (`DecisionState.kt`)
   hold the conversation and decision state shared by phone and car renderers: load,
   waiting/sending, errors, bounded message list, decision answers, and the
-  `unreachable`/`loaded` flags. Shared code runs bridge calls on `ioDispatcher`
+  `unreachable`/`loaded` flags; `ChatState.send` ignores blanks and a second send
+  while waiting. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  error row when unreachable) and holds `PageOverlayState` for the page overlay host.
+  Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `androidMain` actual = `Dispatchers.IO`, because commonMain
   has no `Dispatchers.IO`); `kotlinx-coroutines-core:1.9.0` is a shared `commonMain`
   dependency. `shouldReloadOnVpnReconnect` lives in `ConnectionStatus.kt`.
@@ -212,9 +215,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
   sessions the first row is `+ New Session`, and selecting a row or a successful creation
   opens the chat. Creation errors stay in the list state with a Retry action. After
   creating, the new session is added to the list state and opening the chat focuses its
-  input; going back reloads `client.sessions()` so the title comes from opencode. The chat
-  shows history, sends via shared `sendReply` only when the user taps Send (nothing is sent
-  on create), and requests focus on its input on open.
+  input; going back reloads `client.sessions()` so the title comes from opencode.
+- Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
+  `CHAT_TURNS = 5`, oldest first, waiting spinner and answer time, blank send ignored in
+  both UI and state, second send ignored while waiting) and maps it through shared
+  `phoneChatUi` (`PhoneChat.kt`, unit-tested in `PhoneChatUiTest.kt`): an unreachable
+  failure suppresses the error row and exposes `bridgeOffline`, HTTP errors keep the error
+  row. `PhoneApp` focuses the composer on open; `BackHandler` returns to the list, which
+  reloads. A default network callback reuses `shouldReloadOnVpnReconnect` to reload
+  history without replaying a failed send. `Session.page` (optional string, parsed from
+  the session JSON `page` field by `HttpBridgeClient`, URL or HTML) shows an `Open page`
+  row; `PageOverlayState` in shared drives a fullscreen Compose `Dialog` with a `WebView`
+  overlay, closing returns to the chat. The composer puts a microphone button between the
+  text field and Send: Android `SpeechRecognizer` (`ACTION_RECOGNIZE_SPEECH`,
+  `EXTRA_PREFER_OFFLINE`, runtime `RECORD_AUDIO` permission) inserts recognised text into
+  the input without auto-send. `app` manifest adds `RECORD_AUDIO`, `ACCESS_NETWORK_STATE`
+  and the `RecognitionService` intent query; `ic_mic.xml` is the mic drawable. Screen
+  colours, type, spacing and radii come only from `AeTheme` / `DesignTokens`. The bridge
+  does not emit a session `page` yet, so the overlay is ready for that field.
 - First slice: the decision page rendered from the card, with "Send" and "Send and end".
   Option hints and the recommended option are shown; the button shows a spinner and is
   disabled while a request is in flight; a closed card (404) shows a short message.

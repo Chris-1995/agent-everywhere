@@ -40,7 +40,7 @@ class ChatState(
     }
 
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
-        if (waiting) return false
+        if (waiting || text.isBlank()) return false
         waiting = true
         error = null
         onChanged()
