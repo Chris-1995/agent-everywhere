@@ -5,6 +5,7 @@ data class Session(
     val title: String,
     val messages: List<Message> = emptyList(),
     val kind: SessionKind = SessionKind.GENERAL,
+    val page: String? = null,
 )
 
 data class Message(

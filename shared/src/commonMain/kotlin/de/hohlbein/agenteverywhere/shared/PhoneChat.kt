@@ -1,0 +1,42 @@
+package de.hohlbein.agenteverywhere.shared
+
+/** What the phone chat renders from the shared conversation state. */
+data class PhoneChatUi(
+    val messages: List<Message> = emptyList(),
+    val loading: Boolean = true,
+    val waiting: Boolean = false,
+    val error: String? = null,
+    val bridgeOffline: Boolean = false,
+    val canSend: Boolean = false,
+    val page: String? = null,
+)
+
+fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneChatUi =
+    PhoneChatUi(
+        messages = state.messages.orEmpty()
+            .filter { it.text.isNotBlank() }
+            .takeLast(CHAT_TURNS),
+        loading = state.messages == null,
+        waiting = state.waiting,
+        // An unreachable bridge belongs in the status indicator, not an error row.
+        error = state.error?.takeIf { !state.unreachable },
+        bridgeOffline = state.unreachable,
+        canSend = !state.loading && input.isNotBlank(),
+        page = page?.trim()?.takeIf { it.isNotEmpty() },
+    )
+
+/** Keeps the failed text when the user typed a draft while the turn was pending. */
+fun restoreFailedSend(failed: String, draft: String): String =
+    if (draft.isBlank()) failed else failed + " " + draft.trimStart()
+
+/** Overlay host state for a session's HTML or Lavish page. */
+data class PageOverlayState(val page: String? = null) {
+    val isOpen: Boolean get() = page != null
+
+    fun open(page: String?): PageOverlayState {
+        val trimmed = page?.trim()
+        return if (trimmed.isNullOrEmpty()) this else copy(page = trimmed)
+    }
+
+    fun close(): PageOverlayState = copy(page = null)
+}

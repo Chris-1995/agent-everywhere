@@ -144,6 +144,20 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sessionsParsesTheOptionalSessionPage() = withStub(
+        body = """{"sessions":[
+            {"id":"ses_page","title":"Plan","kind":"work","page":"https://example.test/page"},
+            {"id":"ses_plain","title":"Plain"}
+        ]}""",
+    ) { stub ->
+        val sessions = HttpBridgeClient(stub.url).sessions()
+
+        assertEquals("https://example.test/page", sessions[0].page)
+        assertEquals(SessionKind.WORK, sessions[0].kind)
+        assertEquals(null, sessions[1].page)
+    }
+
+    @Test
     fun createSessionKeepsTransportFailuresAsIoException() {
         val socket = ServerSocket(0)
         val port = socket.localPort

@@ -1,0 +1,154 @@
+package de.hohlbein.agenteverywhere.shared
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+
+private class PhoneChatFakeClient(
+    var historyResult: () -> List<Message> = { emptyList() },
+    var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
+) : BridgeClient {
+    var onSay: () -> Unit = {}
+
+    override fun sessions(limit: Int): List<Session> = emptyList()
+
+    override fun createSession(
+        title: String,
+        channel: String?,
+        device: String?,
+        agent: String,
+    ): String = "ses_new"
+
+    override fun history(sessionId: String, limit: Int): List<Message> = historyResult()
+
+    override fun say(sessionId: String, text: String): Reply {
+        onSay()
+        return sayResult(text)
+    }
+
+    override fun card(sessionId: String): DecisionCard? = null
+
+    override fun decision(
+        sessionId: String,
+        questionId: String,
+        optionId: String,
+        end: Boolean,
+    ): DecisionCard? = null
+}
+
+class PhoneChatUiTest {
+    @Test
+    fun mapsTheLatestMessagesOldestFirstAndDropsBlanks() = runBlocking {
+        val history = (1..7).map { index ->
+            Message(if (index % 2 == 0) "assistant" else "user", "message $index", index.toLong())
+        }
+        val client = PhoneChatFakeClient(historyResult = { history })
+        val state = ChatState(client, "ses_one")
+
+        assertTrue(phoneChatUi(state, "").loading)
+
+        state.load()
+        val ui = phoneChatUi(state, "")
+
+        assertFalse(ui.loading)
+        assertEquals(
+            listOf("message 3", "message 4", "message 5", "message 6", "message 7"),
+            ui.messages.map { it.text },
+        )
+        assertEquals(listOf(3L, 4L, 5L, 6L, 7L), ui.messages.map { it.time })
+        assertFalse(ui.waiting)
+        assertNull(ui.error)
+        assertFalse(ui.bridgeOffline)
+    }
+
+    @Test
+    fun canSendNeedsTextAndIgnoresTurnsWhileWaiting() = runBlocking {
+        val client = PhoneChatFakeClient()
+        val state = ChatState(client, "ses_one")
+
+        assertFalse(phoneChatUi(state, "too early").canSend)
+
+        state.load()
+
+        assertFalse(phoneChatUi(state, "   ").canSend)
+        assertTrue(phoneChatUi(state, "Any failures?").canSend)
+
+        var waitingUi: PhoneChatUi? = null
+        client.onSay = { waitingUi = phoneChatUi(state, "next") }
+        assertTrue(state.send("Any failures?"))
+
+        assertTrue(waitingUi!!.waiting)
+        assertFalse(waitingUi!!.canSend)
+        assertTrue(phoneChatUi(state, "next").canSend)
+    }
+
+    @Test
+    fun unreachableFailureUsesTheFlagInsteadOfTheErrorRow() = runBlocking {
+        val client = PhoneChatFakeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { throw IllegalStateException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Are you there?")
+
+        val ui = phoneChatUi(state, "")
+        assertNull(ui.error)
+        assertTrue(ui.bridgeOffline)
+        assertEquals(listOf("Hello"), ui.messages.map { it.text })
+    }
+
+    @Test
+    fun httpFailureKeepsTheErrorRowAndBridgeReachable() = runBlocking {
+        val client = PhoneChatFakeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { throw BridgeResponseException(502, "model unavailable") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Are you there?")
+
+        val ui = phoneChatUi(state, "")
+        assertEquals("model unavailable", ui.error)
+        assertFalse(ui.bridgeOffline)
+    }
+
+    @Test
+    fun pageIsExposedOnlyWhenNonBlank() = runBlocking {
+        val state = ChatState(PhoneChatFakeClient(), "ses_one")
+        state.load()
+
+        assertNull(phoneChatUi(state, "", null).page)
+        assertNull(phoneChatUi(state, "", "   ").page)
+        assertEquals(
+            "https://example.test/page",
+            phoneChatUi(state, "", " https://example.test/page ").page,
+        )
+    }
+
+    @Test
+    fun failedSendTextIsRestoredWithoutLosingADraft() {
+        assertEquals("Are you there?", restoreFailedSend("Are you there?", ""))
+        assertEquals("Are you there? next", restoreFailedSend("Are you there?", "  next"))
+    }
+
+    @Test
+    fun overlayOpensAndCloses() {
+        val closed = PageOverlayState()
+        assertFalse(closed.isOpen)
+
+        val stillClosed = closed.open("   ")
+        assertFalse(stillClosed.isOpen)
+
+        val open = closed.open(" https://example.test/page ")
+        assertTrue(open.isOpen)
+        assertEquals("https://example.test/page", open.page)
+
+        assertFalse(open.close().isOpen)
+    }
+}
