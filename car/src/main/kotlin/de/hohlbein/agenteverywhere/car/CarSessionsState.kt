@@ -21,15 +21,13 @@ data class CarSessionsState(
     val error: String? = null,
     val creating: Boolean = false,
     val createError: String? = null,
-    val openedSessionId: String? = null,
 ) {
     val createDirectly: Boolean
         get() = loaded &&
             !loading &&
             sessions?.isEmpty() == true &&
             !creating &&
-            createError == null &&
-            openedSessionId == null
+            createError == null
 
     fun loadStarted(): CarSessionsState =
         copy(loading = true, error = null, createError = null)
@@ -52,7 +50,7 @@ data class CarSessionsState(
     )
 
     fun startCreate(): CarSessionsState =
-        copy(creating = true, createError = null)
+        copy(creating = true, createError = null, unreachable = false)
 
     fun createFailed(message: String, unreachable: Boolean = false): CarSessionsState = copy(
         creating = false,
@@ -66,9 +64,6 @@ data class CarSessionsState(
         },
         creating = false,
         createError = null,
-        openedSessionId = session.id,
+        unreachable = false,
     )
-
-    fun openedSessionHandled(): CarSessionsState =
-        copy(openedSessionId = null)
 }

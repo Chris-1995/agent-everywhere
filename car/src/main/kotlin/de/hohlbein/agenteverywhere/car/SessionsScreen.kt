@@ -46,6 +46,7 @@ class SessionsScreen(
                         vpn.stop()
                         scope.cancel()
                     }
+                    else -> Unit
                 }
             }
         })
@@ -83,7 +84,7 @@ class SessionsScreen(
             withContext(Dispatchers.Main) {
                 result.onSuccess { id ->
                     val session = BridgeSession(id = id, title = "")
-                    state = state.created(session).openedSessionHandled()
+                    state = state.created(session)
                     invalidate()
                     screenManager.push(ChatScreen(carContext, session))
                 }.onFailure {

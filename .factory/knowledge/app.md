@@ -138,15 +138,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   messages, otherwise one `No messages yet`. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (direct create only after an empty successful load, fixed car create values, error
-  rows, retry, created-session dedupe) and `SessionListTemplateTest.kt` covers the row and
-  loading/error states.
+  rows, retry, created-session dedupe, clearing `unreachable` after a successful create)
+  and `SessionListTemplateTest.kt` covers the row and loading/error states and the pure
+  `sessionSelection` index mapping (status rows, creation error, `New session`, sessions).
 - `SessionsScreen` loads sessions plus histories (`limit = 10`, history limit 5) off the
   main thread with `CoroutineScope(SupervisorJob() + Dispatchers.IO)` (dependency
   `kotlinx-coroutines-android:1.9.0`), posts the result on `Dispatchers.Main` and calls
   `invalidate()`; a fetch error becomes an empty list plus a hint row; the scope is
   cancelled on `ON_DESTROY`. `CarSessionsState` holds `sessions`, `loaded`, `unreachable`,
-  `error`, `loading`, `creating`, `createError` and `openedSessionId`; `createDirectly`
-  mirrors the phone's empty-list rule. `ON_START` after the first start reloads the list on
+  `error`, `loading`, `creating` and `createError`; `createDirectly` mirrors the phone's
+  empty-list rule (the car screen pushes the chat itself, so it does not track an open id). `ON_START` after the first start reloads the list on
   returning from chat/decision. Unit test
   `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
   `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the

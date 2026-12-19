@@ -123,20 +123,24 @@ class CarSessionsStateTest {
     }
 
     @Test
-    fun createdSessionIsAddedOnceAndOpens() {
+    fun createdSessionIsAddedOnceAndClearsUnreachable() {
         val state = CarSessionsState().loadStarted().loaded(listOf(existing))
             .startCreate()
+            .createFailed("timeout", unreachable = true)
+        assertTrue(state.unreachable)
+
+        val retried = state.startCreate()
+        assertFalse(retried.unreachable)
+
+        val created = retried.createFailed("timeout", unreachable = true).startCreate()
             .created(Session("ses_new", ""))
 
-        assertEquals(listOf("ses_one", "ses_new"), state.sessions!!.map { it.id })
-        assertEquals("", state.sessions!!.last().title)
-        assertEquals("ses_new", state.openedSessionId)
-        assertFalse(state.creating)
-        assertNull(state.createError)
-
-        val handled = state.openedSessionHandled()
-        assertNull(handled.openedSessionId)
-        assertFalse(handled.createDirectly)
+        assertEquals(listOf("ses_one", "ses_new"), created.sessions!!.map { it.id })
+        assertEquals("", created.sessions!!.last().title)
+        assertFalse(created.unreachable)
+        assertFalse(created.creating)
+        assertNull(created.createError)
+        assertFalse(created.createDirectly)
     }
 
     @Test

@@ -89,6 +89,38 @@ class SessionListTemplateTest {
     }
 
     @Test
+    fun selectionIndexMapsStatusErrorNewSessionAndSessions() {
+        assertEquals(SessionSelection.Create, sessionSelection(0, offlineRowCount = 0, hasErrorRow = false))
+        assertEquals(SessionSelection.Open(0), sessionSelection(1, offlineRowCount = 0, hasErrorRow = false))
+
+        assertEquals(SessionSelection.Ignore, sessionSelection(0, offlineRowCount = 1, hasErrorRow = false))
+        assertEquals(SessionSelection.Create, sessionSelection(1, offlineRowCount = 1, hasErrorRow = false))
+        assertEquals(SessionSelection.Open(0), sessionSelection(2, offlineRowCount = 1, hasErrorRow = false))
+
+        assertEquals(SessionSelection.Ignore, sessionSelection(0, offlineRowCount = 1, hasErrorRow = true))
+        assertEquals(SessionSelection.Ignore, sessionSelection(1, offlineRowCount = 1, hasErrorRow = true))
+        assertEquals(SessionSelection.Create, sessionSelection(2, offlineRowCount = 1, hasErrorRow = true))
+        assertEquals(SessionSelection.Open(0), sessionSelection(3, offlineRowCount = 1, hasErrorRow = true))
+        assertEquals(SessionSelection.Open(1), sessionSelection(4, offlineRowCount = 1, hasErrorRow = true))
+
+        assertEquals(SessionSelection.Ignore, sessionSelection(0, offlineRowCount = 0, hasErrorRow = true))
+        assertEquals(SessionSelection.Create, sessionSelection(1, offlineRowCount = 0, hasErrorRow = true))
+        assertEquals(SessionSelection.Ignore, sessionSelection(-1, offlineRowCount = 0, hasErrorRow = false))
+    }
+
+    @Test
+    fun creationErrorRowSitsAboveTheNewSessionRow() {
+        val template = buildSessionListTemplate(
+            sessions = emptyList(),
+            status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true),
+            createError = "model unavailable",
+        )
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertEquals(listOf("Bridge offline", "model unavailable", "New session"), titles)
+    }
+
+    @Test
     fun creatingShowsTheLoadingState() {
         val template = buildSessionListTemplate(
             sessions = listOf(Session("ses_one", "Nightly run")),

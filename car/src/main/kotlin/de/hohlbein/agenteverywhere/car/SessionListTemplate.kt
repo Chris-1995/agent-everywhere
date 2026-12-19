@@ -15,6 +15,28 @@ import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 private const val SESSIONS_TITLE = "Sessions"
 private const val NEW_SESSION_TITLE = "New session"
 
+internal sealed interface SessionSelection {
+    data object Create : SessionSelection
+    data class Open(val index: Int) : SessionSelection
+    data object Ignore : SessionSelection
+}
+
+// Maps a list index to the row it points at: status rows and the creation error sit above
+// the New session row, sessions below it.
+internal fun sessionSelection(
+    index: Int,
+    offlineRowCount: Int,
+    hasErrorRow: Boolean,
+): SessionSelection {
+    val newSessionIndex = offlineRowCount + if (hasErrorRow) 1 else 0
+    return when {
+        index < 0 || index < offlineRowCount -> SessionSelection.Ignore
+        index == newSessionIndex -> SessionSelection.Create
+        index > newSessionIndex -> SessionSelection.Open(index - newSessionIndex - 1)
+        else -> SessionSelection.Ignore
+    }
+}
+
 private val noOpConversationCallback = object : ConversationCallback {
     override fun onMarkAsRead() {}
 
@@ -40,7 +62,9 @@ fun buildSessionListTemplate(
         val list = ItemList.Builder()
         if (hasNewSessionRow) {
             list.setOnSelectedListener { index ->
-                if (index == offlineRows.size + 1) onCreate()
+                if (sessionSelection(index, offlineRows.size, true) == SessionSelection.Create) {
+                    onCreate()
+                }
             }
         }
         offlineRows.forEach { list.addItem(it) }
@@ -56,14 +80,12 @@ fun buildSessionListTemplate(
             .build()
     }
     val errorRow = createError?.let { Row.Builder().setTitle(it).build() }
-    val newSessionIndex = offlineRows.size + (if (errorRow != null) 1 else 0)
-    val leadingRows = newSessionIndex + 1
     val list = ItemList.Builder()
         .setOnSelectedListener { index ->
-            if (index == newSessionIndex) {
-                onCreate()
-            } else {
-                sessions.getOrNull(index - leadingRows)?.let(onSelected)
+            when (val selection = sessionSelection(index, offlineRows.size, errorRow != null)) {
+                SessionSelection.Create -> onCreate()
+                is SessionSelection.Open -> sessions.getOrNull(selection.index)?.let(onSelected)
+                SessionSelection.Ignore -> Unit
             }
         }
         .apply {
