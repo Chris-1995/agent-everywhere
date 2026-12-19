@@ -34,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
@@ -132,10 +133,12 @@ fun DecisionPage(
             if (onBack != null) {
                 TextButton(
                     onClick = onBack,
-                    modifier = Modifier.padding(
-                        start = DesignTokens.Spacing.Space2.dp,
-                        top = DesignTokens.Spacing.Space2.dp,
-                    ),
+                    modifier = Modifier
+                        .padding(
+                            start = DesignTokens.Spacing.Space2.dp,
+                            top = DesignTokens.Spacing.Space2.dp,
+                        )
+                        .testTag("decision_back"),
                 ) {
                     Text("Back", style = AeTheme.type.label)
                 }
@@ -271,7 +274,7 @@ private fun DecisionForm(
             Button(
                 onClick = { onSend(DecisionAction.SEND) },
                 enabled = state.sending == null && state.answers.isNotEmpty(),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("decision_send"),
                 shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = AeTheme.colors.primary,
@@ -285,7 +288,7 @@ private fun DecisionForm(
             OutlinedButton(
                 onClick = { onSend(DecisionAction.SEND_AND_END) },
                 enabled = state.sending == null && state.answers.isNotEmpty(),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("decision_send_end"),
                 shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = AeTheme.colors.primary,
@@ -329,6 +332,7 @@ private fun QuestionSection(
                 selected = option.id == selected,
                 recommended = option.id == question.recommended,
                 enabled = enabled,
+                testTag = "decision_option_${question.id}_${option.id}",
                 onClick = { onSelect(option.id) },
             )
         }
@@ -341,11 +345,13 @@ private fun OptionRow(
     selected: Boolean,
     recommended: Boolean,
     enabled: Boolean,
+    testTag: String,
     onClick: () -> Unit,
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag(testTag)
             .selectable(
                 selected = selected,
                 enabled = enabled,

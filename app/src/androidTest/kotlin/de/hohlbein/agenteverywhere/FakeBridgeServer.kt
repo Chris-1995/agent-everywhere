@@ -1,0 +1,323 @@
+package de.hohlbein.agenteverywhere
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class FakeMessage(val role: String, val text: String, val time: Long = 1_700_000_000_000L)
+
+internal data class FakeOption(val id: String, val label: String, val hint: String? = null)
+
+internal data class FakeQuestion(
+    val id: String,
+    val label: String,
+    val options: List<FakeOption>,
+    val recommended: String? = null,
+)
+
+internal data class FakeCard(
+    val title: String,
+    val subtitle: String = "",
+    val questions: List<FakeQuestion>,
+    val answers: MutableMap<String, String> = mutableMapOf(),
+    var closed: Boolean = false,
+)
+
+internal data class FakeSession(
+    val id: String,
+    val title: String,
+    val kind: String = "general",
+    val messages: MutableList<FakeMessage> = mutableListOf(),
+)
+
+internal data class RecordedRequest(val method: String, val path: String, val body: String)
+
+/** Loopback HTTP stand-in for the bridge. The real activity and HttpBridgeClient talk to it. */
+internal class FakeBridgeServer {
+    private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    private val sessions = mutableListOf<FakeSession>()
+    private val cards = mutableMapOf<String, FakeCard>()
+    private val nextSessionId = AtomicInteger(0)
+
+    @Volatile private var running = true
+    @Volatile var sayGate: CountDownLatch? = null
+    @Volatile var failNextSessionList = false
+    @Volatile var sayFailureStatus: Int? = null
+    @Volatile var answerText = "Answer from bridge"
+
+    val baseUrl: String = "http://127.0.0.1:${serverSocket.localPort}"
+    val requests = CopyOnWriteArrayList<RecordedRequest>()
+
+    fun start(): FakeBridgeServer {
+        thread(name = "fake-bridge", isDaemon = true) {
+            while (running) {
+                val socket = try {
+                    serverSocket.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                thread(name = "fake-bridge-request", isDaemon = true) {
+                    socket.use { serve(it) }
+                }
+            }
+        }
+        return this
+    }
+
+    fun stop() {
+        running = false
+        runCatching { serverSocket.close() }
+    }
+
+    @Synchronized
+    fun addSession(session: FakeSession): FakeBridgeServer {
+        sessions.add(session)
+        return this
+    }
+
+    @Synchronized
+    fun setCard(sessionId: String, card: FakeCard): FakeBridgeServer {
+        cards[sessionId] = card
+        return this
+    }
+
+    @Synchronized
+    fun hasSession(sessionId: String): Boolean = sessions.any { it.id == sessionId }
+
+    @Synchronized
+    fun sessionTitles(): List<String> = sessions.map { it.title }
+
+    private fun serve(socket: Socket) {
+        socket.soTimeout = 10_000
+        val input = BufferedInputStream(socket.getInputStream())
+        val requestLine = readLine(input) ?: return
+        val parts = requestLine.split(" ")
+        if (parts.size < 2) return
+        val headers = mutableMapOf<String, String>()
+        while (true) {
+            val line = readLine(input) ?: break
+            if (line.isEmpty()) break
+            val colon = line.indexOf(':')
+            if (colon > 0) {
+                headers[line.substring(0, colon).trim().lowercase()] =
+                    line.substring(colon + 1).trim()
+            }
+        }
+        val length = headers["content-length"]?.toIntOrNull() ?: 0
+        val bodyBytes = readBytes(input, length)
+        val body = String(bodyBytes, Charsets.UTF_8)
+        val path = parts[1].substringBefore('?')
+        val request = RecordedRequest(parts[0], path, body)
+        requests.add(request)
+        val (status, payload) = try {
+            route(request)
+        } catch (error: Exception) {
+            status(400, "bad request: ${error.message}")
+        }
+        writeResponse(socket, status, payload)
+    }
+
+    private fun route(request: RecordedRequest): Pair<Int, String> {
+        val method = request.method
+        val path = request.path
+        if (method == "GET" && path == "/sessions") {
+            if (failNextSessionList) {
+                failNextSessionList = false
+                return status(503, "Bridge unavailable")
+            }
+            return 200 to sessionsJson()
+        }
+        if (method == "POST" && path == "/sessions") {
+            val body = JSONObject(request.body)
+            val id = "new-session-${nextSessionId.incrementAndGet()}"
+            val title = body.optString("title").ifBlank { "Created session" }
+            synchronized(this) {
+                sessions.add(FakeSession(id = id, title = title))
+            }
+            return 200 to JSONObject().put("id", id).toString()
+        }
+        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say)$")
+            .matchEntire(path) ?: return status(404, "Not found")
+        val sessionId = match.groupValues[1]
+        return when (match.groupValues[2]) {
+            "history" -> history(sessionId)
+            "card" -> card(sessionId)
+            "decision" -> decision(sessionId, request.body)
+            "say" -> say(sessionId, request.body)
+            else -> status(404, "Not found")
+        }
+    }
+
+    private fun history(sessionId: String): Pair<Int, String> {
+        val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
+            ?: return status(404, "Unknown session")
+        val messages = JSONArray()
+        synchronized(this) {
+            session.messages.forEach { message ->
+                messages.put(
+                    JSONObject()
+                        .put("role", message.role)
+                        .put("text", message.text)
+                        .put("time", message.time),
+                )
+            }
+        }
+        return 200 to JSONObject().put("messages", messages).toString()
+    }
+
+    private fun card(sessionId: String): Pair<Int, String> {
+        val card = synchronized(this) { cards[sessionId] } ?: return status(404, "No card")
+        if (card.closed) return status(404, "Decision closed")
+        return 200 to cardJson(card).toString()
+    }
+
+    private fun decision(sessionId: String, rawBody: String): Pair<Int, String> {
+        val card = synchronized(this) { cards[sessionId] } ?: return status(404, "No card")
+        if (card.closed) return status(404, "Decision closed")
+        val body = JSONObject(rawBody)
+        val questionId = body.getString("question")
+        val optionId = body.getString("option")
+        val end = body.optBoolean("end", false)
+        synchronized(this) {
+            card.answers[questionId] = optionId
+            if (end) card.closed = true
+        }
+        return 200 to cardJson(card).toString()
+    }
+
+    private fun say(sessionId: String, rawBody: String): Pair<Int, String> {
+        val text = JSONObject(rawBody).getString("text")
+        sayGate?.await(15, TimeUnit.SECONDS)
+        sayFailureStatus?.let { failure ->
+            sayFailureStatus = null
+            return status(failure, "Send failed")
+        }
+        val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
+            ?: return status(404, "Unknown session")
+        val time = 1_700_000_000_000L
+        val answer = answerText
+        synchronized(this) {
+            session.messages.add(FakeMessage("user", text, time))
+            session.messages.add(FakeMessage("assistant", answer, time))
+        }
+        return 200 to JSONObject()
+            .put("answer", answer)
+            .put("time", time)
+            .put(
+                "user",
+                JSONObject().put("text", text).put("time", time),
+            )
+            .toString()
+    }
+
+    private fun sessionsJson(): String {
+        val array = JSONArray()
+        synchronized(this) {
+            sessions.forEach { session ->
+                val card = cards[session.id]
+                val kind = when {
+                    session.kind == "decision" && card != null && !card.closed -> "decision"
+                    session.kind == "decision" -> "general"
+                    else -> session.kind
+                }
+                array.put(
+                    JSONObject()
+                        .put("id", session.id)
+                        .put("title", session.title)
+                        .put("kind", kind),
+                )
+            }
+        }
+        return JSONObject().put("sessions", array).toString()
+    }
+
+    private fun cardJson(card: FakeCard): JSONObject {
+        val questions = JSONArray()
+        card.questions.forEach { question ->
+            val options = JSONArray()
+            question.options.forEach { option ->
+                val item = JSONObject().put("id", option.id).put("label", option.label)
+                option.hint?.let { item.put("hint", it) }
+                options.put(item)
+            }
+            val item = JSONObject()
+                .put("id", question.id)
+                .put("label", question.label)
+                .put("options", options)
+            question.recommended?.let { item.put("recommended", it) }
+            questions.put(item)
+        }
+        val answers = JSONObject()
+        card.answers.forEach { (question, option) -> answers.put(question, option) }
+        return JSONObject()
+            .put("title", card.title)
+            .put("subtitle", card.subtitle)
+            .put("questions", questions)
+            .put("answers", answers)
+            .put("closed", card.closed)
+    }
+
+    private fun status(code: Int, message: String): Pair<Int, String> =
+        code to JSONObject().put("error", message).toString()
+
+    private fun writeResponse(socket: Socket, code: Int, body: String) {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        val reason = when (code) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            404 -> "Not Found"
+            503 -> "Service Unavailable"
+            else -> "Error"
+        }
+        val head = "HTTP/1.1 $code $reason\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        socket.getOutputStream().apply {
+            write(head.toByteArray(Charsets.US_ASCII))
+            write(bytes)
+            flush()
+        }
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val buffer = ByteArrayOutputStream()
+        while (true) {
+            val byte = input.read()
+            if (byte == -1) {
+                return if (buffer.size() == 0) null else buffer.toString("UTF-8")
+            }
+            if (byte == '\n'.code) {
+                val bytes = buffer.toByteArray()
+                val length = if (bytes.isNotEmpty() && bytes.last() == '\r'.code.toByte()) {
+                    bytes.size - 1
+                } else {
+                    bytes.size
+                }
+                return String(bytes, 0, length, Charsets.UTF_8)
+            }
+            buffer.write(byte)
+        }
+    }
+
+    private fun readBytes(input: InputStream, length: Int): ByteArray {
+        val bytes = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val read = input.read(bytes, offset, length - offset)
+            if (read < 0) break
+            offset += read
+        }
+        return if (offset == length) bytes else bytes.copyOf(offset)
+    }
+}

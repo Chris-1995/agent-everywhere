@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -178,7 +179,10 @@ fun PhoneChatScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onBack) {
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("chat_back"),
+                ) {
                     Text("Back", style = AeTheme.type.label)
                 }
                 Text(
@@ -232,7 +236,7 @@ fun PhoneChatScreen(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("chat_input"),
                     placeholder = { Text("Message", style = AeTheme.type.body) },
                     shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
                     maxLines = 4,
@@ -257,6 +261,7 @@ fun PhoneChatScreen(
                 )
                 Button(
                     onClick = send,
+                    modifier = Modifier.testTag("chat_send"),
                     enabled = ui.canSend,
                     shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
                     colors = ButtonDefaults.buttonColors(

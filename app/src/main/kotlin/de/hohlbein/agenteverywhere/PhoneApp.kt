@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -244,12 +245,18 @@ private fun PhoneSessionsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = onConfirmDelete) {
+                TextButton(
+                    onClick = onConfirmDelete,
+                    modifier = Modifier.testTag("delete_confirm"),
+                ) {
                     Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
                 }
             },
             dismissButton = {
-                TextButton(onClick = onCancelDelete) {
+                TextButton(
+                    onClick = onCancelDelete,
+                    modifier = Modifier.testTag("delete_cancel"),
+                ) {
                     Text("Cancel", style = AeTheme.type.label)
                 }
             },
@@ -450,6 +457,7 @@ private fun NewSessionRow(onClick: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("new_session")
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
         color = AeTheme.colors.primarySoft,
@@ -476,6 +484,7 @@ private fun SessionRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("session_row_${session.id}")
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
         color = AeTheme.colors.surfaceRaised,
@@ -514,7 +523,11 @@ private fun SessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(onClick = onDelete, enabled = !deleting) {
+            TextButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("session_delete_${session.id}"),
+                enabled = !deleting,
+            ) {
                 Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
             }
         }

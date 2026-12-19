@@ -1,0 +1,350 @@
+package de.hohlbein.agenteverywhere
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.fetchSemanticsNodes
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.CountDownLatch
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class PhoneE2ETest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
+
+    @get:Rule
+    val notifications: GrantPermissionRule =
+        GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
+
+    private lateinit var server: FakeBridgeServer
+    private var scenario: ActivityScenario<MainActivity>? = null
+
+    @Before
+    fun setUp() {
+        server = FakeBridgeServer().start()
+    }
+
+    @After
+    fun tearDown() {
+        server.sayGate?.countDown()
+        scenario?.close()
+        server.stop()
+    }
+
+    @Test
+    fun sessionList_opensChat_andSendsReply() {
+        server.addSession(
+            FakeSession(
+                id = "work-1",
+                title = "Prepare weekly review",
+                kind = "work",
+                messages = mutableListOf(FakeMessage("assistant", "Earlier agent message")),
+            ),
+        )
+        server.addSession(
+            FakeSession(
+                id = "general-1",
+                title = "Daily conversation",
+                messages = mutableListOf(FakeMessage("assistant", "Another preview")),
+            ),
+        )
+
+        launchActivity()
+        waitForText("Sessions")
+        onNodeWithText("Prepare weekly review").assertIsDisplayed()
+        onNodeWithText("Earlier agent message").assertIsDisplayed()
+        onNodeWithContentDescription("work").assertIsDisplayed()
+        screenshot("01-session-list")
+
+        onNodeWithTag("session_row_work-1").performClick()
+        waitForTag("chat_input")
+        onNodeWithText("Earlier agent message").assertIsDisplayed()
+        screenshot("02-chat")
+
+        onNodeWithTag("chat_input").performTextInput("Hello bridge")
+        onNodeWithTag("chat_send").assertIsEnabled().performClick()
+        waitForText("Answer from bridge")
+        onNodeWithText("Hello bridge").assertIsDisplayed()
+        val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
+        assertEquals("Hello bridge", JSONObject(say.body).getString("text"))
+        screenshot("03-chat-answer")
+    }
+
+    @Test
+    fun chat_showsWaiting_andSendFailureKeepsText() {
+        server.addSession(FakeSession(id = "chat-1", title = "Treadmill question"))
+        server.sayGate = CountDownLatch(1)
+        launchActivity()
+        waitForText("Sessions")
+        onNodeWithTag("session_row_chat-1").performClick()
+        waitForTag("chat_input")
+        onNodeWithTag("chat_input").performTextInput("What happened last night?")
+        onNodeWithTag("chat_send").performClick()
+        waitForText("Waiting for the answer")
+        screenshot("04-chat-waiting")
+        server.sayGate?.countDown()
+        waitForText("Answer from bridge")
+
+        server.sayFailureStatus = 503
+        onNodeWithTag("chat_input").performTextInput("Please retry this")
+        onNodeWithTag("chat_send").performClick()
+        waitForText("Send failed")
+        onNodeWithTag("chat_input").assertTextContains("Please retry this")
+        screenshot("05-chat-send-error")
+    }
+
+    @Test
+    fun decision_selectsAnswers_andEndsCard() {
+        server.addSession(
+            FakeSession(id = "decision-1", title = "Choose the test setup", kind = "decision"),
+        ).setCard(
+            "decision-1",
+            FakeCard(
+                title = "Choose the test setup",
+                subtitle = "Target and scope",
+                questions = listOf(
+                    FakeQuestion(
+                        id = "q1",
+                        label = "Target",
+                        recommended = "poco",
+                        options = listOf(
+                            FakeOption("poco", "Poco F5 Pro", "Physical phone"),
+                            FakeOption("emulator", "Android emulator", "GitHub Actions"),
+                        ),
+                    ),
+                    FakeQuestion(
+                        id = "q2",
+                        label = "Mode",
+                        options = listOf(
+                            FakeOption("full", "All states"),
+                            FakeOption("quick", "Quick check"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForText("Sessions")
+        onNodeWithTag("session_row_decision-1").performClick()
+        waitForText("Choose the test setup")
+        onNodeWithText("Target and scope").assertIsDisplayed()
+        onNodeWithText("Recommended").assertIsDisplayed()
+        onNodeWithTag("decision_send").assertIsNotEnabled()
+        screenshot("06-decision")
+
+        onNodeWithTag("decision_option_q1_poco").performClick()
+        onNodeWithTag("decision_send").assertIsEnabled()
+        screenshot("07-decision-selected")
+        onNodeWithTag("decision_send").performClick()
+        waitUntil {
+            server.requests.any {
+                it.method == "POST" && it.path == "/sessions/decision-1/decision"
+            }
+        }
+        waitUntilTagEnabled("decision_send_end")
+
+        onNodeWithTag("decision_option_q2_full").performClick()
+        onNodeWithTag("decision_send_end").performClick()
+        waitForText("Decision sent")
+        screenshot("08-decision-sent")
+
+        val posts = server.requests
+            .filter { it.method == "POST" && it.path == "/sessions/decision-1/decision" }
+            .map { JSONObject(it.body) }
+        assertTrue(posts.size >= 3)
+        assertEquals("q1", posts.first().getString("question"))
+        assertEquals("poco", posts.first().getString("option"))
+        assertFalse(posts.first().getBoolean("end"))
+        assertEquals("q2", posts.last().getString("question"))
+        assertEquals("full", posts.last().getString("option"))
+        assertTrue(posts.last().getBoolean("end"))
+    }
+
+    @Test
+    fun delete_asksFirst_andRemovesOnlyConfirmedSession() {
+        server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
+        server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
+        launchActivity()
+        waitForText("Sessions")
+
+        onNodeWithTag("session_delete_delete-me").performClick()
+        waitForText("Delete session?")
+        onNodeWithText("\"Temporary session\" and its history will be deleted.")
+            .assertIsDisplayed()
+        screenshot("09-delete-dialog")
+        onNodeWithTag("delete_cancel").performClick()
+        waitUntil {
+            compose.onAllNodesWithText("Delete session?").fetchSemanticsNodes().isEmpty()
+        }
+        assertTrue(server.hasSession("delete-me"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
+
+        onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("delete_confirm")
+        onNodeWithTag("delete_confirm").performClick()
+        waitUntil { !server.hasSession("delete-me") }
+        waitUntil {
+            compose.onAllNodesWithTag("session_row_delete-me").fetchSemanticsNodes().isEmpty()
+        }
+        onNodeWithTag("session_row_keep-me").assertIsDisplayed()
+        assertTrue(
+            server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" },
+        )
+        screenshot("10-deleted-session")
+    }
+
+    @Test
+    fun emptyList_createsPhoneSession_andOpensChat() {
+        launchActivity()
+        waitForTag("chat_input")
+        waitForText("No messages yet")
+        onNodeWithText("(untitled)").assertIsDisplayed()
+        screenshot("11-created-session-chat")
+        val create = server.requests.single { it.method == "POST" && it.path == "/sessions" }
+        val body = JSONObject(create.body)
+        assertEquals("", body.getString("title"))
+        assertEquals("phone", body.getString("channel"))
+        assertEquals("general", body.getString("agent"))
+        assertFalse(body.has("device"))
+    }
+
+    @Test
+    fun listFailure_showsError_andRetryLoadsSessions() {
+        server.addSession(FakeSession(id = "retry-1", title = "Recovered session"))
+        server.failNextSessionList = true
+        launchActivity()
+        waitForText("Bridge unavailable")
+        onNodeWithText("Retry").assertIsDisplayed()
+        screenshot("12-list-error")
+
+        onNodeWithText("Retry").performClick()
+        waitForText("Sessions")
+        onNodeWithTag("session_row_retry-1").assertIsDisplayed()
+        screenshot("13-list-recovered")
+        assertTrue(server.requests.count { it.path == "/sessions" } >= 2)
+    }
+
+    @Test
+    fun notificationIntent_opensChat_andNewIntentSwitchesToDecision() {
+        server.addSession(FakeSession(id = "chat-1", title = "Deep linked chat"))
+        server.addSession(FakeSession(id = "decision-1", title = "Deep linked decision", kind = "decision"))
+            .setCard(
+                "decision-1",
+                FakeCard(
+                    title = "Deep linked decision",
+                    questions = listOf(
+                        FakeQuestion(
+                            id = "q1",
+                            label = "Proceed?",
+                            options = listOf(
+                                FakeOption("yes", "Yes"),
+                                FakeOption("no", "No"),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        launchActivity {
+            putExtra("session_id", "chat-1")
+            putExtra("session_title", "Deep linked chat")
+            putExtra("session_kind", "general")
+        }
+        waitForTag("chat_input")
+        onNodeWithText("Deep linked chat").assertIsDisplayed()
+
+        scenario?.onActivity { activity ->
+            activity.onNewIntent(
+                Intent(activity, MainActivity::class.java).apply {
+                    putExtra("session_id", "decision-1")
+                    putExtra("session_title", "Deep linked decision")
+                    putExtra("session_kind", "decision")
+                },
+            )
+        }
+        waitForTag("decision_send")
+        onNodeWithText("Proceed?").assertIsDisplayed()
+        screenshot("14-deep-link-decision")
+    }
+
+    private fun launchActivity(configure: Intent.() -> Unit = {}) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
+            configure()
+        }
+        scenario = ActivityScenario.launch(intent)
+    }
+
+    private fun waitForTag(tag: String) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun waitForText(text: String) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun waitUntilTagEnabled(tag: String) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            val nodes = compose.onAllNodesWithTag(tag).fetchSemanticsNodes()
+            nodes.isNotEmpty() && nodes.none { SemanticsProperties.Disabled in it.config }
+        }
+    }
+
+    private fun waitUntil(condition: () -> Boolean) {
+        compose.waitUntil(timeoutMillis = 15_000, condition = condition)
+    }
+
+    private fun screenshot(name: String) {
+        compose.waitForIdle()
+        val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+            ?: return
+        val directory = InstrumentationRegistry.getInstrumentation().targetContext
+            .getExternalFilesDir("screenshots") ?: return
+        if (!directory.exists()) directory.mkdirs()
+        FileOutputStream(File(directory, "$name.png")).use { output ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        }
+    }
+
+    private fun onNodeWithTag(tag: String) = compose.onNodeWithTag(tag)
+
+    private fun onNodeWithText(text: String) = compose.onNodeWithText(text)
+
+    private fun onNodeWithContentDescription(description: String) =
+        compose.onNodeWithContentDescription(description)
+}

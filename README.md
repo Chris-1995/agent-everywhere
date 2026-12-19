@@ -107,7 +107,8 @@ curl https://opencode-server.tail310833.ts.net:8445/health
 ```
 
 Android builds run in GitHub Actions; `docs/operations.md` describes signing, the APK path
-and the Desktop Head Unit.
+and the Desktop Head Unit. The phone E2E suite and the emulator gate are described in
+`docs/testing.md`; a real phone is optional, the same instrumented tests run in CI.
 
 ## Why no Alexa skill
 

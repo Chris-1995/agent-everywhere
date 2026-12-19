@@ -65,3 +65,60 @@ jobs:
         with:
           name: agent-everywhere-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+
+  emulator-e2e:
+    name: emulator-e2e
+    needs: debug
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Phone E2E tests on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+            -no-snapshot -camera-back none -camera-front none
+          script: |
+            set +e
+            out="$GITHUB_WORKSPACE/build/outputs/phone-e2e"
+            mkdir -p "$out/screenshots"
+            adb logcat -c
+            gradle :app:connectedDebugAndroidTest --no-daemon
+            status=$?
+            adb shell 'ls /sdcard/Android/data/de.hohlbein.agenteverywhere/files/screenshots/*.png' \
+              > "$out/screenshots.txt" 2>/dev/null || true
+            while IFS= read -r shot; do
+              [ -n "$shot" ] && adb pull "$shot" "$out/screenshots/" || true
+            done < "$out/screenshots.txt"
+            adb logcat -d > "$out/logcat.txt" || true
+            ls -la "$out/screenshots"
+            exit "$status"
+      - name: Upload E2E results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-e2e-results
+          if-no-files-found: ignore
+          path: |
+            build/outputs/phone-e2e/
+            app/build/outputs/androidTest-results/
+            app/build/reports/androidTests/

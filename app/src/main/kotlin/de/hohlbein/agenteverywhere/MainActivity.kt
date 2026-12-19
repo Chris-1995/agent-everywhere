@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -16,11 +17,17 @@ import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_ID
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_KIND
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_TITLE
 import de.hohlbein.agenteverywhere.car.ensureMessageChannel
+import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        // Instrumentation tests point the real activity at a local fake bridge.
+        const val EXTRA_BRIDGE_URL = "bridge_url"
+    }
+
     private var openSession by mutableStateOf<Session?>(null)
     private var directDecisionId by mutableStateOf<String?>(null)
     private var openRequest by mutableStateOf(0)
@@ -38,9 +45,10 @@ class MainActivity : ComponentActivity() {
         }
         ensureMessageChannel(this)
         applyIntent(intent)
+        val bridgeUrl = debugBridgeUrl(intent)
         setContent {
             AgentEverywhereTheme {
-                val client = remember { HttpBridgeClient() }
+                val client = remember { HttpBridgeClient(bridgeUrl ?: DEFAULT_BRIDGE_URL) }
                 val decisionId = directDecisionId
                 if (decisionId != null) {
                     DecisionPage(
@@ -62,6 +70,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyIntent(intent)
+    }
+
+    private fun debugBridgeUrl(intent: Intent): String? {
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        return if (debuggable) intent.getStringExtra(EXTRA_BRIDGE_URL) else null
     }
 
     private fun applyIntent(intent: Intent) {
