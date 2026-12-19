@@ -26,3 +26,8 @@ data class ConnectionStatus(
             }
     }
 }
+
+// A VPN reconnect retries a load that failed before, and clears a stale offline state
+// left by a failed send or decision on an already loaded screen.
+fun shouldReloadOnVpnReconnect(connected: Boolean, loaded: Boolean, unreachable: Boolean): Boolean =
+    connected && (!loaded || unreachable)

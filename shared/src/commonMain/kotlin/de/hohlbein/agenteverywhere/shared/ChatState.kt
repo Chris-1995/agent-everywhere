@@ -1,11 +1,8 @@
-package de.hohlbein.agenteverywhere.car
+package de.hohlbein.agenteverywhere.shared
 
-import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.Message
-import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
-import de.hohlbein.agenteverywhere.shared.sendReply
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+const val CHAT_TURNS = 5
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
@@ -27,7 +24,7 @@ class ChatState(
     val loading: Boolean get() = messages == null || waiting
 
     suspend fun load() {
-        val result = withContext(Dispatchers.IO) {
+        val result = withContext(ioDispatcher) {
             runCatching { client.history(sessionId, limit = CHAT_TURNS) }
         }
         result.onSuccess {
@@ -47,7 +44,7 @@ class ChatState(
         waiting = true
         error = null
         onChanged()
-        val result = withContext(Dispatchers.IO) {
+        val result = withContext(ioDispatcher) {
             runCatching { sendReply(client, sessionId, text) }
         }
         result.onSuccess { reply ->

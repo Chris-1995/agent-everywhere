@@ -1,20 +1,11 @@
-package de.hohlbein.agenteverywhere.car
+package de.hohlbein.agenteverywhere.shared
 
-import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.BridgeResponseException
-import de.hohlbein.agenteverywhere.shared.DecisionCard
-import de.hohlbein.agenteverywhere.shared.DecisionOption
-import de.hohlbein.agenteverywhere.shared.DecisionQuestion
-import de.hohlbein.agenteverywhere.shared.Message
-import de.hohlbein.agenteverywhere.shared.Reply
-import de.hohlbein.agenteverywhere.shared.Session
-import java.io.IOException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
 
 private val testCard = DecisionCard(
     title = "Nightly run",
@@ -92,7 +83,7 @@ class DecisionStateTest {
     @Test
     fun loadTransportErrorMarksBridgeUnreachable() = runBlocking {
         val client = DecisionFakeClient(
-            cardResult = { throw IOException("Bridge down") },
+            cardResult = { throw IllegalStateException("Bridge down") },
         )
         val state = DecisionState(client, "ses_x")
 
@@ -201,7 +192,7 @@ class DecisionStateTest {
     fun reloadAfterFailedSelectionClearsStaleUnreachable() = runBlocking {
         val client = DecisionFakeClient(
             cardResult = { testCard },
-            decisionResult = { _, _, _ -> throw IOException("Bridge down") },
+            decisionResult = { _, _, _ -> throw IllegalStateException("Bridge down") },
         )
         val state = DecisionState(client, "ses_x")
         state.load()
@@ -220,7 +211,7 @@ class DecisionStateTest {
     @Test
     fun failureShowsErrorAndKeepsCard() = runBlocking {
         val client = DecisionFakeClient(
-            decisionResult = { _, _, _ -> throw IOException("Bridge down") },
+            decisionResult = { _, _, _ -> throw IllegalStateException("Bridge down") },
         )
         val state = DecisionState(client, "ses_x")
         state.load()
