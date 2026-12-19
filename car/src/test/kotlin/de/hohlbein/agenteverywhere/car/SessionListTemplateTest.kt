@@ -8,6 +8,8 @@ import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Session
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionListTemplateTest {
@@ -19,10 +21,32 @@ class SessionListTemplateTest {
         )
 
         val template = buildSessionListTemplate(sessions)
-        val items = template.singleList!!.items.map { it as ConversationItem }
+        val items = template.singleList!!.items.filterIsInstance<ConversationItem>()
 
         assertEquals(listOf("ses_one", "ses_two"), items.map { it.id })
         assertEquals(listOf("Nightly run", "Treadmill"), items.map { it.title.toString() })
+    }
+
+    @Test
+    fun existingListStartsWithTheNewSessionRow() {
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            onCreate = {},
+        )
+        val items = template.singleList!!.items
+
+        val row = items.first() as Row
+        assertEquals("New session", row.title.toString())
+        assertNotNull(template.singleList!!.onSelectedDelegate)
+        assertTrue(items[1] is ConversationItem)
+    }
+
+    @Test
+    fun blankCreatedTitleShowsAsUntitled() {
+        val template = buildSessionListTemplate(listOf(Session("ses_new", "")))
+        val item = template.singleList!!.items.filterIsInstance<ConversationItem>().single()
+
+        assertEquals("(untitled)", item.title.toString())
     }
 
     @Test
@@ -32,6 +56,46 @@ class SessionListTemplateTest {
             "No sessions",
             (empty.singleList!!.items.single() as Row).title.toString(),
         )
+    }
+
+    @Test
+    fun creationErrorIsARowAndKeepsTheListUsable() {
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            createError = "model unavailable",
+        )
+        val items = template.singleList!!.items
+        val rows = items.filterIsInstance<Row>()
+
+        assertEquals(
+            listOf("model unavailable", "New session"),
+            rows.map { it.title.toString() },
+        )
+        assertEquals(1, items.count { it is ConversationItem })
+    }
+
+    @Test
+    fun emptyListCreationErrorShowsTheErrorAndNewSessionRow() {
+        val template = buildSessionListTemplate(
+            sessions = emptyList(),
+            createError = "model unavailable",
+        )
+        val rows = template.singleList!!.items.map { it as Row }
+
+        assertEquals(
+            listOf("model unavailable", "New session"),
+            rows.map { it.title.toString() },
+        )
+    }
+
+    @Test
+    fun creatingShowsTheLoadingState() {
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            creating = true,
+        )
+
+        assertTrue(template.isLoading)
     }
 
     @Test

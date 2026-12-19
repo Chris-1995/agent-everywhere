@@ -93,7 +93,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with one `ConversationItem` per opencode session from
-  `GET /sessions`. Selecting one pushes `ChatScreen`. Everything comes from the bridge.
+  `GET /sessions`, preceded by a selectable `New session` `Row`. Selecting a session pushes
+  `ChatScreen` (or `DecisionScreen` for a decision kind). With an existing list the row
+  creates a session through `createCarSession(client)`, which calls the shared
+  `createSession(title = "", channel = "car", device = "android-auto", agent = "general")`;
+  a blank title stays blank so opencode names it from the conversation. The created session
+  is added to the list and its chat is pushed; returning to the list reloads it so the
+  opencode title appears. A successful load of an empty list creates directly once, like
+  the phone; a creation error shows as a row and keeps the `New session` row usable for a
+  retry.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
   `error`, `loading`, loads `history(session.id, limit = 5)` and trims it to the latest five
   messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
@@ -121,16 +129,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
   parses `answer`, `time` and `user`, uses a 130 s read timeout (bridge waits up to 120 s)
   and turns a non-2xx `error` field into the `IOException` message.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
-  `ConversationCallback`; `Person` needs both name and key (`Me` / `me`). `buildSessionListTemplate`
-  takes sessions, a loading flag, an optional error text and an `onSelected` callback: it
-  shows loading while loading, a hint row for an empty or failed load, otherwise a
-  selectable `ItemList` whose selection pushes `ChatScreen`.
-  Previews take up to five non-blank messages, otherwise one `No messages yet`.
+  `ConversationCallback`; `Person` needs both name and key (`Me` / `me`).
+  `buildSessionListTemplate` takes sessions, `loading`, an optional error text, `status`,
+  `creating`, `createError`, `onCreate` and `onSelected`: it shows the loading template
+  while loading or creating, offline status rows, an error row for a failed load, a
+  creation-error row, the `New session` row, then one `ConversationItem` per session.
+  A blank title displays as `(untitled)` (as in chat); previews take up to five non-blank
+  messages, otherwise one `No messages yet`. Unit test
+  `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
+  (direct create only after an empty successful load, fixed car create values, error
+  rows, retry, created-session dedupe) and `SessionListTemplateTest.kt` covers the row and
+  loading/error states.
 - `SessionsScreen` loads sessions plus histories (`limit = 10`, history limit 5) off the
   main thread with `CoroutineScope(SupervisorJob() + Dispatchers.IO)` (dependency
   `kotlinx-coroutines-android:1.9.0`), posts the result on `Dispatchers.Main` and calls
   `invalidate()`; a fetch error becomes an empty list plus a hint row; the scope is
-  cancelled on `ON_DESTROY`. Unit test
+  cancelled on `ON_DESTROY`. `CarSessionsState` holds `sessions`, `loaded`, `unreachable`,
+  `error`, `loading`, `creating`, `createError` and `openedSessionId`; `createDirectly`
+  mirrors the phone's empty-list rule. `ON_START` after the first start reloads the list on
+  returning from chat/decision. Unit test
   `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
   `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
   android workflow runs shared unit tests with `gradle :shared:testDebugUnitTest --no-daemon`
@@ -189,7 +206,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the status row shows `Bridge offline`, and `error` stays `null`; a reachable bridge HTTP
   error (`BridgeResponseException`) keeps the bridge `CONNECTED` and passes its message as
   `error` to `buildSessionListTemplate`, which shows that failure row instead of
-  `No sessions` (chat/decision keep their error row). `ChatState` and `DecisionState` track
+  `No sessions` (chat/decision keep their error row). A transport-failed creation sets
+  `unreachable` and keeps the creation-error row with the list usable. `ChatState` and `DecisionState` track
   `unreachable` (only transport failures from `isBridgeUnreachable()`) and `loaded`; the
   screens derive `BridgeStatus` from those flags, not from any `error`. `VpnWatcher` passes
   the new connected state to its callback; `shouldReloadOnVpnReconnect(connected, loaded,

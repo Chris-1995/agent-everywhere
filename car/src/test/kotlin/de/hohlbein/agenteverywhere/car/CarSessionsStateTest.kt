@@ -1,0 +1,161 @@
+package de.hohlbein.agenteverywhere.car
+
+import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.DecisionCard
+import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.Reply
+import de.hohlbein.agenteverywhere.shared.Session
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class CreateRecordingClient : BridgeClient {
+    var title: String? = null
+    var channel: String? = null
+    var device: String? = null
+    var agent: String? = null
+    var createdId = "ses_new"
+
+    override fun sessions(limit: Int): List<Session> = emptyList()
+
+    override fun createSession(
+        title: String,
+        channel: String?,
+        device: String?,
+        agent: String,
+    ): String {
+        this.title = title
+        this.channel = channel
+        this.device = device
+        this.agent = agent
+        return createdId
+    }
+
+    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
+
+    override fun say(sessionId: String, text: String): Reply =
+        Reply("", Message("user", text), 0)
+
+    override fun card(sessionId: String): DecisionCard? = null
+
+    override fun decision(
+        sessionId: String,
+        questionId: String,
+        optionId: String,
+        end: Boolean,
+    ): DecisionCard? = null
+}
+
+class CarSessionsStateTest {
+    private val existing = Session("ses_one", "Nightly run")
+
+    @Test
+    fun createCarSessionUsesTheCarValuesAndKeepsTitleEmpty() {
+        val client = CreateRecordingClient()
+
+        val id = createCarSession(client)
+
+        assertEquals("ses_new", id)
+        assertEquals("", client.title)
+        assertEquals("car", client.channel)
+        assertEquals("android-auto", client.device)
+        assertEquals("general", client.agent)
+    }
+
+    @Test
+    fun emptySuccessfulLoadCreatesDirectlyOnce() {
+        val state = CarSessionsState().loadStarted().loaded(emptyList())
+
+        assertTrue(state.createDirectly)
+        assertFalse(state.loading)
+        assertTrue(state.loaded)
+
+        val creating = state.startCreate()
+        assertFalse(creating.createDirectly)
+        assertTrue(creating.creating)
+    }
+
+    @Test
+    fun existingListDoesNotCreateDirectly() {
+        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
+
+        assertFalse(state.createDirectly)
+        assertEquals("Nightly run", state.sessions!!.single().title)
+    }
+
+    @Test
+    fun unreachableLoadHasNoErrorRowAndDoesNotCreate() {
+        val state = CarSessionsState().loadStarted().loadFailed("timeout", unreachable = true)
+
+        assertTrue(state.unreachable)
+        assertNull(state.error)
+        assertEquals(emptyList<Session>(), state.sessions)
+        assertFalse(state.createDirectly)
+    }
+
+    @Test
+    fun reachableHttpLoadFailureKeepsItsErrorAndDoesNotCreate() {
+        val state = CarSessionsState().loadStarted()
+            .loadFailed("model unavailable", unreachable = false)
+
+        assertFalse(state.unreachable)
+        assertEquals("model unavailable", state.error)
+        assertEquals(emptyList<Session>(), state.sessions)
+        assertFalse(state.createDirectly)
+    }
+
+    @Test
+    fun creationFailureKeepsTheErrorAndAllowsRetry() {
+        val failed = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .startCreate()
+            .createFailed("model unavailable")
+
+        assertFalse(failed.creating)
+        assertEquals("model unavailable", failed.createError)
+        assertEquals(listOf("ses_one"), failed.sessions!!.map { it.id })
+        assertFalse(failed.createDirectly)
+
+        val retried = failed.startCreate()
+        assertTrue(retried.creating)
+        assertNull(retried.createError)
+    }
+
+    @Test
+    fun createdSessionIsAddedOnceAndOpens() {
+        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .startCreate()
+            .created(Session("ses_new", ""))
+
+        assertEquals(listOf("ses_one", "ses_new"), state.sessions!!.map { it.id })
+        assertEquals("", state.sessions!!.last().title)
+        assertEquals("ses_new", state.openedSessionId)
+        assertFalse(state.creating)
+        assertNull(state.createError)
+
+        val handled = state.openedSessionHandled()
+        assertNull(handled.openedSessionId)
+        assertFalse(handled.createDirectly)
+    }
+
+    @Test
+    fun createdSessionIsNotDuplicated() {
+        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .startCreate()
+            .created(Session("ses_one", ""))
+
+        assertEquals(listOf("ses_one"), state.sessions!!.map { it.id })
+        assertEquals("Nightly run", state.sessions!!.single().title)
+    }
+
+    @Test
+    fun createdSessionAddsToAnEmptyList() {
+        val state = CarSessionsState().loadStarted().loaded(emptyList())
+            .startCreate()
+            .created(Session("ses_new", ""))
+
+        assertEquals(listOf("ses_new"), state.sessions!!.map { it.id })
+        assertFalse(state.createDirectly)
+    }
+}

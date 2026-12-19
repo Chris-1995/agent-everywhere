@@ -13,6 +13,7 @@ import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 
 private const val SESSIONS_TITLE = "Sessions"
+private const val NEW_SESSION_TITLE = "New session"
 
 private val noOpConversationCallback = object : ConversationCallback {
     override fun onMarkAsRead() {}
@@ -25,29 +26,50 @@ fun buildSessionListTemplate(
     loading: Boolean = false,
     error: String? = null,
     status: ConnectionStatus = ConnectionStatus(),
+    creating: Boolean = false,
+    createError: String? = null,
+    onCreate: () -> Unit = {},
     onSelected: (BridgeSession) -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
-    if (loading) return loadingTemplate(SESSIONS_TITLE, status, context)
+    if (loading || creating) return loadingTemplate(SESSIONS_TITLE, status, context)
     val offlineRows = statusRows(status)
     if (sessions.isEmpty()) {
+        val errorRow = createError?.let { Row.Builder().setTitle(it).build() }
+        val hasNewSessionRow = errorRow != null
         val list = ItemList.Builder()
-        if (offlineRows.isEmpty()) {
+        if (hasNewSessionRow) {
+            list.setOnSelectedListener { index ->
+                if (index == offlineRows.size + 1) onCreate()
+            }
+        }
+        offlineRows.forEach { list.addItem(it) }
+        if (errorRow != null) {
+            list.addItem(errorRow)
+            list.addItem(newSessionRow())
+        } else if (offlineRows.isEmpty()) {
             list.addItem(Row.Builder().setTitle(error ?: "No sessions").build())
-        } else {
-            offlineRows.forEach { list.addItem(it) }
         }
         return ListTemplate.Builder()
             .setHeader(statusHeader(SESSIONS_TITLE, status, context))
             .setSingleList(list.build())
             .build()
     }
+    val errorRow = createError?.let { Row.Builder().setTitle(it).build() }
+    val newSessionIndex = offlineRows.size + (if (errorRow != null) 1 else 0)
+    val leadingRows = newSessionIndex + 1
     val list = ItemList.Builder()
         .setOnSelectedListener { index ->
-            sessions.getOrNull(index - offlineRows.size)?.let(onSelected)
+            if (index == newSessionIndex) {
+                onCreate()
+            } else {
+                sessions.getOrNull(index - leadingRows)?.let(onSelected)
+            }
         }
         .apply {
             offlineRows.forEach { addItem(it) }
+            if (errorRow != null) addItem(errorRow)
+            addItem(newSessionRow())
             sessions.forEach { addItem(conversationItem(it, context)) }
         }
         .build()
@@ -57,10 +79,15 @@ fun buildSessionListTemplate(
         .build()
 }
 
+private fun newSessionRow(): Row =
+    Row.Builder()
+        .setTitle(NEW_SESSION_TITLE)
+        .build()
+
 private fun conversationItem(session: BridgeSession, context: Context?): ConversationItem {
     val builder = ConversationItem.Builder(
         session.id,
-        CarText.create(session.title),
+        CarText.create(sessionTitle(session.title)),
         selfPerson,
         previewMessages(session.messages),
         noOpConversationCallback,

@@ -100,3 +100,11 @@ recognition, no cached answers.
   are thin wrappers that call `invalidate()`, and car templates stay unchanged. The
   `unreachable`/`loaded` flags and `shouldReloadOnVpnReconnect` live in shared code; shared
   tests cover both state classes and the reconnect rule.
+
+- Car new session (#50, 2026-12-19): the car session list shows a selectable `New session`
+  row at the top; a successful empty load creates directly once like the phone. Creation
+  goes through the shared `createSession(title = "", channel = "car", device = "android-auto",
+  agent = "general")`; the blank title lets opencode name the session from the context, and
+  the new chat opens immediately while the session is added to the list. Creation errors
+  appear as a row and keep the list and retry row usable; the existing loading, error and
+  connection-status rows stay. Pure `CarSessionsState` plus template tests cover the flow.

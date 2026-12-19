@@ -17,6 +17,8 @@ val agentPerson: Person = Person.Builder().setName("Agent").setKey("agent").buil
 // out. The role-to-name choice stays a plain function so the test can check it.
 fun senderNameFor(role: String): String = if (role == "user") "Me" else "Agent"
 
+fun sessionTitle(title: String): String = title.ifBlank { "(untitled)" }
+
 private fun senderFor(role: String): Person = if (role == "user") selfPerson else agentPerson
 
 fun carMessage(message: Message): CarMessage =
