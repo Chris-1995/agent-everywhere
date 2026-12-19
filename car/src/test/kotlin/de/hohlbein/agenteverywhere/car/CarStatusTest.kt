@@ -10,7 +10,9 @@ import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.StatusKind
 import de.hohlbein.agenteverywhere.shared.VpnStatus
+import de.hohlbein.agenteverywhere.shared.statusIconRes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -43,8 +45,8 @@ class CarStatusTest {
 
         assertEquals(2, actions.size)
         assertTrue(actions.all { it.title == null })
-        assertEquals(R.drawable.ic_status_bridge, actions[0].iconRes())
-        assertEquals(R.drawable.ic_status_vpn, actions[1].iconRes())
+        assertEquals(statusIconRes(StatusKind.BRIDGE, connected), actions[0].iconRes())
+        assertEquals(statusIconRes(StatusKind.VPN, connected), actions[1].iconRes())
         assertEquals(CarTheme.success, actions[0].icon!!.tint)
         assertEquals(CarTheme.success, actions[1].icon!!.tint)
         assertEquals("Sessions", template.header!!.title.toString())
@@ -68,10 +70,12 @@ class CarStatusTest {
         assertTrue(template.isLoading)
         assertEquals(2, actions.size)
         assertNull(actions[0].title)
-        assertEquals(R.drawable.ic_status_bridge_checking, actions[0].iconRes())
-        assertTrue(R.drawable.ic_status_bridge_checking != R.drawable.ic_status_bridge)
+        assertEquals(statusIconRes(StatusKind.BRIDGE, status), actions[0].iconRes())
+        assertTrue(
+            statusIconRes(StatusKind.BRIDGE, status) != statusIconRes(StatusKind.BRIDGE, connected),
+        )
         assertEquals(CarTheme.warning, actions[0].icon!!.tint)
-        assertEquals(R.drawable.ic_status_vpn, actions[1].iconRes())
+        assertEquals(statusIconRes(StatusKind.VPN, connected), actions[1].iconRes())
         assertEquals(CarTheme.success, actions[1].icon!!.tint)
         assertTrue(status.bridgePulses)
     }
@@ -86,9 +90,9 @@ class CarStatusTest {
         )
         val actions = template.headerActions()
 
-        assertEquals(R.drawable.ic_status_bridge_offline, actions[0].iconRes())
+        assertEquals(statusIconRes(StatusKind.BRIDGE, status), actions[0].iconRes())
         assertEquals(CarTheme.danger, actions[0].icon!!.tint)
-        assertEquals(R.drawable.ic_status_vpn, actions[1].iconRes())
+        assertEquals(statusIconRes(StatusKind.VPN, connected), actions[1].iconRes())
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
         assertEquals(listOf("Bridge offline"), titles)
         assertFalse(titles.contains("Could not reach the bridge"))
@@ -104,8 +108,8 @@ class CarStatusTest {
         )
         val actions = template.headerActions()
 
-        assertEquals(R.drawable.ic_status_bridge_offline, actions[0].iconRes())
-        assertEquals(R.drawable.ic_status_vpn_offline, actions[1].iconRes())
+        assertEquals(statusIconRes(StatusKind.BRIDGE, status), actions[0].iconRes())
+        assertEquals(statusIconRes(StatusKind.VPN, status), actions[1].iconRes())
         assertEquals(CarTheme.danger, actions[0].icon!!.tint)
         assertEquals(CarTheme.danger, actions[1].icon!!.tint)
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }

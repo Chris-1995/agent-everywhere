@@ -1,9 +1,18 @@
-package de.hohlbein.agenteverywhere.car
+package de.hohlbein.agenteverywhere.shared
 
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+
+fun isVpnConnected(context: Context): Boolean =
+    isVpnConnected(context.getSystemService(ConnectivityManager::class.java))
+
+private fun isVpnConnected(manager: ConnectivityManager?): Boolean {
+    val network = manager?.activeNetwork ?: return false
+    val capabilities = manager.getNetworkCapabilities(network) ?: return false
+    return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+}
 
 class VpnWatcher(
     context: Context,
@@ -25,12 +34,7 @@ class VpnWatcher(
     }
 
     val connected: Boolean
-        get() {
-            val manager = connectivity ?: return false
-            val network = manager.activeNetwork ?: return false
-            val capabilities = manager.getNetworkCapabilities(network) ?: return false
-            return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        }
+        get() = isVpnConnected(connectivity)
 
     fun start() {
         runCatching { connectivity?.registerDefaultNetworkCallback(callback) }

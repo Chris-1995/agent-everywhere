@@ -708,6 +708,40 @@ class DesignSystemTest(unittest.TestCase):
                 drawable,
             )
 
+    def test_status_icons_live_in_shared_and_cover_all_states(self):
+        source = (
+            ROOT / "shared/src/androidMain/kotlin/de/hohlbein/agenteverywhere/"
+            "shared/StatusIcons.kt"
+        ).read_text()
+        names = set(re.findall(r"R\.drawable\.(ic_status_\w+)", source))
+        self.assertEqual(
+            names,
+            {
+                "ic_status_bridge",
+                "ic_status_bridge_checking",
+                "ic_status_bridge_offline",
+                "ic_status_vpn",
+                "ic_status_vpn_offline",
+            },
+        )
+        for drawable in names:
+            self.assertTrue(
+                (ROOT / "shared/src/androidMain/res/drawable" / f"{drawable}.xml").exists(),
+                drawable,
+            )
+            self.assertFalse(
+                (ROOT / "car/src/main/res/drawable" / f"{drawable}.xml").exists(),
+                drawable,
+            )
+        self.assertTrue(
+            (ROOT / "shared/src/androidMain/kotlin/de/hohlbein/agenteverywhere/"
+             "shared/VpnWatcher.kt").exists()
+        )
+        self.assertFalse(
+            (ROOT / "car/src/main/kotlin/de/hohlbein/agenteverywhere/car/"
+             "VpnWatcher.kt").exists()
+        )
+
     def test_launcher_icon_and_logos_are_wired(self):
         manifest = (ROOT / "app/src/main/AndroidManifest.xml").read_text()
         self.assertIn('android:icon="@mipmap/ic_launcher"', manifest)

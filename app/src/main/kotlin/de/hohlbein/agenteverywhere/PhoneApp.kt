@@ -29,9 +29,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
+import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,18 +48,28 @@ private const val CREATE_ERROR = "Could not create a session"
 fun PhoneApp(client: BridgeClient) {
     var state by remember { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember { mutableStateOf<Session?>(null) }
+    var loadInFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val loadSessions: () -> Unit = {
-        state = state.startLoad()
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { client.sessions() }
+        if (!loadInFlight) {
+            loadInFlight = true
+            state = state.startLoad()
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { client.sessions() }
+                }
+                state = result.fold(
+                    onSuccess = { state.loaded(it) },
+                    onFailure = {
+                        state.loadFailed(
+                            message = it.message ?: LOAD_ERROR,
+                            unreachable = it.isBridgeUnreachable(),
+                        )
+                    },
+                )
+                loadInFlight = false
             }
-            state = result.fold(
-                onSuccess = { state.loaded(it) },
-                onFailure = { state.loadFailed(it.message ?: LOAD_ERROR) },
-            )
         }
     }
 
@@ -73,14 +87,31 @@ fun PhoneApp(client: BridgeClient) {
                     state = state.created(session).openedSessionHandled()
                     openSession = session
                 }.onFailure {
-                    state = state.createFailed(it.message ?: CREATE_ERROR)
+                    state = state.createFailed(
+                        message = it.message ?: CREATE_ERROR,
+                        unreachable = it.isBridgeUnreachable(),
+                    )
                 }
             }
         }
     }
 
+    val vpnConnected = rememberVpnConnection()
+
     LaunchedEffect(Unit) {
         loadSessions()
+    }
+
+    var vpnInitialized by remember { mutableStateOf(false) }
+    LaunchedEffect(vpnConnected) {
+        if (!vpnInitialized) {
+            vpnInitialized = true
+        } else if (
+            vpnConnected &&
+            shouldReloadOnVpnReconnect(true, state.loaded, state.unreachable)
+        ) {
+            loadSessions()
+        }
     }
 
     LaunchedEffect(state.createDirectly) {
@@ -92,6 +123,7 @@ fun PhoneApp(client: BridgeClient) {
         PhoneChatScreen(
             session = session,
             client = client,
+            vpnConnected = vpnConnected,
             onBack = {
                 openSession = null
                 loadSessions()
@@ -100,6 +132,7 @@ fun PhoneApp(client: BridgeClient) {
     } else {
         PhoneSessionsScreen(
             state = state,
+            vpnConnected = vpnConnected,
             onRetryLoad = loadSessions,
             onCreate = createSession,
             onOpen = { openSession = it },
@@ -110,90 +143,113 @@ fun PhoneApp(client: BridgeClient) {
 @Composable
 private fun PhoneSessionsScreen(
     state: PhoneSessionsState,
+    vpnConnected: Boolean,
     onRetryLoad: () -> Unit,
     onCreate: () -> Unit,
     onOpen: (Session) -> Unit,
 ) {
+    val status = ConnectionStatus.of(
+        bridgeStatus(checking = state.loading, unreachable = state.unreachable),
+        vpnConnected,
+    )
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = AeTheme.colors.surface,
         contentColor = AeTheme.colors.ink,
     ) {
-        val sessions = state.sessions
-        val loadError = state.loadError
-        val createError = state.createError
-        if (sessions == null) {
-            if (loadError != null) {
-                CenteredMessage {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                    ) {
-                        Text(
-                            loadError,
-                            style = AeTheme.type.body,
-                            color = AeTheme.colors.danger,
-                        )
-                        PrimaryButton(label = "Retry", onClick = onRetryLoad)
-                    }
-                }
-            } else {
-                CenteredMessage { CircularProgressIndicator() }
-            }
-        } else if (state.creating) {
-            CreatingMessage()
-        } else if (sessions.isEmpty()) {
-            if (createError != null) {
-                CenteredMessage {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                    ) {
-                        Text(
-                            createError,
-                            style = AeTheme.type.body,
-                            color = AeTheme.colors.danger,
-                        )
-                        PrimaryButton(label = "Retry", onClick = onCreate)
-                    }
-                }
-            } else {
-                CreatingMessage()
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(DesignTokens.Spacing.Space4.dp),
-                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-            ) {
-                Text("Sessions", style = AeTheme.type.title, color = AeTheme.colors.ink)
-                createError?.let { error ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
-                    ) {
-                        Text(
-                            error,
-                            modifier = Modifier.weight(1f),
-                            style = AeTheme.type.body,
-                            color = AeTheme.colors.danger,
-                        )
-                        TextButton(onClick = onCreate) {
-                            Text("Retry", style = AeTheme.type.label)
+        Column(modifier = Modifier.fillMaxSize()) {
+            PhoneStatusIndicators(
+                status = status,
+                modifier = Modifier.padding(
+                    start = DesignTokens.Spacing.Space4.dp,
+                    end = DesignTokens.Spacing.Space4.dp,
+                    top = DesignTokens.Spacing.Space4.dp,
+                ),
+            )
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                val sessions = state.sessions
+                val loadError = state.loadError
+                val createError = state.createError?.takeIf { !state.unreachable }
+                if (sessions == null) {
+                    if (loadError != null) {
+                        CenteredMessage {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+                            ) {
+                                Text(
+                                    loadError,
+                                    style = AeTheme.type.body,
+                                    color = AeTheme.colors.danger,
+                                )
+                                PrimaryButton(label = "Retry", onClick = onRetryLoad)
+                            }
                         }
+                    } else if (state.unreachable) {
+                        CenteredMessage {
+                            PrimaryButton(label = "Retry", onClick = onRetryLoad)
+                        }
+                    } else {
+                        CenteredMessage { CircularProgressIndicator() }
                     }
-                }
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
-                ) {
-                    item {
-                        NewSessionRow(onClick = onCreate)
+                } else if (state.creating) {
+                    CreatingMessage()
+                } else if (sessions.isEmpty()) {
+                    if (createError != null || state.unreachable) {
+                        CenteredMessage {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+                            ) {
+                                createError?.let { error ->
+                                    Text(
+                                        error,
+                                        style = AeTheme.type.body,
+                                        color = AeTheme.colors.danger,
+                                    )
+                                }
+                                PrimaryButton(label = "Retry", onClick = onCreate)
+                            }
+                        }
+                    } else {
+                        CreatingMessage()
                     }
-                    items(sessions, key = { it.id }) { session ->
-                        SessionRow(session = session, onClick = { onOpen(session) })
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(DesignTokens.Spacing.Space4.dp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+                    ) {
+                        Text("Sessions", style = AeTheme.type.title, color = AeTheme.colors.ink)
+                        createError?.let { error ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                            ) {
+                                Text(
+                                    error,
+                                    modifier = Modifier.weight(1f),
+                                    style = AeTheme.type.body,
+                                    color = AeTheme.colors.danger,
+                                )
+                                TextButton(onClick = onCreate) {
+                                    Text("Retry", style = AeTheme.type.label)
+                                }
+                            }
+                        }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                        ) {
+                            item {
+                                NewSessionRow(onClick = onCreate)
+                            }
+                            items(sessions, key = { it.id }) { session ->
+                                SessionRow(session = session, onClick = { onOpen(session) })
+                            }
+                        }
                     }
                 }
             }

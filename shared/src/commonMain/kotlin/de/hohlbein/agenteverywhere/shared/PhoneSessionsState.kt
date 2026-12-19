@@ -14,11 +14,15 @@ data class PhoneSessionsState(
     val creating: Boolean = false,
     val createError: String? = null,
     val openedSessionId: String? = null,
+    val loaded: Boolean = false,
+    val unreachable: Boolean = false,
 ) {
     val hasNewSessionRow: Boolean get() = !sessions.isNullOrEmpty()
 
     val createDirectly: Boolean
-        get() = !loading &&
+        get() = loaded &&
+            !loading &&
+            !unreachable &&
             loadError == null &&
             sessions?.isEmpty() == true &&
             !creating &&
@@ -28,17 +32,27 @@ data class PhoneSessionsState(
     fun startLoad(): PhoneSessionsState =
         copy(loading = true, loadError = null, createError = null)
 
-    fun loaded(list: List<Session>): PhoneSessionsState =
-        copy(sessions = list, loading = false, loadError = null, createError = null)
+    fun loaded(list: List<Session>): PhoneSessionsState = copy(
+        sessions = list,
+        loading = false,
+        loadError = null,
+        createError = null,
+        loaded = true,
+        unreachable = false,
+    )
 
-    fun loadFailed(message: String): PhoneSessionsState =
-        copy(loading = false, loadError = message)
+    fun loadFailed(message: String, unreachable: Boolean = false): PhoneSessionsState = copy(
+        loading = false,
+        loaded = false,
+        unreachable = unreachable,
+        loadError = if (unreachable) null else message,
+    )
 
     fun startCreate(): PhoneSessionsState =
-        copy(creating = true, createError = null)
+        copy(creating = true, createError = null, unreachable = false)
 
-    fun createFailed(message: String): PhoneSessionsState =
-        copy(creating = false, createError = message)
+    fun createFailed(message: String, unreachable: Boolean = false): PhoneSessionsState =
+        copy(creating = false, createError = message, unreachable = unreachable)
 
     fun created(session: Session): PhoneSessionsState = copy(
         sessions = sessions.orEmpty().let { list ->
@@ -49,6 +63,8 @@ data class PhoneSessionsState(
         creating = false,
         createError = null,
         openedSessionId = session.id,
+        loaded = true,
+        unreachable = false,
     )
 
     fun openedSessionHandled(): PhoneSessionsState =

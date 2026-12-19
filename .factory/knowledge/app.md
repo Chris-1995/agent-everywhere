@@ -41,7 +41,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `androidMain` actual = `Dispatchers.IO`, because commonMain
   has no `Dispatchers.IO`); `kotlinx-coroutines-core:1.9.0` is a shared `commonMain`
-  dependency. `shouldReloadOnVpnReconnect` lives in `ConnectionStatus.kt`.
+  dependency. `bridgeStatus(checking, unreachable)`, `statusTone(kind, status)` and
+  `shouldReloadOnVpnReconnect` live in `ConnectionStatus.kt`; shared androidMain has
+  `VpnWatcher.kt` (`isVpnConnected(context)`, callback-driven `VpnWatcher`) and
+  `StatusIcons.kt` (`statusIconRes(kind, status)`) over the moved `ic_status_*`
+  drawables under `shared/src/androidMain/res/drawable/`.
 - `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
   timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
   calls `GET /sessions?limit=N`, `POST /sessions` with `{"title", "agent"}` plus non-null
@@ -203,9 +207,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   compromise for #28) and prepends offline status rows to the list, because Android Auto
   header end actions cannot show two labelled indicators; the screen title stays
   untouched.
-  `car/VpnWatcher.kt` checks `NetworkCapabilities.TRANSPORT_VPN` on the active network and
-  registers a default network callback that calls `invalidate()` on change; the car
-  manifest declares `ACCESS_NETWORK_STATE`. `SessionsScreen` drops the error row for an
+  Shared `VpnWatcher.kt` (androidMain) checks `NetworkCapabilities.TRANSPORT_VPN` on the
+  active network and registers a default network callback; car and phone both use it; the
+  car and app manifests declare `ACCESS_NETWORK_STATE`. `SessionsScreen` drops the error row for an
   unreachable bridge: a transport-failed load leaves `sessions` empty with bridge `OFFLINE`,
   the status row shows `Bridge offline`, and `error` stays `null`; a reachable bridge HTTP
   error (`BridgeResponseException`) keeps the bridge `CONNECTED` and passes its message as
@@ -239,13 +243,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `CHAT_TURNS = 5`, oldest first, waiting spinner and answer time, blank send ignored in
   both UI and state, second send ignored while waiting) and maps it through shared
   `phoneChatUi` (`PhoneChat.kt`, unit-tested in `PhoneChatUiTest.kt`): an unreachable
-  failure suppresses the error row and exposes `bridgeOffline`, which the screen renders as
-  a `ConnectionStatus.BRIDGE_OFFLINE` row (`Bridge offline`) and uses to hide the empty
-  placeholder; HTTP errors keep the error row. `canSend` also needs the history loaded, and
+  failure suppresses the error row and exposes `bridgeOffline` (which hides the empty
+  placeholder); the status indicators (#48) render `Bridge offline` via
+  `ConnectionStatus.of`. HTTP errors keep the error row. `canSend` also needs the history loaded, and
   `ChatState.send` ignores a send before `messages` exists so a late history response cannot
   overwrite the turn. `PhoneApp` focuses the composer on open; `BackHandler` returns to the
-  list, which reloads. A default network callback reuses `shouldReloadOnVpnReconnect` to
-  reload history without replaying a failed send. `Session.page` (optional string, parsed
+  list, which reloads. The shared network watcher passed down from `PhoneApp` reuses
+  `shouldReloadOnVpnReconnect` to reload history without replaying a failed send. `Session.page` (optional string, parsed
   from the session JSON `page` field by `HttpBridgeClient`, URL or HTML) shows an `Open page`
   row; `PageOverlayState` in shared drives a fullscreen Compose `Dialog` with a `WebView`
   overlay padded by `WindowInsets.safeDrawing`, closing returns to the chat. The composer
@@ -258,6 +262,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ic_mic.xml` is the mic drawable. Screen
   colours, type, spacing and radii come only from `AeTheme` / `DesignTokens`. The bridge
   does not emit a session `page` yet, so the overlay is ready for that field.
+- Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
+  shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions and chat) and
+  once in `DecisionPage`; updates arrive from the network callback without a tap.
+  `PhoneStatusIndicators` renders `ConnectionStatus.of(...)`: connected is quiet, bridge
+  `CHECKING` shows the amber checking glyph with a pulse, offline shows `danger` pills with
+  the shared icon and `Bridge offline` / `VPN offline` labels (`statusIconRes` and
+  `statusTone` from shared). `PhoneSessionsState` tracks `loaded` and `unreachable`:
+  transport load failures leave `loadError` empty and the screen hides `createError`, so the
+  status shows `Bridge offline`; HTTP failures keep their error row. `PhoneApp`, `PhoneChatScreen` and
+  `DecisionPage` retry a failed load on VPN reconnect through the shared
+  `shouldReloadOnVpnReconnect` rule, clearing stale `unreachable` flags without replaying
+  a failed send or decision; chat's unreachable send and decision's failed send are
+  suppressed in favour of `Bridge offline`.
 - First slice: the decision page rendered from the card, with "Send" and "Send and end".
   Option hints and the recommended option are shown; the button shows a spinner and is
   disabled while a request is in flight; a closed card (404) shows a short message.

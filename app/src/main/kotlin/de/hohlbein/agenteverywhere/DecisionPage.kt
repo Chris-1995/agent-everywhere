@@ -35,12 +35,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DecisionAction
 import de.hohlbein.agenteverywhere.shared.DecisionOption
 import de.hohlbein.agenteverywhere.shared.DecisionPageState
 import de.hohlbein.agenteverywhere.shared.DecisionQuestion
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
 import de.hohlbein.agenteverywhere.shared.send
+import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,62 +55,149 @@ fun DecisionPage(
     client: BridgeClient,
 ) {
     var state by remember { mutableStateOf<DecisionPageState>(DecisionPageState.Loading) }
+    var loaded by remember { mutableStateOf(false) }
+    var unreachable by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var loadInFlight by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val vpnConnected = rememberVpnConnection()
 
-    LaunchedEffect(sessionId) {
-        state = if (sessionId == null) {
-            DecisionPageState.Failed("No session")
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching { DecisionPageState.loaded(client.card(sessionId)) }
-                    .getOrElse { DecisionPageState.Failed("Could not load the card") }
+    val load: () -> Unit = {
+        val id = sessionId
+        if (!loadInFlight) {
+            loadInFlight = true
+            if (id == null) {
+                state = DecisionPageState.Failed("No session")
+                loading = false
+                loaded = false
+                unreachable = false
+                loadInFlight = false
+            } else {
+                loading = true
+                state = DecisionPageState.Loading
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { client.card(id) }
+                    }
+                    result.fold(
+                        onSuccess = { card ->
+                            state = DecisionPageState.loaded(card)
+                            loaded = true
+                            unreachable = false
+                        },
+                        onFailure = { error ->
+                            val down = error.isBridgeUnreachable()
+                            unreachable = down
+                            loaded = false
+                            state = DecisionPageState.Failed(
+                                if (down) "" else "Could not load the card",
+                            )
+                        },
+                    )
+                    loading = false
+                    loadInFlight = false
+                }
             }
         }
     }
+
+    LaunchedEffect(sessionId) {
+        load()
+    }
+
+    var vpnInitialized by remember(sessionId) { mutableStateOf(false) }
+    LaunchedEffect(sessionId, vpnConnected) {
+        if (!vpnInitialized) {
+            vpnInitialized = true
+        } else if (
+            vpnConnected &&
+            shouldReloadOnVpnReconnect(true, loaded, unreachable)
+        ) {
+            load()
+        }
+    }
+
+    val status = ConnectionStatus.of(
+        bridgeStatus(checking = loading, unreachable = unreachable),
+        vpnConnected,
+    )
 
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = AeTheme.colors.surface,
         contentColor = AeTheme.colors.ink,
     ) {
-        when (val current = state) {
-            DecisionPageState.Loading -> CenteredMessage { CircularProgressIndicator() }
-            is DecisionPageState.Closed -> CenteredMessage {
-                Text(current.message, style = AeTheme.type.body)
-            }
-            is DecisionPageState.Failed -> CenteredMessage {
-                Text(current.message, style = AeTheme.type.body, color = AeTheme.colors.danger)
-            }
-            is DecisionPageState.Open -> DecisionForm(
-                state = current,
-                onSelect = { questionId, optionId ->
-                    val open = state as? DecisionPageState.Open
-                    if (open != null) state = open.select(questionId, optionId)
-                },
-                onSend = { action ->
-                    val open = state as? DecisionPageState.Open
-                    val id = sessionId
-                    if (
-                        open != null &&
-                        open.sending == null &&
-                        open.answers.isNotEmpty() &&
-                        id != null
-                    ) {
-                        val started = open.startSending(action)
-                        state = started
-                        scope.launch {
-                            val next = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    started.send(id, action) { session, questionId, optionId, end ->
-                                        client.decision(session, questionId, optionId, end)
-                                    }
-                                }
-                            }
-                            state = next.getOrElse { started.failed() }
+        Column(modifier = Modifier.fillMaxSize()) {
+            PhoneStatusIndicators(
+                status = status,
+                modifier = Modifier.padding(
+                    start = DesignTokens.Spacing.Space4.dp,
+                    end = DesignTokens.Spacing.Space4.dp,
+                    top = DesignTokens.Spacing.Space4.dp,
+                ),
+            )
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                when (val current = state) {
+                    DecisionPageState.Loading -> CenteredMessage { CircularProgressIndicator() }
+                    is DecisionPageState.Closed -> CenteredMessage {
+                        Text(current.message, style = AeTheme.type.body)
+                    }
+                    is DecisionPageState.Failed -> CenteredMessage {
+                        if (!unreachable) {
+                            Text(
+                                current.message,
+                                style = AeTheme.type.body,
+                                color = AeTheme.colors.danger,
+                            )
                         }
                     }
-                },
-            )
+                    is DecisionPageState.Open -> DecisionForm(
+                        state = current,
+                        onSelect = { questionId, optionId ->
+                            val open = state as? DecisionPageState.Open
+                            if (open != null) state = open.select(questionId, optionId)
+                        },
+                        onSend = { action ->
+                            val open = state as? DecisionPageState.Open
+                            val id = sessionId
+                            if (
+                                open != null &&
+                                open.sending == null &&
+                                open.answers.isNotEmpty() &&
+                                id != null
+                            ) {
+                                val started = open.startSending(action)
+                                state = started
+                                scope.launch {
+                                    val next = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            started.send(id, action) { session, questionId, optionId, end ->
+                                                client.decision(session, questionId, optionId, end)
+                                            }
+                                        }
+                                    }
+                                    state = next.fold(
+                                        onSuccess = {
+                                            unreachable = false
+                                            loaded = true
+                                            it
+                                        },
+                                        onFailure = { error ->
+                                            val down = error.isBridgeUnreachable()
+                                            unreachable = down
+                                            if (down) {
+                                                started.copy(sending = null, error = null)
+                                            } else {
+                                                started.failed()
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 }

@@ -37,6 +37,45 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun transportFailureHasNoErrorRowAndRetriesOnVpnReconnect() {
+        val failed = PhoneSessionsState().startLoad()
+            .loadFailed("Bridge down", unreachable = true)
+
+        assertNull(failed.loadError)
+        assertTrue(failed.unreachable)
+        assertFalse(failed.loaded)
+        assertFalse(failed.createDirectly)
+        assertTrue(shouldReloadOnVpnReconnect(true, failed.loaded, failed.unreachable))
+
+        val loaded = failed.loaded(listOf(existing))
+        assertFalse(loaded.unreachable)
+        assertTrue(loaded.loaded)
+        assertFalse(shouldReloadOnVpnReconnect(true, loaded.loaded, loaded.unreachable))
+    }
+
+    @Test
+    fun unreachableCreateFailureKeepsTheListLoadedForAReload() {
+        val failed = PhoneSessionsState().loaded(listOf(existing))
+            .startCreate()
+            .createFailed("Bridge down", unreachable = true)
+
+        assertTrue(failed.unreachable)
+        assertTrue(failed.loaded)
+        assertEquals("Bridge down", failed.createError)
+        assertTrue(shouldReloadOnVpnReconnect(true, failed.loaded, failed.unreachable))
+    }
+
+    @Test
+    fun httpLoadFailureKeepsTheErrorRowAndBridgeReachable() {
+        val failed = PhoneSessionsState().startLoad().loadFailed("model unavailable")
+
+        assertEquals("model unavailable", failed.loadError)
+        assertFalse(failed.unreachable)
+        assertFalse(failed.loaded)
+        assertTrue(shouldReloadOnVpnReconnect(true, failed.loaded, failed.unreachable))
+    }
+
+    @Test
     fun startingCreateStopsTheDirectTrigger() {
         val state = PhoneSessionsState().loaded(emptyList()).startCreate()
 

@@ -7,12 +7,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
+import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,18 +97,15 @@ class SessionsScreen(
         }
     }
 
-    private fun bridgeStatus(): BridgeStatus = when {
-        state.unreachable -> BridgeStatus.OFFLINE
-        state.sessions == null -> BridgeStatus.CHECKING
-        else -> BridgeStatus.CONNECTED
-    }
-
     override fun onGetTemplate(): Template =
         buildSessionListTemplate(
             sessions = state.sessions.orEmpty(),
             loading = state.sessions == null,
             error = state.error,
-            status = ConnectionStatus.of(bridgeStatus(), vpn.connected),
+            status = ConnectionStatus.of(
+                bridgeStatus(checking = state.sessions == null, unreachable = state.unreachable),
+                vpn.connected,
+            ),
             creating = state.creating,
             createError = state.createError,
             onCreate = ::create,
