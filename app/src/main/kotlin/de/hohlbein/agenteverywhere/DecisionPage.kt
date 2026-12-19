@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +54,7 @@ import kotlinx.coroutines.withContext
 fun DecisionPage(
     sessionId: String?,
     client: BridgeClient,
+    onBack: (() -> Unit)? = null,
 ) {
     var state by remember { mutableStateOf<DecisionPageState>(DecisionPageState.Loading) }
     var loaded by remember { mutableStateOf(false) }
@@ -106,6 +109,8 @@ fun DecisionPage(
         load()
     }
 
+    BackHandler(enabled = onBack != null) { onBack?.invoke() }
+
     rememberVpnReconnect(
         key = sessionId,
         vpnConnected = vpnConnected,
@@ -124,6 +129,17 @@ fun DecisionPage(
         contentColor = AeTheme.colors.ink,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            if (onBack != null) {
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.padding(
+                        start = DesignTokens.Spacing.Space2.dp,
+                        top = DesignTokens.Spacing.Space2.dp,
+                    ),
+                ) {
+                    Text("Back", style = AeTheme.type.label)
+                }
+            }
             PhoneStatusIndicators(
                 status = status,
                 modifier = Modifier.padding(

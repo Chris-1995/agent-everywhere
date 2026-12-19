@@ -51,5 +51,5 @@ The Kotlin client maps wire values through `SessionKind.fromWire` and falls back
 `GENERAL` for unknown or missing values. The kind-to-icon mapping lives in one place,
 `SessionIcons.kt` (`SessionKind.iconRes()`); adding a kind means adding the enum
 entry and its vector drawable there, not editing the list screens. The car session
-list (and chat header) show the icon; the phone session list will use the same
-mapping when it exists.
+list (and chat header) show the icon; the phone session list uses the same
+mapping.

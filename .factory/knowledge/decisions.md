@@ -120,3 +120,12 @@ recognition, no cached answers.
   `shouldReloadOnVpnReconnect` rule to retry a failed load and clear stale unreachable
   flags without replaying a failed send or decision; a retry shows checking while the
   load runs, and a decision card reload keeps the user's pending selections.
+
+- Phone session list (#49, 2026-12-19): the phone list mirrors the car load
+  (`sessionsWithMessages(limit = 10, historyLimit = 5)`), keeps the bridge's newest-first
+  order, shows the shared kind icon and a latest-message preview per row, reloads on
+  return and by pull-to-refresh, and routes a decision-kind session to the existing
+  decision page (with back to the list) while other sessions open the chat; the
+  `session_id` intent extra still opens the decision page directly. An empty list still
+  goes straight to the create flow, and an unreachable bridge stays a `Bridge offline`
+  status without an error row.

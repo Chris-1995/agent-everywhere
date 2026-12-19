@@ -28,6 +28,33 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun failedReloadOfAnEmptyListShowsTheErrorInsteadOfCreating() {
+        val loading = PhoneSessionsState().loaded(emptyList()).startLoad()
+        assertTrue(loading.loading)
+        assertFalse(loading.createDirectly)
+
+        val failed = loading.loadFailed("HTTP 500")
+
+        assertEquals(emptyList(), failed.sessions)
+        assertEquals("HTTP 500", failed.loadError)
+        assertFalse(failed.loading)
+        assertFalse(failed.unreachable)
+        assertFalse(failed.createDirectly)
+    }
+
+    @Test
+    fun unreachableReloadOfAnEmptyListDoesNotCreateDirectly() {
+        val failed = PhoneSessionsState().loaded(emptyList())
+            .startLoad()
+            .loadFailed("Bridge down", unreachable = true)
+
+        assertEquals(emptyList(), failed.sessions)
+        assertNull(failed.loadError)
+        assertTrue(failed.unreachable)
+        assertFalse(failed.createDirectly)
+    }
+
+    @Test
     fun failedLoadDoesNotCreateDirectly() {
         val state = PhoneSessionsState().startLoad().loadFailed("Bridge offline")
 
@@ -78,6 +105,32 @@ class PhoneSessionsStateTest {
         assertTrue(failed.loaded)
         assertEquals("Bridge down", failed.createError)
         assertTrue(shouldReloadOnVpnReconnect(true, failed.loaded, failed.unreachable))
+    }
+
+    @Test
+    fun failedReloadKeepsSessionsAndShowsTheError() {
+        val failed = PhoneSessionsState().loaded(listOf(existing))
+            .startLoad()
+            .loadFailed("HTTP 500")
+
+        assertEquals(listOf(existing), failed.sessions)
+        assertEquals("HTTP 500", failed.loadError)
+        assertFalse(failed.unreachable)
+        assertFalse(failed.loading)
+        assertFalse(failed.createDirectly)
+    }
+
+    @Test
+    fun unreachableReloadKeepsSessionsWithoutAnErrorRow() {
+        val failed = PhoneSessionsState().loaded(listOf(existing))
+            .startLoad()
+            .loadFailed("Bridge down", unreachable = true)
+
+        assertEquals(listOf(existing), failed.sessions)
+        assertNull(failed.loadError)
+        assertTrue(failed.unreachable)
+        assertFalse(failed.loading)
+        assertFalse(failed.createDirectly)
     }
 
     @Test
@@ -151,5 +204,39 @@ class PhoneSessionsStateTest {
 
         assertEquals("Treadmill question", state.find("ses_one")!!.title)
         assertFalse(state.sessions!!.any { it.title == "Voice session" })
+    }
+
+    @Test
+    fun loadedSessionsKeepKindOrderAndMessages() {
+        val decision = Session(
+            "ses_decision",
+            "Pick a direction",
+            messages = listOf(
+                Message("user", "Which one?", 1),
+                Message("assistant", "Last night works", 2),
+            ),
+            kind = SessionKind.DECISION,
+        )
+        val work = Session("ses_work", "Work", kind = SessionKind.WORK)
+
+        val state = PhoneSessionsState().loaded(listOf(decision, work))
+
+        assertEquals(listOf("ses_decision", "ses_work"), state.sessions!!.map { it.id })
+        assertEquals(SessionKind.DECISION, state.sessions!!.first().kind)
+        assertEquals(SessionKind.WORK, state.sessions!!.last().kind)
+        assertEquals("Last night works", latestMessagePreview(decision.messages))
+        assertNull(latestMessagePreview(work.messages))
+    }
+
+    @Test
+    fun previewTakesTheNewestNonBlankMessage() {
+        val messages = listOf(
+            Message("user", "First", 1),
+            Message("assistant", "Latest answer", 2),
+            Message("user", "   ", 3),
+        )
+
+        assertEquals("Latest answer", latestMessagePreview(messages))
+        assertNull(latestMessagePreview(emptyList()))
     }
 }

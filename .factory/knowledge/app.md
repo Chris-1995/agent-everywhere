@@ -231,14 +231,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 ## Phone (Compose Multiplatform)
 
-- Phone sessions and new session (#47): `MainActivity` shows `PhoneApp` when no
+- Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
   `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
-  `client.sessions()`; with an empty list it immediately calls
-  `client.createSession(title = "", channel = "phone")` (no title prompt), with existing
-  sessions the first row is `+ New Session`, and selecting a row or a successful creation
-  opens the chat. Creation errors stay in the list state with a Retry action. After
-  creating, the new session is added to the list state and opening the chat focuses its
-  input; going back reloads `client.sessions()` so the title comes from opencode.
+  `client.sessionsWithMessages(limit = 10, historyLimit = 5)` like the car; with an empty
+  list it immediately calls `client.createSession(title = "", channel = "phone")` (no
+  title prompt), with existing sessions the first row is `+ New Session`, and selecting a
+  row or a successful creation opens the right screen: a decision-kind session opens
+  `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
+  the title, the kind icon from `SessionKind.iconRes()` and `latestMessagePreview`
+  (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
+  Creation errors stay in the list state with a Retry action. After creating, the new
+  session is added to the list state and opening the chat focuses its input; going back
+  reloads the list so the title comes from opencode. The list reloads on return and by
+  pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
+  `loadError` with a Retry row above the list (an unreachable bridge sets no error there
+  and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
+  An empty list that failed to reload shows `loadError` with Retry for the load, and a
+  reload in progress shows a spinner instead of `Creating session`. `DecisionPage` takes an optional `onBack` for the
+  in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
+  extra it stays root without a back action.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
   `CHAT_TURNS = 5`, oldest first, waiting spinner and answer time, blank send ignored in
   both UI and state, second send ignored while waiting) and maps it through shared
