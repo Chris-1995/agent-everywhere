@@ -81,6 +81,32 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun failedReloadKeepsSessionsAndShowsTheError() {
+        val failed = PhoneSessionsState().loaded(listOf(existing))
+            .startLoad()
+            .loadFailed("HTTP 500")
+
+        assertEquals(listOf(existing), failed.sessions)
+        assertEquals("HTTP 500", failed.loadError)
+        assertFalse(failed.unreachable)
+        assertFalse(failed.loading)
+        assertFalse(failed.createDirectly)
+    }
+
+    @Test
+    fun unreachableReloadKeepsSessionsWithoutAnErrorRow() {
+        val failed = PhoneSessionsState().loaded(listOf(existing))
+            .startLoad()
+            .loadFailed("Bridge down", unreachable = true)
+
+        assertEquals(listOf(existing), failed.sessions)
+        assertNull(failed.loadError)
+        assertTrue(failed.unreachable)
+        assertFalse(failed.loading)
+        assertFalse(failed.createDirectly)
+    }
+
+    @Test
     fun httpLoadFailureKeepsTheErrorRowAndBridgeReachable() {
         val failed = PhoneSessionsState().startLoad().loadFailed("model unavailable")
 

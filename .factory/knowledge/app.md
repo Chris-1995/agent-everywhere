@@ -243,7 +243,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Creation errors stay in the list state with a Retry action. After creating, the new
   session is added to the list state and opening the chat focuses its input; going back
   reloads the list so the title comes from opencode. The list reloads on return and by
-  pull-to-refresh (`PullToRefreshBox`). `DecisionPage` takes an optional `onBack` for the
+  pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
+  `loadError` with a Retry row above the list (an unreachable bridge sets no error there
+  and leaves the status indicator at `Bridge offline`); `createError` uses the same row. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to

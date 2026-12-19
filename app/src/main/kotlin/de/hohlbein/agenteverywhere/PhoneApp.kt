@@ -242,22 +242,11 @@ private fun PhoneSessionsScreen(
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
                         ) {
                             Text("Sessions", style = AeTheme.type.title, color = AeTheme.colors.ink)
+                            loadError?.let { error ->
+                                ErrorRow(message = error, onClick = onRetryLoad)
+                            }
                             createError?.let { error ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
-                                ) {
-                                    Text(
-                                        error,
-                                        modifier = Modifier.weight(1f),
-                                        style = AeTheme.type.body,
-                                        color = AeTheme.colors.danger,
-                                    )
-                                    TextButton(onClick = onCreate) {
-                                        Text("Retry", style = AeTheme.type.label)
-                                    }
-                                }
+                                ErrorRow(message = error, onClick = onCreate)
                             }
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -274,6 +263,25 @@ private fun PhoneSessionsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ErrorRow(message: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+    ) {
+        Text(
+            message,
+            modifier = Modifier.weight(1f),
+            style = AeTheme.type.body,
+            color = AeTheme.colors.danger,
+        )
+        TextButton(onClick = onClick) {
+            Text("Retry", style = AeTheme.type.label)
         }
     }
 }
