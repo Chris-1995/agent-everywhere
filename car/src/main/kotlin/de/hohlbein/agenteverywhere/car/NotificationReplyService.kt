@@ -8,6 +8,7 @@ import androidx.core.app.RemoteInput
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.sendReply
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,23 +38,29 @@ class NotificationReplyService : Service() {
     private fun receiveReply(intent: Intent, startId: Int) {
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)
         val title = intent.getStringExtra(EXTRA_SESSION_TITLE).orEmpty()
+        val kind = intent.getStringExtra(EXTRA_SESSION_KIND)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { SessionKind.fromWire(it) }
         val results = RemoteInput.getResultsFromIntent(intent)
         val text = results?.getCharSequence(REPLY_RESULT_KEY)
         scope.launch {
             try {
-                runCatching {
-                    val reply = handleNotificationReply(sessionId, text) { id, replyText ->
+                receiveNotificationReply(
+                    sessionId = sessionId,
+                    text = text,
+                    send = { id, replyText ->
                         withContext(Dispatchers.IO) { sendReply(client, id, replyText) }
-                    }
-                    if (reply != null && reply.answer.isNotBlank()) {
+                    },
+                    onReply = { id, reply ->
                         postAnswerNotification(
                             this@NotificationReplyService,
-                            sessionId.orEmpty(),
+                            id,
                             title,
                             Message("assistant", reply.answer, reply.time),
+                            kind,
                         )
-                    }
-                }
+                    },
+                )
             } finally {
                 stopSelf(startId)
             }
