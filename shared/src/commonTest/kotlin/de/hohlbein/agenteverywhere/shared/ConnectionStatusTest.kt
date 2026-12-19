@@ -42,4 +42,13 @@ class ConnectionStatusTest {
         assertEquals(VpnStatus.OFFLINE, status.vpn)
         assertEquals(listOf("Bridge offline", "VPN offline"), status.offlineLabels)
     }
+
+    @Test
+    fun vpnReconnectRetriesUnloadedOrUnreachableScreensOnly() {
+        assertFalse(shouldReloadOnVpnReconnect(connected = false, loaded = false, unreachable = false))
+        assertFalse(shouldReloadOnVpnReconnect(connected = false, loaded = true, unreachable = true))
+        assertTrue(shouldReloadOnVpnReconnect(connected = true, loaded = false, unreachable = false))
+        assertTrue(shouldReloadOnVpnReconnect(connected = true, loaded = true, unreachable = true))
+        assertFalse(shouldReloadOnVpnReconnect(connected = true, loaded = true, unreachable = false))
+    }
 }

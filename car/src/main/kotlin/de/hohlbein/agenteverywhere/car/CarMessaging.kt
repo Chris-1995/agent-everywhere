@@ -5,10 +5,9 @@ import androidx.car.app.messaging.model.CarMessage
 import androidx.car.app.model.CarText
 import androidx.car.app.model.ListTemplate
 import androidx.core.app.Person
+import de.hohlbein.agenteverywhere.shared.CHAT_TURNS
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
-
-const val CHAT_TURNS = 5
 
 val selfPerson: Person = Person.Builder().setName("Me").setKey("me").build()
 

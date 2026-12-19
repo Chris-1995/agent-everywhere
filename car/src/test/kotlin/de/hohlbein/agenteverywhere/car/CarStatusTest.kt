@@ -155,13 +155,4 @@ class CarStatusTest {
         val decisionTitles = decision.singleList!!.items.map { (it as Row).title.toString() }
         assertEquals(listOf("Bridge offline", "VPN offline", "Yesterday"), decisionTitles.take(3))
     }
-
-    @Test
-    fun vpnReconnectRetriesUnloadedOrUnreachableScreensOnly() {
-        assertFalse(shouldReloadOnVpnReconnect(connected = false, loaded = false, unreachable = false))
-        assertFalse(shouldReloadOnVpnReconnect(connected = false, loaded = true, unreachable = true))
-        assertTrue(shouldReloadOnVpnReconnect(connected = true, loaded = false, unreachable = false))
-        assertTrue(shouldReloadOnVpnReconnect(connected = true, loaded = true, unreachable = true))
-        assertFalse(shouldReloadOnVpnReconnect(connected = true, loaded = true, unreachable = false))
-    }
 }
