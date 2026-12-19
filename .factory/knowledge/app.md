@@ -220,17 +220,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `CHAT_TURNS = 5`, oldest first, waiting spinner and answer time, blank send ignored in
   both UI and state, second send ignored while waiting) and maps it through shared
   `phoneChatUi` (`PhoneChat.kt`, unit-tested in `PhoneChatUiTest.kt`): an unreachable
-  failure suppresses the error row and exposes `bridgeOffline`, HTTP errors keep the error
-  row. `PhoneApp` focuses the composer on open; `BackHandler` returns to the list, which
-  reloads. A default network callback reuses `shouldReloadOnVpnReconnect` to reload
-  history without replaying a failed send. `Session.page` (optional string, parsed from
-  the session JSON `page` field by `HttpBridgeClient`, URL or HTML) shows an `Open page`
+  failure suppresses the error row and exposes `bridgeOffline`, which the screen renders as
+  a `ConnectionStatus.BRIDGE_OFFLINE` row (`Bridge offline`) and uses to hide the empty
+  placeholder; HTTP errors keep the error row. `canSend` also needs the history loaded, and
+  `ChatState.send` ignores a send before `messages` exists so a late history response cannot
+  overwrite the turn. `PhoneApp` focuses the composer on open; `BackHandler` returns to the
+  list, which reloads. A default network callback reuses `shouldReloadOnVpnReconnect` to
+  reload history without replaying a failed send. `Session.page` (optional string, parsed
+  from the session JSON `page` field by `HttpBridgeClient`, URL or HTML) shows an `Open page`
   row; `PageOverlayState` in shared drives a fullscreen Compose `Dialog` with a `WebView`
-  overlay, closing returns to the chat. The composer puts a microphone button between the
-  text field and Send: Android `SpeechRecognizer` (`ACTION_RECOGNIZE_SPEECH`,
-  `EXTRA_PREFER_OFFLINE`, runtime `RECORD_AUDIO` permission) inserts recognised text into
-  the input without auto-send. `app` manifest adds `RECORD_AUDIO`, `ACCESS_NETWORK_STATE`
-  and the `RecognitionService` intent query; `ic_mic.xml` is the mic drawable. Screen
+  overlay padded by `WindowInsets.safeDrawing`, closing returns to the chat. The composer
+  puts a microphone button between the text field and Send: on API 33+ with an available
+  on-device recognizer it creates `SpeechRecognizer.createOnDeviceSpeechRecognizer`
+  (`ACTION_RECOGNIZE_SPEECH`, runtime `RECORD_AUDIO` permission) and inserts recognised text
+  into the input without auto-send; on older APIs there is no on-device recognizer, so the
+  button is disabled instead of falling back to cloud speech. `app` manifest adds
+  `RECORD_AUDIO`, `ACCESS_NETWORK_STATE` and the `RecognitionService` intent query;
+  `ic_mic.xml` is the mic drawable. Screen
   colours, type, spacing and radii come only from `AeTheme` / `DesignTokens`. The bridge
   does not emit a session `page` yet, so the overlay is ready for that field.
 - First slice: the decision page rendered from the card, with "Send" and "Send and end".

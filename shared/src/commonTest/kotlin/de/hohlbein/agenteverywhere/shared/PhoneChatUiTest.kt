@@ -68,6 +68,9 @@ class PhoneChatUiTest {
     fun canSendNeedsTextAndIgnoresTurnsWhileWaiting() = runBlocking {
         val client = PhoneChatFakeClient()
         val state = ChatState(client, "ses_one")
+
+        assertFalse(phoneChatUi(state, "too early").canSend)
+
         state.load()
 
         assertFalse(phoneChatUi(state, "   ").canSend)

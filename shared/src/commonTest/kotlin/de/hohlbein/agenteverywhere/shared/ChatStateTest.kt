@@ -123,6 +123,18 @@ class ChatStateTest {
     }
 
     @Test
+    fun sendIsIgnoredBeforeHistoryLoad() = runBlocking {
+        val client = ChatFakeBridgeClient()
+        val state = ChatState(client, "ses_one")
+
+        assertFalse(state.send("Hello"))
+
+        assertTrue(client.said.isEmpty())
+        assertFalse(state.waiting)
+        assertNull(state.error)
+    }
+
+    @Test
     fun blankSendIsIgnored() = runBlocking {
         val client = ChatFakeBridgeClient()
         val state = ChatState(client, "ses_one")

@@ -21,7 +21,7 @@ fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneCha
         // An unreachable bridge belongs in the status indicator, not an error row.
         error = state.error?.takeIf { !state.unreachable },
         bridgeOffline = state.unreachable,
-        canSend = !state.waiting && input.isNotBlank(),
+        canSend = !state.loading && input.isNotBlank(),
         page = page?.trim()?.takeIf { it.isNotEmpty() },
     )
 

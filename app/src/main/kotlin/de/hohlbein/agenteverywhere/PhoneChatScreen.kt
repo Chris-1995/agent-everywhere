@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -22,10 +23,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,6 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatState
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.PageOverlayState
@@ -202,7 +207,7 @@ fun PhoneChatScreen(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                 ) {
-                    if (ui.messages.isEmpty() && !ui.waiting) {
+                    if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {
                         item {
                             Text(
                                 "No messages yet",
@@ -216,6 +221,13 @@ fun PhoneChatScreen(
                         item { WaitingRow() }
                     }
                 }
+            }
+            if (ui.bridgeOffline) {
+                Text(
+                    ConnectionStatus.BRIDGE_OFFLINE,
+                    style = AeTheme.type.label,
+                    color = AeTheme.colors.danger,
+                )
             }
             ui.error?.let { message ->
                 Text(message, style = AeTheme.type.body, color = AeTheme.colors.danger)
@@ -248,7 +260,7 @@ fun PhoneChatScreen(
                 )
                 MicButton(
                     listening = speech.listening,
-                    enabled = !ui.waiting,
+                    enabled = speech.available && !ui.waiting,
                     onClick = speech.onClick,
                 )
                 Button(
@@ -401,6 +413,7 @@ private fun MicButton(
 }
 
 private data class SpeechInput(
+    val available: Boolean,
     val listening: Boolean,
     val onClick: () -> Unit,
 )
@@ -411,7 +424,16 @@ private fun rememberSpeechInput(onRecognized: (String) -> Unit): SpeechInput {
     val currentOnRecognized by rememberUpdatedState(onRecognized)
     var listening by remember { mutableStateOf(false) }
     val recognizer = remember {
-        runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        // On-device only: the default recognizer sends audio to the cloud when the
+        // offline model is missing, even with EXTRA_PREFER_OFFLINE set.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
+                .getOrDefault(false)
+        ) {
+            runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrNull()
+        } else {
+            null
+        }
     }
     val listener = remember {
         object : RecognitionListener {
@@ -454,14 +476,13 @@ private fun rememberSpeechInput(onRecognized: (String) -> Unit): SpeechInput {
 
     val startListening: () -> Unit = {
         val active = recognizer
-        if (active != null && SpeechRecognizer.isRecognitionAvailable(context)) {
+        if (active != null) {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
                 )
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
             runCatching { active.startListening(intent) }
                 .onSuccess { listening = true }
@@ -488,7 +509,11 @@ private fun rememberSpeechInput(onRecognized: (String) -> Unit): SpeechInput {
             }
         }
     }
-    return SpeechInput(listening = listening, onClick = onClick)
+    return SpeechInput(
+        available = recognizer != null,
+        listening = listening,
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -526,7 +551,11 @@ private fun PageOverlay(
             color = AeTheme.colors.surface,
             contentColor = AeTheme.colors.ink,
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
