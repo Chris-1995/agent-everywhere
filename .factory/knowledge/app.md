@@ -2,11 +2,12 @@
 
 Modules (#4):
 
-- `shared`: Kotlin Multiplatform (`commonMain`): models, bridge HTTP client, session and
-  card state, shared actions.
-- `app`: Compose Multiplatform: phone UI now, desktop later.
+- `shared`: Kotlin Multiplatform (`commonMain`, `jvmCommonMain`, `androidMain`,
+  `desktopMain`): models, bridge HTTP client, session and card state, shared actions.
+- `app`: Compose Multiplatform: phone UI.
 - `car`: Android library: `CarAppService`, screens, template builders. Depends on `shared`,
   never on Compose. The phone APK packages `app` and `car`.
+- `desktop`: Compose Desktop (Kotlin JVM) notebook app over `shared`.
 
 Application ID: `de.hohlbein.agenteverywhere`.
 
@@ -39,14 +40,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   while waiting. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
-  (`commonMain` expect / `androidMain` actual = `Dispatchers.IO`, because commonMain
+  (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain
   has no `Dispatchers.IO`); `kotlinx-coroutines-core:1.9.0` is a shared `commonMain`
   dependency. `bridgeStatus(checking, unreachable)`, `statusTone(kind, status)` and
   `shouldReloadOnVpnReconnect` live in `ConnectionStatus.kt`; shared androidMain has
   `VpnWatcher.kt` (`isVpnConnected(context)`, callback-driven `VpnWatcher`) and
   `StatusIcons.kt` (`statusIconRes(kind, status)`) over the moved `ic_status_*`
   drawables under `shared/src/androidMain/res/drawable/`.
-- `androidMain`: `HttpBridgeClient` with `HttpURLConnection` and Android's `org.json`,
+- `jvmCommonMain` (shared by `androidMain` and `desktopMain`): `HttpBridgeClient` with
+  `HttpURLConnection` and `org.json` (dependency `org.json:json:20240303`), the
+  `Dispatchers.IO` actual, and from #53 the shared Compose UI source set under
+  `shared/ui/`; `androidUnitTest` and `desktopTest` also declare `org.json`.
   timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
   calls `GET /sessions?limit=N`, `POST /sessions` with `{"title", "agent"}` plus non-null
   `channel` and `device`, `GET /sessions/<id>/history?limit=N`,
@@ -60,6 +64,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   in shared `BridgeClient.kt` treats everything except `BridgeResponseException` as
   unreachable. `sessionsWithMessages` fills each session with its latest history messages
   and falls back to an empty list on error.
+- `androidMain` keeps the Android-only pieces: `SessionIcons.kt`, `StatusIcons.kt` and
+  `VpnWatcher.kt`.
 - Shared unit tests live in `shared/src/commonTest/kotlin/...` and
   `shared/src/androidUnitTest/kotlin/...` with `kotlin("test")` and run in CI as
   `gradle :shared:testDebugUnitTest --no-daemon`; they cover the shared state and
@@ -337,32 +343,78 @@ Application ID: `de.hohlbein.agenteverywhere`.
   through the same confirmation. The car reload queues a fetch requested while one is in
   flight and discards the stale response; `loadStarted` / `loaded` clear `deleteError`.
 
+## Desktop (Compose Desktop)
+
+- `desktop` is a Kotlin JVM module with `org.jetbrains.compose` and `kotlin("jvm")`
+  (Compose Desktop 1.7.3, main class `de.hohlbein.agenteverywhere.desktop.MainKt`,
+  window 1040x760). It depends on `shared`; no state, client or screen logic is forked.
+  `shared` exposes the JVM target as `jvm("desktop")`, and app/desktop share the JVM
+  bridge client through `jvmCommonMain`.
+- Shared Compose source set (`shared/src/jvmCommonMain/kotlin/de/hohlbein/agenteverywhere/
+  shared/ui/`, Compose deps only in `jvmCommonMain`) holds the neutral screens both
+  renderers call: `AgentEverywhereTheme` / `AeTheme`, `AeIcons`, `AeStatusIndicators`,
+  `AeSessionsScreen`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
+  `AeCenteredMessage`, `AeErrorRow`, `rememberReconnect` and `formatTime`. `app` and
+  `desktop` keep only platform wrappers: Android speech/mic, WebView page overlay,
+  notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
+  `desktop` passes `vpnConnected = true`. The shared screens use the shared design
+  tokens, session/status vector icons and chat/decision state.
+- Shared flows in `commonMain`: `SessionsFlow` owns load (including the queued-reload
+  stale-response loop), create (empty-list direct create with channel/device) and
+  delete confirmation for both phone and desktop; `DecisionPageFlow` owns card load,
+  selection and send, including reachability and failed-send recovery.
+  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths.
+- The desktop app has the session list (new session, preview, kind icon, reload,
+  delete confirmation, empty-list direct create), chat (history, send, waiting spinner,
+  errors, ready to retry a failed send), decision page (questions, options, hints,
+  recommended marker, Send and Send and end), bridge status indicators and a settings
+  screen. No speech pipeline yet (mic/camera/gestures later, `notebook` channel).
+- Settings: bridge URL and channel (`notebook` default, `phone`, `car`) persist to
+  `$XDG_CONFIG_HOME/agent-everywhere/desktop.properties` (fallback
+  `~/.config/agent-everywhere/desktop.properties`); blank URL, a URL without an
+  `http`/`https` scheme and host (for example `https://`) and unknown channel fall
+  back to defaults. `createSession` gets the chosen channel and `device = "desktop"`,
+  and opening a session calls `BridgeClient.setChannel` (`POST /sessions/<id>/channel`;
+  default no-op for clients that do not need it). The bridge preserves a stored
+  `device` and `feature` when a channel update omits those keys (`bridge.py`
+  `set_channel`), so reopening a session does not clear them. Saving a new bridge URL
+  recreates the client and reloads.
+- Desktop has no Android VPN transport, so it calls `ConnectionStatus.of(..., true)`
+  and shows bridge `Bridge offline` / `Bridge checking` pills. `AeIcons` reuses the
+  same vector path data as the Android session and status drawables.
+- `DesktopSettingsTest` covers defaults, save/load round trip, URL validation and
+  normalization. CI step `gradle :desktop:build :shared:desktopTest --no-daemon` builds
+  desktop and runs shared common tests on the JVM target.
+
 ## Build and test
 
 - The Pi cannot build Android; GitHub Actions does (#6). Workflow
   `.github/workflows/android.yml` job `debug` runs Gradle 8.9 on JDK 17 with
   `gradle :app:assembleDebug` (plugins: Kotlin 2.1.0, AGP 8.7.2, Compose Multiplatform
-  1.7.3, `androidx.car.app:app:1.7.0`). No Gradle wrapper in the repo; CI installs Gradle
-  through `gradle/actions/setup-gradle@v4`. Locally on the Pi no Android build is possible.
+  1.7.3, `androidx.car.app:app:1.7.0`). The same workflow builds desktop with
+  `gradle :desktop:build :shared:desktopTest --no-daemon`. No Gradle wrapper in the repo;
+  CI installs Gradle through `gradle/actions/setup-gradle@v4`. Locally on the Pi no
+  Android or desktop Gradle build is possible.
 - Phone E2E: `app/src/androidTest/.../PhoneE2ETest.kt` drives the real `MainActivity`,
-  `HttpBridgeClient` and Compose UI against loopback `FakeBridgeServer` (sessions,
-  history, create, say, card, decision, delete). Debug builds accept
-  `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and `app/src/debug/AndroidManifest.xml`
-  allows local cleartext; release ignores the extra. Test tags cover session rows and
-  delete, delete confirmation, chat input/send/back and decision options/buttons. Seven
-  tests cover list/chat/reply, waiting and failed send, decision selection/end, delete
-  cancel/confirm, empty-list creation, list error/retry and notification/deep-link
-  intents. Tests launch the real activity via shell `am start`, wait for its window and
-  capture screenshots with shell `screencap` under `/data/local/tmp/agenteverywhere-e2e`.
-  Workflow job `emulator-e2e` depends on `debug`, boots Pixel 6 API 35 on KVM and runs
-  `gradle :app:connectedDebugAndroidTest --no-daemon`; it uploads screenshots, XML,
-  reports and logcat as artifact `phone-e2e-results` and both APKs as `phone-e2e-apks`
-  even on failure. Both jobs sign with the fixed keystore when secrets exist;
-  `android.injected.testOnly=false` lets the test APK install over ADB on MIUI. It is a
-  required check on `main`. Fixed after the 2026-12-19 Poco pass: safe-drawing/status-bar
-  insets, keyboard resize instead of pan, and transparent themed system bars. Still open
-  and listed in `docs/testing.md`: raw Markdown previews, slow initial load, dominant row
-  Delete action and overlapping reload indicator.
+  `HttpBridgeClient` and the shared `Ae*` Compose screens against loopback
+  `FakeBridgeServer` (sessions, history, create, say, card, decision, delete). Debug
+  builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
+  `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
+  Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
+  session rows and delete, delete confirmation, chat input/send/back and decision
+  options/buttons. Seven tests cover list/chat/reply, waiting and failed send, decision
+  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
+  notification/deep-link intents. Tests launch the real activity via shell `am start`,
+  wait for its window and capture screenshots with shell `screencap` under
+  `/data/local/tmp/agenteverywhere-e2e`. Workflow job `emulator-e2e` depends on `debug`,
+  boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
+  it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
+  APKs as `phone-e2e-apks` even on failure. Both jobs sign with the fixed keystore when
+  secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
+  MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
+  safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
+  system bars. Still open and listed in `docs/testing.md`: raw Markdown previews, slow
+  initial load, dominant row Delete action and overlapping reload indicator.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.

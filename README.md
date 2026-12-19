@@ -65,7 +65,7 @@ The first slice is two surfaces:
 | Part | State |
 |---|---|
 | Bridge (`bridge.py`, `agent-everywhere.service`) | Running on the Pi and reachable inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`: sessions, channel card, history, send and wait for the answer, decision cards and answers; see `docs/operations.md` |
-| App (`shared`, `app`, `car`) | Gradle modules in place. Debug APK built in GitHub Actions, signed with a fixed key, at `https://opencode-server.tail310833.ts.net:8446/agent-everywhere.apk` |
+| App (`shared`, `app`, `car`, `desktop`) | Gradle modules in place. Debug APK built in GitHub Actions, signed with a fixed key, at `https://opencode-server.tail310833.ts.net:8446/agent-everywhere.apk`; Compose Desktop module shares the bridge client and state and settings for bridge URL and channel |
 | Car module | Session list and chat as `ConversationItem`s in a `ListTemplate` with loading, empty and error states; chat shows the latest five messages, sends the reply text unchanged and shows loading while the answer is pending |
 | In progress | Car messaging notifications, decision list, persistent bridge and VPN status |
 | Speech | Not built. The car slice uses Android Auto's own voice input and read-out; Vosk and Piper on the Pi are planned for the other channels |
@@ -77,7 +77,8 @@ The first slice is two surfaces:
 agent-everywhere/
   bridge.py       bridge between the devices and the opencode service
   shared/         Kotlin Multiplatform: models, bridge client
-  app/            Compose Multiplatform app for the phone (desktop later)
+  app/            Compose Multiplatform app for the phone
+  desktop/        Compose Desktop notebook app over shared state and client
   car/            Android Auto module: screens and templates, depends on shared
   deploy/         systemd unit for the bridge
   docs/           architecture, decisions, operations, API notes

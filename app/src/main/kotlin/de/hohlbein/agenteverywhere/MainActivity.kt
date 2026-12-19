@@ -25,6 +25,7 @@ import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
+import de.hohlbein.agenteverywhere.shared.ui.AgentEverywhereTheme
 
 class MainActivity : ComponentActivity() {
     companion object {

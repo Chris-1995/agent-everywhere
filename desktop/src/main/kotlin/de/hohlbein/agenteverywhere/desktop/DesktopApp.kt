@@ -1,0 +1,126 @@
+package de.hohlbein.agenteverywhere.desktop
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.unit.dp
+import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
+import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionKind
+import de.hohlbein.agenteverywhere.shared.SessionsFlow
+import de.hohlbein.agenteverywhere.shared.ui.AeSessionsScreen
+import de.hohlbein.agenteverywhere.shared.ui.AeTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+fun DesktopApp() {
+    val store = remember { DesktopSettingsStore() }
+    var settings by remember(store) { mutableStateOf(store.load()) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    if (showSettings) {
+        DesktopSettingsScreen(
+            settings = settings,
+            onSave = { updated ->
+                val normalized = updated.normalized()
+                store.save(normalized)
+                settings = normalized
+                showSettings = false
+            },
+            onCancel = { showSettings = false },
+        )
+    } else {
+        val client = remember(settings) { HttpBridgeClient(settings.bridgeUrl) }
+        DesktopScreens(
+            client = client,
+            settings = settings,
+            onOpenSettings = { showSettings = true },
+        )
+    }
+}
+
+@Composable
+private fun DesktopScreens(
+    client: BridgeClient,
+    settings: DesktopSettings,
+    onOpenSettings: () -> Unit,
+) {
+    var state by remember(client) { mutableStateOf(PhoneSessionsState()) }
+    var openSession by remember(client) { mutableStateOf<Session?>(null) }
+    val scope = rememberCoroutineScope()
+    val flow = remember(client) {
+        SessionsFlow(
+            client = client,
+            channel = settings.channel,
+            device = "desktop",
+            scope = scope,
+            onState = { state = it },
+            onOpen = { openSession = it },
+        )
+    }
+
+    LaunchedEffect(client) {
+        flow.load()
+    }
+
+    LaunchedEffect(state.createDirectly, openSession == null) {
+        if (state.createDirectly && openSession == null) flow.create()
+    }
+
+    val session = openSession
+    if (session != null) {
+        LaunchedEffect(session.id, settings.channel) {
+            withContext(Dispatchers.IO) {
+                runCatching { client.setChannel(session.id, settings.channel) }
+            }
+        }
+        val backToList = {
+            openSession = null
+            flow.load()
+        }
+        if (session.kind == SessionKind.DECISION) {
+            DesktopDecisionPage(
+                sessionId = session.id,
+                sessionTitle = session.title,
+                client = client,
+                onBack = backToList,
+            )
+        } else {
+            DesktopChatScreen(
+                session = session,
+                client = client,
+                onBack = backToList,
+            )
+        }
+    } else {
+        AeSessionsScreen(
+            state = state,
+            vpnConnected = true,
+            onRetryLoad = { flow.load() },
+            onCreate = { flow.create() },
+            onOpen = { openSession = it },
+            onRequestDelete = { flow.requestDelete(it.id) },
+            onConfirmDelete = { flow.confirmDelete() },
+            onCancelDelete = { flow.cancelDelete() },
+            contentPadding = DesignTokens.Spacing.Space6.dp,
+            headerActions = {
+                TextButton(onClick = { flow.load() }, enabled = !state.loading) {
+                    Text("Refresh", style = AeTheme.type.label)
+                }
+                TextButton(onClick = onOpenSettings) {
+                    Text("Settings", style = AeTheme.type.label)
+                }
+            },
+        )
+    }
+}

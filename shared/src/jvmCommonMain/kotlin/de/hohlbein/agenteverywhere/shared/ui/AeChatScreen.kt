@@ -1,0 +1,337 @@
+package de.hohlbein.agenteverywhere.shared.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.ChatState
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.PhoneChatUi
+import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.phoneChatUi
+import de.hohlbein.agenteverywhere.shared.restoreFailedSend
+import kotlinx.coroutines.launch
+
+@Composable
+fun AeChatScreen(
+    session: Session,
+    client: BridgeClient,
+    input: String,
+    onInputChange: (String) -> Unit,
+    onBack: () -> Unit,
+    vpnConnected: Boolean = true,
+    page: String? = null,
+    onPageClick: ((String) -> Unit)? = null,
+    focusInputOnOpen: Boolean = false,
+    contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
+    inputAccessory: @Composable (PhoneChatUi) -> Unit = {},
+    onAssistantAnswer: (Message) -> Unit = {},
+) {
+    val state = remember(session.id) { ChatState(client, session.id) }
+    var revision by remember(session.id) { mutableStateOf(0) }
+    var loadInFlight by remember(session.id) { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val currentInput by rememberUpdatedState(input)
+    val currentOnAssistantAnswer by rememberUpdatedState(onAssistantAnswer)
+
+    val load: () -> Unit = {
+        if (!loadInFlight) {
+            loadInFlight = true
+            state.beginLoad()
+            scope.launch {
+                state.load()
+                loadInFlight = false
+                revision++
+            }
+        }
+    }
+
+    LaunchedEffect(session.id) {
+        if (focusInputOnOpen) focusRequester.requestFocus()
+        load()
+    }
+
+    rememberReconnect(
+        key = session.id,
+        vpnConnected = vpnConnected,
+        loaded = state.loaded,
+        unreachable = state.unreachable,
+    ) { load() }
+
+    val ui = remember(revision, loadInFlight, input, page) {
+        phoneChatUi(state, input, page)
+    }
+    val status = ConnectionStatus.of(
+        bridgeStatus(
+            checking = state.messages == null || state.reloading,
+            unreachable = state.unreachable,
+        ),
+        vpnConnected,
+    )
+
+    val send: () -> Unit = {
+        if (ui.canSend) {
+            val text = input
+            onInputChange("")
+            scope.launch {
+                val handled = state.send(text) { revision++ }
+                if (handled && state.error != null) {
+                    onInputChange(restoreFailedSend(text, currentInput))
+                } else if (handled) {
+                    state.messages?.lastOrNull()
+                        ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
+                        ?.let { currentOnAssistantAnswer(it) }
+                }
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = AeTheme.colors.surface,
+        contentColor = AeTheme.colors.ink,
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 960.dp)
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(contentPadding),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    TextButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("chat_back"),
+                    ) {
+                        Text("Back", style = AeTheme.type.label)
+                    }
+                    Text(
+                        session.title.ifBlank { "(untitled)" },
+                        modifier = Modifier.weight(1f),
+                        style = AeTheme.type.headline,
+                        color = AeTheme.colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    AeStatusIndicators(status)
+                }
+                if (onPageClick != null) {
+                    ui.page?.let { pageValue ->
+                        AePageLinkRow(onClick = { onPageClick(pageValue) })
+                    }
+                }
+                if (ui.loading) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                    ) {
+                        if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {
+                            item {
+                                Text(
+                                    "No messages yet",
+                                    style = AeTheme.type.body,
+                                    color = AeTheme.colors.inkMuted,
+                                )
+                            }
+                        }
+                        items(ui.messages) { message -> AeMessageRow(message) }
+                        if (ui.waiting) {
+                            item { AeWaitingRow() }
+                        }
+                    }
+                }
+                ui.error?.let { message ->
+                    Text(message, style = AeTheme.type.body, color = AeTheme.colors.danger)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = onInputChange,
+                        modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("chat_input"),
+                        placeholder = { Text("Message", style = AeTheme.type.body) },
+                        shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+                        maxLines = 4,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { send() }),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = AeTheme.colors.ink,
+                            unfocusedTextColor = AeTheme.colors.ink,
+                            focusedBorderColor = AeTheme.colors.primary,
+                            unfocusedBorderColor = AeTheme.colors.lineStrong,
+                            focusedContainerColor = AeTheme.colors.surfaceSunken,
+                            unfocusedContainerColor = AeTheme.colors.surfaceSunken,
+                            cursorColor = AeTheme.colors.primary,
+                            focusedPlaceholderColor = AeTheme.colors.inkMuted,
+                            unfocusedPlaceholderColor = AeTheme.colors.inkMuted,
+                        ),
+                    )
+                    inputAccessory(ui)
+                    Button(
+                        onClick = send,
+                        modifier = Modifier.testTag("chat_send"),
+                        enabled = ui.canSend,
+                        shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AeTheme.colors.primary,
+                            contentColor = AeTheme.colors.onPrimary,
+                            disabledContainerColor = AeTheme.colors.line,
+                            disabledContentColor = AeTheme.colors.inkMuted,
+                        ),
+                    ) {
+                        if (ui.waiting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
+                                color = LocalContentColor.current,
+                                strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
+                            )
+                        } else {
+                            Text("Send", style = AeTheme.type.label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AePageLinkRow(onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+        color = AeTheme.colors.primarySoft,
+        contentColor = AeTheme.colors.primary,
+    ) {
+        Text(
+            "Open page",
+            modifier = Modifier.padding(
+                horizontal = DesignTokens.Spacing.Space4.dp,
+                vertical = DesignTokens.Spacing.Space3.dp,
+            ),
+            style = AeTheme.type.label,
+        )
+    }
+}
+
+@Composable
+private fun AeWaitingRow() {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
+            color = AeTheme.colors.primary,
+            strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
+        )
+        Text(
+            "Waiting for the answer",
+            style = AeTheme.type.body,
+            color = AeTheme.colors.inkMuted,
+        )
+    }
+}
+
+@Composable
+private fun AeMessageRow(message: Message) {
+    val fromUser = message.role == "user"
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+        color = if (fromUser) AeTheme.colors.primarySoft else AeTheme.colors.surfaceRaised,
+        contentColor = AeTheme.colors.ink,
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = DesignTokens.Spacing.Space3.dp,
+                vertical = DesignTokens.Spacing.Space2.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (fromUser) "Me" else "Agent",
+                    style = AeTheme.type.caption,
+                    color = AeTheme.colors.inkMuted,
+                )
+                if (message.time > 0) {
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        formatTime(message.time),
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.inkMuted,
+                    )
+                }
+            }
+            Text(message.text, style = AeTheme.type.body, color = AeTheme.colors.ink)
+        }
+    }
+}

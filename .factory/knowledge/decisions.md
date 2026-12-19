@@ -148,3 +148,17 @@ recognition, no cached answers.
   a legacy `session_id` without kind still opens the decision page directly. The
   service wraps send and notification post in `receiveNotificationReply` so failures
   neither crash nor leave it started.
+
+- Desktop target (#53, 2026-12-19): a Compose Desktop module (`desktop`) uses the shared
+  bridge client and state (`PhoneSessionsState`, `ChatState`, `PhoneChatUi`,
+  `DecisionPageState`, `ConnectionStatus`) with the notebook channel and design tokens.
+  `shared` adds a `jvm("desktop")` target and moves `HttpBridgeClient`, the
+  `ioDispatcher` actual and the neutral Compose screens/theme/icons/status pills
+  (`shared/jvmCommonMain/.../ui/`) into `jvmCommonMain`; phone and desktop render the
+  same screens while Android-only pieces (speech, WebView, notifications, drawables,
+  VPN watcher) stay at the app edge. `SessionsFlow` and `DecisionPageFlow` in
+  `commonMain` hold the shared load/create/delete and card load/select/send flows, with
+  `commonTest` coverage. Desktop settings validate the bridge URL (http/https scheme and
+  host) and fall back to the default; the channel is passed on `createSession` and set
+  on resume through the shared client, and `bridge.py` preserves a stored device/feature
+  when a channel update omits them; no desktop speech pipeline yet.

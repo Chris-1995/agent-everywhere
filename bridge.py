@@ -252,14 +252,17 @@ def set_channel(sid: str, profile: dict) -> dict:
     inputs = profile.get("inputs")
     if isinstance(inputs, list):
         preset["inputs"] = [i for i in inputs if isinstance(i, str)]
+    existing = get_channel(sid)
+    device = profile["device"] if "device" in profile else existing.get("device")
+    feature = profile["feature"] if "feature" in profile else existing.get("feature")
     data = {
         "channel": name,
         "label": preset["label"],
         "inputs": preset["inputs"],
         "outputs": preset["outputs"],
         "rules": preset["rules"],
-        "device": profile.get("device") or "",
-        "feature": profile.get("feature") or "",
+        "device": device or "",
+        "feature": feature or "",
         "changed": int(time.time()),
     }
     META.mkdir(parents=True, exist_ok=True)
