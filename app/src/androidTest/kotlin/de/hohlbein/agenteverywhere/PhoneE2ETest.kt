@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere
 
 import android.Manifest
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -296,6 +297,24 @@ class PhoneE2ETest {
         shellCommand(
             "am start -W -f $flags -n de.hohlbein.agenteverywhere/.MainActivity$extras",
         )
+        waitForAppWindow()
+    }
+
+    // Let the real activity attach its first frame before Compose's test clock takes over.
+    private fun waitForAppWindow() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val root = automation.rootInActiveWindow
+            val packageName = root?.packageName?.toString()
+            root?.recycle()
+            if (packageName == "de.hohlbein.agenteverywhere") {
+                automation.waitForIdle(500, 5_000)
+                return
+            }
+            Thread.sleep(100)
+        }
+        throw AssertionError("MainActivity window did not become active")
     }
 
     private fun waitForTag(tag: String) {
