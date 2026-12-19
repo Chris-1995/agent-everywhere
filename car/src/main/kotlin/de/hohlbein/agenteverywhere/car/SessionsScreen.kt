@@ -22,20 +22,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val FALLBACK_ERROR = "Could not load sessions"
+private const val CREATE_ERROR = "Could not create a session"
 
 class SessionsScreen(
     carContext: CarContext,
     private val client: BridgeClient = HttpBridgeClient(),
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var sessions: List<BridgeSession>? = null
-    private var loaded = false
-    private var unreachable = false
-    private var error: String? = null
-    private var loading = false
+    private var state = CarSessionsState()
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch(Dispatchers.Main) {
-            if (shouldReloadOnVpnReconnect(connected, loaded, unreachable)) reload()
+            if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) reload()
             invalidate()
         }
     }
@@ -43,9 +40,13 @@ class SessionsScreen(
     init {
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
-                if (event == Lifecycle.Event.ON_DESTROY) {
-                    vpn.stop()
-                    scope.cancel()
+                when (event) {
+                    Lifecycle.Event.ON_START -> reload()
+                    Lifecycle.Event.ON_DESTROY -> {
+                        vpn.stop()
+                        scope.cancel()
+                    }
+                    else -> Unit
                 }
             }
         })
@@ -54,44 +55,62 @@ class SessionsScreen(
     }
 
     private fun reload() {
-        if (loading) return
-        loading = true
+        if (state.loading || state.creating) return
+        state = state.loadStarted()
         scope.launch {
             val result = runCatching {
                 client.sessionsWithMessages(limit = 10, historyLimit = 5)
             }
             withContext(Dispatchers.Main) {
-                result.onSuccess {
-                    sessions = it
-                    loaded = true
-                    unreachable = false
-                    error = null
+                result.onSuccess { sessions ->
+                    val next = state.loaded(sessions)
+                    state = next
+                    if (next.createDirectly) create() else invalidate()
                 }.onFailure {
-                    sessions = emptyList()
-                    loaded = false
-                    unreachable = it.isBridgeUnreachable()
-                    // Unreachable is shown by the bridge status row, not an error row.
-                    error = if (unreachable) null else it.message ?: FALLBACK_ERROR
+                    val unreachable = it.isBridgeUnreachable()
+                    state = state.loadFailed(it.message ?: FALLBACK_ERROR, unreachable)
+                    invalidate()
                 }
-                loading = false
-                invalidate()
+            }
+        }
+    }
+
+    private fun create() {
+        if (state.creating) return
+        state = state.startCreate()
+        invalidate()
+        scope.launch {
+            val result = runCatching { createCarSession(client) }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { id ->
+                    val session = BridgeSession(id = id, title = "")
+                    state = state.created(session)
+                    invalidate()
+                    screenManager.push(ChatScreen(carContext, session))
+                }.onFailure {
+                    val unreachable = it.isBridgeUnreachable()
+                    state = state.createFailed(it.message ?: CREATE_ERROR, unreachable)
+                    invalidate()
+                }
             }
         }
     }
 
     private fun bridgeStatus(): BridgeStatus = when {
-        sessions == null -> BridgeStatus.CHECKING
-        unreachable -> BridgeStatus.OFFLINE
+        state.unreachable -> BridgeStatus.OFFLINE
+        state.sessions == null -> BridgeStatus.CHECKING
         else -> BridgeStatus.CONNECTED
     }
 
-    override fun onGetTemplate(): Template {
-        val loaded = sessions
-        return buildSessionListTemplate(
-            sessions = loaded.orEmpty(),
-            loading = loaded == null,
-            error = error,
+    override fun onGetTemplate(): Template =
+        buildSessionListTemplate(
+            sessions = state.sessions.orEmpty(),
+            loading = state.sessions == null,
+            error = state.error,
             status = ConnectionStatus.of(bridgeStatus(), vpn.connected),
+            creating = state.creating,
+            createError = state.createError,
+            onCreate = ::create,
             onSelected = { session ->
                 if (session.kind == SessionKind.DECISION) {
                     screenManager.push(
@@ -103,5 +122,4 @@ class SessionsScreen(
             },
             context = carContext,
         )
-    }
 }
