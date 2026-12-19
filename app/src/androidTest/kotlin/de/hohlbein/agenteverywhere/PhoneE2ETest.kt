@@ -338,7 +338,7 @@ class PhoneE2ETest {
         val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
             ?: return
         val directory = InstrumentationRegistry.getInstrumentation().targetContext
-            .getExternalFilesDir("screenshots") ?: return
+            .filesDir.resolve("screenshots")
         if (!directory.exists()) directory.mkdirs()
         FileOutputStream(File(directory, "$name.png")).use { output ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)

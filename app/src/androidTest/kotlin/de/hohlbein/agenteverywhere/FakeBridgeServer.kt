@@ -146,6 +146,14 @@ internal class FakeBridgeServer {
             }
             return 200 to JSONObject().put("id", id).toString()
         }
+        if (method == "DELETE" && path.startsWith("/sessions/") && path.count { it == '/' } == 2) {
+            val sessionId = path.removePrefix("/sessions/")
+            val removed = synchronized(this) {
+                cards.remove(sessionId)
+                sessions.removeAll { it.id == sessionId }
+            }
+            return if (removed) 200 to "{}" else status(404, "Unknown session")
+        }
         val match = Regex("^/sessions/([^/]+)/(history|card|decision|say)$")
             .matchEntire(path) ?: return status(404, "Not found")
         val sessionId = match.groupValues[1]
