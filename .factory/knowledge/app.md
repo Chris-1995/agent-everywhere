@@ -413,8 +413,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
   MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
   safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
-  system bars. Still open and listed in `docs/testing.md`: raw Markdown previews, slow
-  initial load, dominant row Delete action and overlapping reload indicator.
+  system bars. Still open in issues #68-#71: raw Markdown previews, slow initial load,
+  dominant row Delete action and overlapping reload indicator.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.

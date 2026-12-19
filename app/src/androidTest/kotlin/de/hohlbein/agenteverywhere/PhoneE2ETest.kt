@@ -73,7 +73,8 @@ class PhoneE2ETest {
         )
 
         launchActivity()
-        waitForText("Sessions")
+        waitForTag("session_row_work-1")
+        onNodeWithText("Sessions").assertIsDisplayed()
         onNodeWithText("Prepare weekly review").assertIsDisplayed()
         onNodeWithText("Earlier agent message").assertIsDisplayed()
         onNodeWithContentDescription("work").assertIsDisplayed()
@@ -81,7 +82,7 @@ class PhoneE2ETest {
 
         onNodeWithTag("session_row_work-1").performClick()
         waitForTag("chat_input")
-        onNodeWithText("Earlier agent message").assertIsDisplayed()
+        waitForText("Earlier agent message")
         screenshot("02-chat")
 
         onNodeWithTag("chat_input").performTextInput("Hello bridge")
@@ -98,9 +99,10 @@ class PhoneE2ETest {
         server.addSession(FakeSession(id = "chat-1", title = "Treadmill question"))
         server.sayGate = CountDownLatch(1)
         launchActivity()
-        waitForText("Sessions")
+        waitForTag("session_row_chat-1")
         onNodeWithTag("session_row_chat-1").performClick()
         waitForTag("chat_input")
+        waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What happened last night?")
         onNodeWithTag("chat_send").performClick()
         waitForText("Waiting for the answer")
@@ -148,7 +150,7 @@ class PhoneE2ETest {
         )
 
         launchActivity()
-        waitForText("Sessions")
+        waitForTag("session_row_decision-1")
         onNodeWithTag("session_row_decision-1").performClick()
         waitForText("Choose the test setup")
         onNodeWithText("Target and scope").assertIsDisplayed()
@@ -189,7 +191,8 @@ class PhoneE2ETest {
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
         server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
         launchActivity()
-        waitForText("Sessions")
+        waitForTag("session_row_delete-me")
+        waitForTag("session_row_keep-me")
 
         onNodeWithTag("session_delete_delete-me").performClick()
         waitForText("Delete session?")
@@ -242,8 +245,8 @@ class PhoneE2ETest {
         screenshot("12-list-error")
 
         onNodeWithText("Retry").performClick()
-        waitForText("Sessions")
-        onNodeWithTag("session_row_retry-1").assertIsDisplayed()
+        waitForTag("session_row_retry-1")
+        onNodeWithText("Sessions").assertIsDisplayed()
         screenshot("13-list-recovered")
         assertTrue(server.requests.count { it.path == "/sessions" } >= 2)
     }
