@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 
 private const val FALLBACK_ERROR = "Could not load sessions"
 private const val CREATE_ERROR = "Could not create a session"
+private const val DELETE_ERROR = "Could not delete the session"
 
 class SessionsScreen(
     carContext: CarContext,
@@ -31,6 +32,7 @@ class SessionsScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var state = CarSessionsState()
+    private var pendingReload = false
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch(Dispatchers.Main) {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) reload()
@@ -56,22 +58,38 @@ class SessionsScreen(
     }
 
     private fun reload() {
-        if (state.loading || state.creating) return
+        if (state.loading) {
+            pendingReload = true
+            return
+        }
+        if (state.creating || state.deleting) return
         state = state.loadStarted()
         scope.launch {
-            val result = runCatching {
-                client.sessionsWithMessages(limit = 10, historyLimit = 5)
-            }
-            withContext(Dispatchers.Main) {
-                result.onSuccess { sessions ->
-                    val next = state.loaded(sessions)
-                    state = next
-                    if (next.createDirectly) create() else invalidate()
-                }.onFailure {
-                    val unreachable = it.isBridgeUnreachable()
-                    state = state.loadFailed(it.message ?: FALLBACK_ERROR, unreachable)
-                    invalidate()
+            while (true) {
+                val result = runCatching {
+                    client.sessionsWithMessages(limit = 10, historyLimit = 5)
                 }
+                val reloadAgain = withContext(Dispatchers.Main) {
+                    // A reload queued during this fetch (for example after a delete) makes
+                    // this response stale, so discard it and fetch the list again.
+                    if (pendingReload) {
+                        pendingReload = false
+                        state = state.loadStarted()
+                        true
+                    } else {
+                        result.onSuccess { sessions ->
+                            val next = state.loaded(sessions)
+                            state = next
+                            if (next.createDirectly) create() else invalidate()
+                        }.onFailure {
+                            val unreachable = it.isBridgeUnreachable()
+                            state = state.loadFailed(it.message ?: FALLBACK_ERROR, unreachable)
+                            invalidate()
+                        }
+                        false
+                    }
+                }
+                if (!reloadAgain) break
             }
         }
     }
@@ -97,15 +115,64 @@ class SessionsScreen(
         }
     }
 
-    override fun onGetTemplate(): Template =
-        buildSessionListTemplate(
+    private fun requestDelete(session: BridgeSession) {
+        if (state.deleting) return
+        state = state.requestDelete(session)
+        invalidate()
+    }
+
+    private fun cancelDelete() {
+        if (state.deleting) return
+        state = state.cancelDelete()
+        invalidate()
+    }
+
+    private fun confirmDelete() {
+        val target = state.pendingDelete ?: return
+        if (state.deleting) return
+        state = state.startDelete()
+        invalidate()
+        scope.launch {
+            val result = runCatching { client.deleteSession(target.id) }
+            withContext(Dispatchers.Main) {
+                result.onSuccess {
+                    state = state.deleted(target.id)
+                    reload()
+                    invalidate()
+                }.onFailure {
+                    val unreachable = it.isBridgeUnreachable()
+                    state = state.deleteFailed(it.message ?: DELETE_ERROR, unreachable)
+                    invalidate()
+                }
+            }
+        }
+    }
+
+    override fun onGetTemplate(): Template {
+        val status = ConnectionStatus.of(
+            bridgeStatus(
+                checking = state.sessions == null || state.deleting,
+                unreachable = state.unreachable,
+            ),
+            vpn.connected,
+        )
+        val pending = state.pendingDelete
+        if (pending != null) {
+            return buildDeleteConfirmationTemplate(
+                session = pending,
+                deleting = state.deleting,
+                error = state.deleteError,
+                status = status,
+                onConfirm = ::confirmDelete,
+                onCancel = ::cancelDelete,
+                context = carContext,
+            )
+        }
+        return buildSessionListTemplate(
             sessions = state.sessions.orEmpty(),
             loading = state.sessions == null,
             error = state.error,
-            status = ConnectionStatus.of(
-                bridgeStatus(checking = state.sessions == null, unreachable = state.unreachable),
-                vpn.connected,
-            ),
+            status = status,
             creating = state.creating,
             createError = state.createError,
             onCreate = ::create,
@@ -118,6 +185,8 @@ class SessionsScreen(
                     screenManager.push(ChatScreen(carContext, session))
                 }
             },
+            onDelete = ::requestDelete,
             context = carContext,
         )
+    }
 }

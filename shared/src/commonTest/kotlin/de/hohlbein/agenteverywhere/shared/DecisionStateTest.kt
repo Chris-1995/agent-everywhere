@@ -62,6 +62,8 @@ private class DecisionFakeClient(
         decisions += listOf(sessionId, questionId, optionId, end)
         return decisionResult(questionId, optionId, end)
     }
+
+    override fun deleteSession(sessionId: String): Boolean = true
 }
 
 class DecisionStateTest {

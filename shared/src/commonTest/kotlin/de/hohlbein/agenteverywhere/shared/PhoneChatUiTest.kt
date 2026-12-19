@@ -37,6 +37,8 @@ private class PhoneChatFakeClient(
         optionId: String,
         end: Boolean,
     ): DecisionCard? = null
+
+    override fun deleteSession(sessionId: String): Boolean = true
 }
 
 class PhoneChatUiTest {
