@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.desktop
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.ui.AeDecisionPage
