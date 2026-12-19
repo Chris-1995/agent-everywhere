@@ -6,7 +6,7 @@ channel changes. One installation, one person.
 
 This repository holds the layer between the device and the opencode service on the
 Raspberry Pi: the Python bridge (`bridge.py`), the project docs (`docs/`), a small MCP
-search (`tools/mcp/`), and from this slice on the Kotlin app modules `shared`, `app`, `car`.
+search (`tools/mcp/`), and from this slice on the Kotlin app modules `shared`, `app`, `car`, `desktop`.
 
 The condensed knowledge for factory runs lives here:
 

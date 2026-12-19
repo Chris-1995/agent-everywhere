@@ -1,4 +1,4 @@
-package de.hohlbein.agenteverywhere
+package de.hohlbein.agenteverywhere.shared.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape

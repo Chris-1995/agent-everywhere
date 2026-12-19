@@ -19,6 +19,7 @@ import de.hohlbein.agenteverywhere.car.ensureMessageChannel
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
+import de.hohlbein.agenteverywhere.shared.ui.AgentEverywhereTheme
 
 class MainActivity : ComponentActivity() {
     private var openSession by mutableStateOf<Session?>(null)

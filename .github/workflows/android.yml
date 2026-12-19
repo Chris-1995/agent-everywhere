@@ -61,6 +61,8 @@ jobs:
         run: gradle :shared:testDebugUnitTest --no-daemon
       - name: Car module unit tests
         run: gradle :car:testDebugUnitTest --no-daemon
+      - name: Desktop build and tests
+        run: gradle :desktop:build :shared:desktopTest --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: agent-everywhere-debug

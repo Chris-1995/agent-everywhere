@@ -100,6 +100,11 @@ class HttpBridgeClient(
     override fun deleteSession(sessionId: String): Boolean =
         requestOrNull("DELETE", "/sessions/$sessionId") != null
 
+    override fun setChannel(sessionId: String, channel: String) {
+        val body = JSONObject().put("channel", channel).toString()
+        request("POST", "/sessions/$sessionId/channel", body)
+    }
+
     private fun parseCard(raw: String): DecisionCard {
         val obj = JSONObject(raw)
         val questionsJson = obj.optJSONArray("questions") ?: JSONArray()
