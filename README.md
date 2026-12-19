@@ -1,8 +1,37 @@
+<p align="center">
+  <img src="design/agent-everywhere/assets/App-Icons/app-icon.svg" width="96" height="96" alt="Agent Everywhere app icon">
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ae-wordmark-dark.svg">
+    <img src="docs/images/ae-wordmark-light.svg" width="320" alt="agent everywhere">
+  </picture>
+</p>
+
 # Agent Everywhere
 
 Talk to your own agent wherever you are: at the desk, on the treadmill, on the phone while
 walking, in the car through the speakerphone. The agent stays the same; only the channel
 changes.
+
+## Screens
+
+Mockups from the design canvas in `design/agent-everywhere/`, not captures of the built
+app. They show the phone screens and the Android Auto head unit.
+
+| Sessions | Chat |
+|:---:|:---:|
+| ![Session list with connection status, new-session button and device chips](docs/screenshots/sessions.png) | ![Chat with the channel card and voice input](docs/screenshots/chat.png) |
+| Session list, connection status and device chips | Chat with channel card and voice button |
+
+| Decision | Dark theme |
+|:---:|:---:|
+| ![Decision card with three options](docs/screenshots/decision.png) | ![Session list in the dark theme](docs/screenshots/dark.png) |
+| Decision card with three options | Session list in the dark theme |
+
+![Android Auto head unit showing the session list](docs/screenshots/head-unit.png)
+
+Android Auto head unit, `ListTemplate`.
 
 ## A learning project
 
