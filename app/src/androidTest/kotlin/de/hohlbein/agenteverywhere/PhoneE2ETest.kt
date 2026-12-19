@@ -19,6 +19,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import java.util.concurrent.CountDownLatch
 import org.json.JSONObject
 import org.junit.After
@@ -300,21 +302,24 @@ class PhoneE2ETest {
         waitForAppWindow()
     }
 
-    // Let the real activity attach its first frame before Compose's test clock takes over.
+    // Let the real activity reach RESUMED and finish its first frame before Compose tests run.
     private fun waitForAppWindow() {
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (SystemClock.uptimeMillis() < deadline) {
-            val root = automation.rootInActiveWindow
-            val packageName = root?.packageName?.toString()
-            root?.recycle()
-            if (packageName == "de.hohlbein.agenteverywhere") {
-                automation.waitForIdle(500, 5_000)
+            var resumed = false
+            instrumentation.runOnMainSync {
+                resumed = monitor.getActivitiesInStage(Stage.RESUMED)
+                    .any { it is MainActivity }
+            }
+            if (resumed) {
+                instrumentation.uiAutomation.waitForIdle(500, 5_000)
                 return
             }
             Thread.sleep(100)
         }
-        throw AssertionError("MainActivity window did not become active")
+        throw AssertionError("MainActivity did not reach RESUMED")
     }
 
     private fun waitForTag(tag: String) {
