@@ -91,7 +91,7 @@ class SessionsFlowTest {
         val opened = withTimeout(5_000) { created.await() }
 
         assertEquals("ses_new", opened.id)
-        assertEquals(listOf("notebook" to "desktop"), fake.createdChannels)
+        assertEquals(listOf<Pair<String?, String?>>("notebook" to "desktop"), fake.createdChannels)
         assertEquals(listOf("ses_new"), flow.state.sessions!!.map { it.id })
     }
 
