@@ -64,7 +64,15 @@ class ChatScreen(
             if (handled && state.error == null) {
                 state.messages?.lastOrNull()
                     ?.takeIf { it.role == "assistant" }
-                    ?.let { postAnswerNotification(carContext, session.id, sessionTitle(session.title), it) }
+                    ?.let {
+                        postAnswerNotification(
+                            carContext,
+                            session.id,
+                            sessionTitle(session.title),
+                            it,
+                            session.kind,
+                        )
+                    }
             }
         }
     }

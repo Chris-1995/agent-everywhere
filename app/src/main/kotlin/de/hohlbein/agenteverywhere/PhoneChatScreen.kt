@@ -74,6 +74,7 @@ import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
+import de.hohlbein.agenteverywhere.car.postAnswerNotification
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -88,6 +89,7 @@ fun PhoneChatScreen(
     onBack: () -> Unit,
 ) {
     val state = remember(session.id) { ChatState(client, session.id) }
+    val context = LocalContext.current
     var revision by remember(session.id) { mutableStateOf(0) }
     var input by remember(session.id) { mutableStateOf("") }
     var overlay by remember(session.id) { mutableStateOf(PageOverlayState()) }
@@ -142,6 +144,18 @@ fun PhoneChatScreen(
                 val handled = state.send(text) { revision++ }
                 if (handled && state.error != null) {
                     input = restoreFailedSend(text, input)
+                } else if (handled) {
+                    state.messages?.lastOrNull()
+                        ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
+                        ?.let { answer ->
+                            postAnswerNotification(
+                                context,
+                                session.id,
+                                session.title.ifBlank { "(untitled)" },
+                                answer,
+                                session.kind,
+                            )
+                        }
                 }
             }
         }

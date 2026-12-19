@@ -57,9 +57,13 @@ private const val CREATE_ERROR = "Could not create a session"
 private const val DELETE_ERROR = "Could not delete the session"
 
 @Composable
-fun PhoneApp(client: BridgeClient) {
+fun PhoneApp(
+    client: BridgeClient,
+    initialSession: Session? = null,
+    openRequest: Int = 0,
+) {
     var state by remember { mutableStateOf(PhoneSessionsState()) }
-    var openSession by remember { mutableStateOf<Session?>(null) }
+    var openSession by remember { mutableStateOf(initialSession) }
     var loadInFlight by remember { mutableStateOf(false) }
     var reloadPending by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -167,8 +171,12 @@ fun PhoneApp(client: BridgeClient) {
         loadSessions()
     }
 
-    LaunchedEffect(state.createDirectly) {
-        if (state.createDirectly) createSession()
+    LaunchedEffect(openRequest) {
+        if (initialSession != null) openSession = initialSession
+    }
+
+    LaunchedEffect(state.createDirectly, openSession == null) {
+        if (state.createDirectly && openSession == null) createSession()
     }
 
     val session = openSession

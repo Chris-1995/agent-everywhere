@@ -173,17 +173,22 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service
-  `PendingIntent`) and a mark-as-read action that only cancels the notification. Channel
-  `messages`; `ChatScreen` posts after a successful send and `NotificationReplyService`
-  posts the new answer after a reply. The reply service is declared in the car manifest
-  (not exported), reads `RemoteInput.getResultsFromIntent`, validates through pure
+  `PendingIntent`), a mark-as-read action that only cancels the notification and, when
+  the session kind is passed, a content `PendingIntent` that launches the app with
+  `session_id`, `session_title` and `session_kind`. Channel `messages` (high importance,
+  category message) is created by `ensureMessageChannel`, also called from
+  `MainActivity`. `ChatScreen` posts after a successful send, `PhoneChatScreen` posts on
+  a successful phone send, and `NotificationReplyService` posts the new answer after a
+  reply. The reply service is declared in the car manifest (not exported), reads
+  `RemoteInput.getResultsFromIntent` and session kind, validates through pure
   `handleNotificationReply` and calls shared `sendReply` on `Dispatchers.IO`.
-  `NotificationReplyTest.kt` covers exact text pass-through and ignored empty replies.
-  `receiveReply` wraps send plus notification post in `runCatching` and calls
-  `stopSelf(startId)` in `finally`, so a bridge failure neither crashes the process nor
-  leaves the service started. `app` declares `POST_NOTIFICATIONS`; `MainActivity`
-  requests it at runtime on API 33+ before showing the decision page; `car` depends on
-  `androidx.core:core:1.15.0`.
+  `NotificationReplyTest.kt` covers exact text pass-through, ignored empty replies,
+  notification callback pass-through, and send/notification failures not escaping.
+  `receiveReply` uses `receiveNotificationReply`, which wraps send plus notification
+  post in `runCatching`, and calls `stopSelf(startId)` in `finally`, so a bridge failure
+  neither crashes the process nor leaves the service started. `app` declares
+  `POST_NOTIFICATIONS`; `MainActivity` requests it at runtime on API 33+ before showing
+  the decision page; `car` depends on `androidx.core:core:1.15.0`.
 - Decisions: selecting a `SessionKind.DECISION` session pushes `DecisionScreen`; other
   sessions push `ChatScreen`. Shared `DecisionState` (plain class in `shared/commonMain`)
   loads `client.card(sessionId)` on `ioDispatcher`, treats a `null` card (404 or `closed`) as
@@ -293,6 +298,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - First slice: the decision page rendered from the card, with "Send" and "Send and end".
   Option hints and the recommended option are shown; the button shows a spinner and is
   disabled while a request is in flight; a closed card (404) shows a short message.
+- Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
+  shared car helper with the session kind; tapping it launches `MainActivity` with
+  `session_id`, `session_title` and `session_kind`, which opens
+  `PhoneApp(initialSession = ...)` directly in the chat or decision screen, and
+  `onNewIntent` updates an already running activity. A `session_id` without kind keeps
+  the old direct decision route. Notification replies use the same
+  `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
+  the notification.
 - `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
   `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
   label/hint, marks the option whose id equals `question.recommended` with `Recommended`,

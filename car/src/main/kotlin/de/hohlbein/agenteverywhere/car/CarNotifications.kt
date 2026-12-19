@@ -10,10 +10,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.SessionKind
 
 const val REPLY_RESULT_KEY = "reply_text"
 const val EXTRA_SESSION_ID = "session_id"
 const val EXTRA_SESSION_TITLE = "session_title"
+const val EXTRA_SESSION_KIND = "session_kind"
 const val ACTION_REPLY = "de.hohlbein.agenteverywhere.action.REPLY"
 const val ACTION_MARK_READ = "de.hohlbein.agenteverywhere.action.MARK_READ"
 private const val MESSAGES_CHANNEL_ID = "messages"
@@ -25,7 +27,12 @@ fun replyRemoteInput(): RemoteInput =
         .setLabel("Reply")
         .build()
 
-fun replyAction(context: Context, sessionId: String, title: String): NotificationCompat.Action =
+fun replyAction(
+    context: Context,
+    sessionId: String,
+    title: String,
+    kind: SessionKind? = null,
+): NotificationCompat.Action =
     NotificationCompat.Action.Builder(
         R.drawable.ic_notification,
         "Reply",
@@ -36,6 +43,7 @@ fun replyAction(context: Context, sessionId: String, title: String): Notificatio
                 action = ACTION_REPLY
                 putExtra(EXTRA_SESSION_ID, sessionId)
                 putExtra(EXTRA_SESSION_TITLE, title)
+                kind?.let { putExtra(EXTRA_SESSION_KIND, it.wire) }
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
         ),
@@ -63,7 +71,7 @@ private fun markReadAction(context: Context, sessionId: String): NotificationCom
         .setShowsUserInterface(false)
         .build()
 
-private fun ensureChannel(context: Context) {
+fun ensureMessageChannel(context: Context) {
     val manager = context.getSystemService(NotificationManager::class.java) ?: return
     manager.createNotificationChannel(
         NotificationChannel(
@@ -74,28 +82,74 @@ private fun ensureChannel(context: Context) {
     )
 }
 
+private fun openSessionIntent(
+    context: Context,
+    sessionId: String,
+    title: String,
+    kind: SessionKind,
+): Intent? =
+    context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+        addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+        putExtra(EXTRA_SESSION_ID, sessionId)
+        putExtra(EXTRA_SESSION_TITLE, title)
+        putExtra(EXTRA_SESSION_KIND, kind.wire)
+    }
+
+private fun openSessionPendingIntent(
+    context: Context,
+    sessionId: String,
+    title: String,
+    kind: SessionKind,
+): PendingIntent? =
+    openSessionIntent(context, sessionId, title, kind)?.let { intent ->
+        PendingIntent.getActivity(
+            context,
+            notificationId(sessionId),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
 fun buildAnswerNotification(
     context: Context,
     sessionId: String,
     title: String,
     answer: Message,
+    kind: SessionKind? = null,
 ): Notification {
-    ensureChannel(context)
+    ensureMessageChannel(context)
     val timestamp = if (answer.time > 0) answer.time else System.currentTimeMillis()
     val style = NotificationCompat.MessagingStyle(selfPerson)
         .setConversationTitle(title)
         .addMessage(answer.text, timestamp, agentPerson)
-    return NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
+    val builder = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_notification)
         .setStyle(style)
-        .addAction(replyAction(context, sessionId, title))
+        .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+        .addAction(replyAction(context, sessionId, title, kind))
         .addAction(markReadAction(context, sessionId))
         .setAutoCancel(true)
-        .build()
+    if (kind != null) {
+        openSessionPendingIntent(context, sessionId, title, kind)?.let { builder.setContentIntent(it) }
+    }
+    return builder.build()
 }
 
-fun postAnswerNotification(context: Context, sessionId: String, title: String, answer: Message) {
+fun postAnswerNotification(
+    context: Context,
+    sessionId: String,
+    title: String,
+    answer: Message,
+    kind: SessionKind? = null,
+) {
     val manager = NotificationManagerCompat.from(context)
     if (!manager.areNotificationsEnabled()) return
-    manager.notify(notificationId(sessionId), buildAnswerNotification(context, sessionId, title, answer))
+    manager.notify(
+        notificationId(sessionId),
+        buildAnswerNotification(context, sessionId, title, answer, kind),
+    )
 }

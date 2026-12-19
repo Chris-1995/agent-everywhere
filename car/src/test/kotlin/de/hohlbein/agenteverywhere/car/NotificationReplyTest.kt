@@ -8,6 +8,7 @@ import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.sendReply
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,5 +70,54 @@ class NotificationReplyTest {
         assertNull(handleNotificationReply("ses_one", null, send))
         assertNull(handleNotificationReply("ses_one", "", send))
         assertTrue(client.said.isEmpty())
+    }
+
+    @Test
+    fun replyPostsTheAnswerNotificationThroughTheSharedSend() = runBlocking {
+        val client = ReplyRecordingClient()
+        val posted = mutableListOf<Pair<String, Reply>>()
+
+        val ok = receiveNotificationReply(
+            sessionId = "ses_one",
+            text = "Any failures? ",
+            send = { sessionId, text -> sendReply(client, sessionId, text) },
+            onReply = { sessionId, reply -> posted += sessionId to reply },
+        )
+
+        assertTrue(ok)
+        assertEquals(listOf("ses_one" to "Any failures? "), client.said)
+        assertEquals(1, posted.size)
+        assertEquals("ses_one", posted.single().first)
+        assertEquals("No failures.", posted.single().second.answer)
+    }
+
+    @Test
+    fun sendFailureDoesNotCrashAndSkipsTheNotification() = runBlocking {
+        var posted = false
+
+        val ok = receiveNotificationReply(
+            sessionId = "ses_one",
+            text = "Any failures?",
+            send = { _, _ -> throw IllegalStateException("bridge down") },
+            onReply = { _, _ -> posted = true },
+        )
+
+        assertFalse(ok)
+        assertFalse(posted)
+    }
+
+    @Test
+    fun notificationFailureDoesNotEscapeEither() = runBlocking {
+        val client = ReplyRecordingClient()
+
+        val ok = receiveNotificationReply(
+            sessionId = "ses_one",
+            text = "Any failures?",
+            send = { sessionId, text -> sendReply(client, sessionId, text) },
+            onReply = { _, _ -> throw IllegalStateException("notifications blocked") },
+        )
+
+        assertFalse(ok)
+        assertEquals(listOf("ses_one" to "Any failures?"), client.said)
     }
 }

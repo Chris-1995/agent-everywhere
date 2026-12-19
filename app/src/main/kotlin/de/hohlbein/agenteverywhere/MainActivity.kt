@@ -1,15 +1,30 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_ID
+import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_KIND
+import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_TITLE
+import de.hohlbein.agenteverywhere.car.ensureMessageChannel
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionKind
 
 class MainActivity : ComponentActivity() {
+    private var openSession by mutableStateOf<Session?>(null)
+    private var directDecisionId by mutableStateOf<String?>(null)
+    private var openRequest by mutableStateOf(0)
+
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -21,18 +36,48 @@ class MainActivity : ComponentActivity() {
         ) {
             requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        val sessionId = intent.getStringExtra("session_id")
+        ensureMessageChannel(this)
+        applyIntent(intent)
         setContent {
             AgentEverywhereTheme {
-                if (sessionId != null) {
+                val client = remember { HttpBridgeClient() }
+                val decisionId = directDecisionId
+                if (decisionId != null) {
                     DecisionPage(
-                        sessionId = sessionId,
-                        client = HttpBridgeClient(),
+                        sessionId = decisionId,
+                        client = client,
                     )
                 } else {
-                    PhoneApp(client = HttpBridgeClient())
+                    PhoneApp(
+                        client = client,
+                        initialSession = openSession,
+                        openRequest = openRequest,
+                    )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyIntent(intent)
+    }
+
+    private fun applyIntent(intent: Intent) {
+        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
+        val kind = intent.getStringExtra(EXTRA_SESSION_KIND)
+        if (kind == null) {
+            directDecisionId = sessionId
+            openSession = null
+        } else {
+            directDecisionId = null
+            openSession = Session(
+                id = sessionId,
+                title = intent.getStringExtra(EXTRA_SESSION_TITLE).orEmpty(),
+                kind = SessionKind.fromWire(kind),
+            )
+            openRequest++
         }
     }
 }

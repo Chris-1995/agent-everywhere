@@ -137,3 +137,14 @@ recognition, no cached answers.
   `session_id` intent extra still opens the decision page directly. An empty list still
   goes straight to the create flow, and an unreachable bridge stays a `Bridge offline`
   status without an error row.
+
+- Phone messaging notifications (#52, 2026-12-19): the phone reuses the car
+  `MessagingStyle` notification helpers and `NotificationReplyService` through the
+  `app` module's `car` dependency; channel `messages` is ensured by
+  `ensureMessageChannel` in `MainActivity`, phone chat posts the answer after a
+  successful send and notification replies use the same shared `sendReply` path.
+  Tapping a notification opens the session (chat or decision) in the app via
+  `session_id` / `session_title` / `session_kind` extras and `PhoneApp(initialSession)`;
+  a legacy `session_id` without kind still opens the decision page directly. The
+  service wraps send and notification post in `receiveNotificationReply` so failures
+  neither crash nor leave it started.
