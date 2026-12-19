@@ -17,6 +17,7 @@ private class CreateRecordingClient : BridgeClient {
     var device: String? = null
     var agent: String? = null
     var createdId = "ses_new"
+    val deleted = mutableListOf<String>()
 
     override fun sessions(limit: Int): List<Session> = emptyList()
 
@@ -46,6 +47,11 @@ private class CreateRecordingClient : BridgeClient {
         optionId: String,
         end: Boolean,
     ): DecisionCard? = null
+
+    override fun deleteSession(sessionId: String): Boolean {
+        deleted += sessionId
+        return true
+    }
 }
 
 class CarSessionsStateTest {
@@ -172,5 +178,67 @@ class CarSessionsStateTest {
 
         assertEquals(listOf("ses_new"), state.sessions!!.map { it.id })
         assertFalse(state.createDirectly)
+    }
+
+    @Test
+    fun deleteNeedsConfirmationBeforeStarting() {
+        val loaded = CarSessionsState().loadStarted().loaded(listOf(existing))
+
+        val requested = loaded.requestDelete(existing)
+        assertEquals(existing, requested.pendingDelete)
+        assertFalse(requested.deleting)
+        assertEquals(listOf("ses_one"), requested.sessions!!.map { it.id })
+
+        val cancelled = requested.cancelDelete()
+        assertNull(cancelled.pendingDelete)
+        assertNull(cancelled.deleteError)
+
+        val deleting = requested.startDelete()
+        assertTrue(deleting.deleting)
+        assertEquals(existing, deleting.pendingDelete)
+        assertFalse(deleting.unreachable)
+    }
+
+    @Test
+    fun deletedSessionIsRemovedAndConfirmationClosed() {
+        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .requestDelete(existing)
+            .startDelete()
+            .deleted(existing.id)
+
+        assertEquals(emptyList<Session>(), state.sessions)
+        assertNull(state.pendingDelete)
+        assertFalse(state.deleting)
+        assertNull(state.deleteError)
+    }
+
+    @Test
+    fun deleteFailureKeepsTheSessionAndShowsTheError() {
+        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .requestDelete(existing)
+            .startDelete()
+            .deleteFailed("model unavailable")
+
+        assertEquals(listOf("ses_one"), state.sessions!!.map { it.id })
+        assertEquals(existing, state.pendingDelete)
+        assertFalse(state.deleting)
+        assertEquals("model unavailable", state.deleteError)
+        assertFalse(state.unreachable)
+
+        val unreachable = state.startDelete().deleteFailed("timeout", unreachable = true)
+        assertTrue(unreachable.unreachable)
+        assertNull(unreachable.deleteError)
+    }
+
+    @Test
+    fun deletingTheOnlySessionLetsAnEmptyReloadCreateAgain() {
+        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .requestDelete(existing)
+            .startDelete()
+            .deleted(existing.id)
+            .loadStarted()
+            .loaded(emptyList())
+
+        assertTrue(state.createDirectly)
     }
 }

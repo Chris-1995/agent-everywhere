@@ -1,5 +1,7 @@
 package de.hohlbein.agenteverywhere.car
 
+import android.content.ContextWrapper
+import android.content.res.Resources
 import androidx.car.app.messaging.model.ConversationItem
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
@@ -11,6 +13,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private class DeleteTestContext : ContextWrapper(null) {
+    override fun getResources(): Resources? = null
+    override fun getPackageName(): String = "de.hohlbein.agenteverywhere"
+}
 
 class SessionListTemplateTest {
     @Test
@@ -25,6 +32,55 @@ class SessionListTemplateTest {
 
         assertEquals(listOf("ses_one", "ses_two"), items.map { it.id })
         assertEquals(listOf("Nightly run", "Treadmill"), items.map { it.title.toString() })
+    }
+
+    @Test
+    fun eachSessionConversationHasADeleteAction() {
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            context = DeleteTestContext(),
+        )
+        val item = template.singleList!!.items.filterIsInstance<ConversationItem>().single()
+
+        val action = item.actions.single()
+        assertEquals("Delete", action.title.toString())
+        assertEquals(R.drawable.ic_delete, action.icon!!.icon!!.resId)
+        assertEquals(CarTheme.danger, action.icon!!.tint)
+    }
+
+    @Test
+    fun deleteConfirmationShowsSessionDeleteAndCancel() {
+        val template = buildDeleteConfirmationTemplate(Session("ses_one", "Nightly run"))
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertEquals("Delete session?", template.header!!.title.toString())
+        assertEquals(listOf("Nightly run", "Delete", "Cancel"), titles)
+    }
+
+    @Test
+    fun deleteConfirmationShowsErrorAndStatusRows() {
+        val status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true)
+        val template = buildDeleteConfirmationTemplate(
+            session = Session("ses_one", "Nightly run"),
+            error = "model unavailable",
+            status = status,
+        )
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertEquals(
+            listOf("Bridge offline", "Nightly run", "model unavailable", "Delete", "Cancel"),
+            titles,
+        )
+    }
+
+    @Test
+    fun deletingShowsTheLoadingState() {
+        val template = buildDeleteConfirmationTemplate(
+            session = Session("ses_one", "Nightly run"),
+            deleting = true,
+        )
+
+        assertTrue(template.isLoading)
     }
 
     @Test

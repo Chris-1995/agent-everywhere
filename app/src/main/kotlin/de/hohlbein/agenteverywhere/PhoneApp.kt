@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +54,7 @@ private const val SESSION_LIMIT = 10
 private const val HISTORY_LIMIT = 5
 private const val LOAD_ERROR = "Could not load sessions"
 private const val CREATE_ERROR = "Could not create a session"
+private const val DELETE_ERROR = "Could not delete the session"
 
 @Composable
 fun PhoneApp(client: BridgeClient) {
@@ -108,6 +110,39 @@ fun PhoneApp(client: BridgeClient) {
         }
     }
 
+    val requestDelete: (Session) -> Unit = { session ->
+        if (state.deletingSessionId == null) {
+            state = state.requestDelete(session.id)
+        }
+    }
+
+    val cancelDelete: () -> Unit = {
+        if (state.deletingSessionId == null) {
+            state = state.cancelDelete()
+        }
+    }
+
+    val confirmDelete: () -> Unit = {
+        val sessionId = state.pendingDeleteId
+        if (sessionId != null && state.deletingSessionId == null) {
+            state = state.startDelete(sessionId)
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { client.deleteSession(sessionId) }
+                }
+                result.onSuccess {
+                    state = state.deleted(sessionId)
+                    loadSessions()
+                }.onFailure {
+                    state = state.deleteFailed(
+                        message = it.message ?: DELETE_ERROR,
+                        unreachable = it.isBridgeUnreachable(),
+                    )
+                }
+            }
+        }
+    }
+
     val vpnConnected = rememberVpnConnection()
     rememberVpnReconnect(
         vpnConnected = vpnConnected,
@@ -150,6 +185,9 @@ fun PhoneApp(client: BridgeClient) {
             onRetryLoad = loadSessions,
             onCreate = createSession,
             onOpen = { openSession = it },
+            onRequestDelete = requestDelete,
+            onConfirmDelete = confirmDelete,
+            onCancelDelete = cancelDelete,
         )
     }
 }
@@ -162,7 +200,40 @@ private fun PhoneSessionsScreen(
     onRetryLoad: () -> Unit,
     onCreate: () -> Unit,
     onOpen: (Session) -> Unit,
+    onRequestDelete: (Session) -> Unit,
+    onConfirmDelete: () -> Unit,
+    onCancelDelete: () -> Unit,
 ) {
+    val pendingDelete = state.find(state.pendingDeleteId)
+    if (pendingDelete != null) {
+        AlertDialog(
+            onDismissRequest = onCancelDelete,
+            title = {
+                Text(
+                    "Delete session?",
+                    style = AeTheme.type.title,
+                    color = AeTheme.colors.ink,
+                )
+            },
+            text = {
+                Text(
+                    "\"${pendingDelete.title.ifBlank { "(untitled)" }}\" and its history will be deleted.",
+                    style = AeTheme.type.body,
+                    color = AeTheme.colors.inkMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirmDelete) {
+                    Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelDelete) {
+                    Text("Cancel", style = AeTheme.type.label)
+                }
+            },
+        )
+    }
     val status = ConnectionStatus.of(
         bridgeStatus(checking = state.loading, unreachable = state.unreachable),
         vpnConnected,
@@ -264,6 +335,13 @@ private fun PhoneSessionsScreen(
                             createError?.let { error ->
                                 ErrorRow(message = error, onClick = onCreate)
                             }
+                            state.deleteError?.let { error ->
+                                Text(
+                                    error,
+                                    style = AeTheme.type.body,
+                                    color = AeTheme.colors.danger,
+                                )
+                            }
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
@@ -272,7 +350,12 @@ private fun PhoneSessionsScreen(
                                     NewSessionRow(onClick = onCreate)
                                 }
                                 items(sessions, key = { it.id }) { session ->
-                                    SessionRow(session = session, onClick = { onOpen(session) })
+                                    SessionRow(
+                                        session = session,
+                                        deleting = state.deletingSessionId != null,
+                                        onClick = { onOpen(session) },
+                                        onDelete = { onRequestDelete(session) },
+                                    )
                                 }
                             }
                         }
@@ -363,7 +446,12 @@ private fun NewSessionRow(onClick: () -> Unit) {
 }
 
 @Composable
-private fun SessionRow(session: Session, onClick: () -> Unit) {
+private fun SessionRow(
+    session: Session,
+    deleting: Boolean,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -404,6 +492,9 @@ private fun SessionRow(session: Session, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            TextButton(onClick = onDelete, enabled = !deleting) {
+                Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
             }
         }
     }

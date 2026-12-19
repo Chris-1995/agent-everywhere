@@ -21,6 +21,9 @@ data class CarSessionsState(
     val error: String? = null,
     val creating: Boolean = false,
     val createError: String? = null,
+    val pendingDelete: Session? = null,
+    val deleting: Boolean = false,
+    val deleteError: String? = null,
 ) {
     val createDirectly: Boolean
         get() = loaded &&
@@ -65,5 +68,31 @@ data class CarSessionsState(
         creating = false,
         createError = null,
         unreachable = false,
+    )
+
+    fun requestDelete(session: Session): CarSessionsState =
+        copy(pendingDelete = session, deleteError = null)
+
+    fun cancelDelete(): CarSessionsState =
+        copy(pendingDelete = null, deleteError = null)
+
+    fun startDelete(): CarSessionsState = copy(
+        deleting = true,
+        deleteError = null,
+        unreachable = false,
+    )
+
+    fun deleted(sessionId: String): CarSessionsState = copy(
+        sessions = sessions.orEmpty().filterNot { it.id == sessionId },
+        pendingDelete = null,
+        deleting = false,
+        deleteError = null,
+        unreachable = false,
+    )
+
+    fun deleteFailed(message: String, unreachable: Boolean = false): CarSessionsState = copy(
+        deleting = false,
+        deleteError = if (unreachable) null else message,
+        unreachable = unreachable,
     )
 }

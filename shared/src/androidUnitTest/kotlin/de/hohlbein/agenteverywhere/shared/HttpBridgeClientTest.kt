@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.json.JSONObject
 
 private data class RecordedRequest(
@@ -155,6 +156,53 @@ class HttpBridgeClientTest {
         assertEquals("https://example.test/page", sessions[0].page)
         assertEquals(SessionKind.WORK, sessions[0].kind)
         assertEquals(null, sessions[1].page)
+    }
+
+    @Test
+    fun deleteSessionCallsDeleteAndReturnsTrue() = withStub(
+        body = """{"deleted":true}""",
+    ) { stub ->
+        val deleted = HttpBridgeClient(stub.url).deleteSession("ses_one")
+
+        assertTrue(deleted)
+        val request = stub.requests.single()
+        assertEquals("DELETE", request.method)
+        assertEquals("/sessions/ses_one", request.path)
+    }
+
+    @Test
+    fun deleteSessionReturnsFalseFor404() = withStub(
+        status = 404,
+        body = """{"deleted":false}""",
+    ) { stub ->
+        val deleted = HttpBridgeClient(stub.url).deleteSession("ses_gone")
+
+        assertFalse(deleted)
+        assertEquals("DELETE", stub.requests.single().method)
+    }
+
+    @Test
+    fun deleteSessionMapsNon2xxErrorText() = withStub(
+        status = 502,
+        body = """{"error":"opencode unavailable"}""",
+    ) { stub ->
+        val error = assertFailsWith<BridgeResponseException> {
+            HttpBridgeClient(stub.url).deleteSession("ses_one")
+        }
+
+        assertEquals(502, error.status)
+        assertEquals("opencode unavailable", error.message)
+    }
+
+    @Test
+    fun deleteSessionKeepsTransportFailuresAsIoException() {
+        val socket = ServerSocket(0)
+        val port = socket.localPort
+        socket.close()
+
+        assertFailsWith<IOException> {
+            HttpBridgeClient("http://127.0.0.1:$port").deleteSession("ses_one")
+        }
     }
 
     @Test

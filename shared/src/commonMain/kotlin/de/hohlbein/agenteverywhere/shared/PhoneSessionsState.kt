@@ -16,6 +16,9 @@ data class PhoneSessionsState(
     val openedSessionId: String? = null,
     val loaded: Boolean = false,
     val unreachable: Boolean = false,
+    val pendingDeleteId: String? = null,
+    val deletingSessionId: String? = null,
+    val deleteError: String? = null,
 ) {
     val hasNewSessionRow: Boolean get() = !sessions.isNullOrEmpty()
 
@@ -69,6 +72,32 @@ data class PhoneSessionsState(
 
     fun openedSessionHandled(): PhoneSessionsState =
         copy(openedSessionId = null)
+
+    fun requestDelete(sessionId: String): PhoneSessionsState =
+        copy(pendingDeleteId = sessionId, deleteError = null)
+
+    fun cancelDelete(): PhoneSessionsState =
+        copy(pendingDeleteId = null)
+
+    fun startDelete(sessionId: String): PhoneSessionsState = copy(
+        pendingDeleteId = null,
+        deletingSessionId = sessionId,
+        deleteError = null,
+        unreachable = false,
+    )
+
+    fun deleted(sessionId: String): PhoneSessionsState = copy(
+        sessions = sessions?.filterNot { it.id == sessionId },
+        deletingSessionId = null,
+        deleteError = null,
+        unreachable = false,
+    )
+
+    fun deleteFailed(message: String, unreachable: Boolean = false): PhoneSessionsState = copy(
+        deletingSessionId = null,
+        deleteError = if (unreachable) null else message,
+        unreachable = unreachable,
+    )
 
     fun find(sessionId: String?): Session? =
         sessions?.firstOrNull { it.id == sessionId }

@@ -229,6 +229,69 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun deleteWaitsForConfirmationAndCanBeCancelled() {
+        val loaded = PhoneSessionsState().loaded(listOf(existing))
+
+        val requested = loaded.requestDelete("ses_one")
+        assertEquals("ses_one", requested.pendingDeleteId)
+        assertNull(requested.deletingSessionId)
+        assertEquals(listOf("ses_one"), requested.sessions!!.map { it.id })
+
+        val cancelled = requested.cancelDelete()
+        assertNull(cancelled.pendingDeleteId)
+        assertNull(cancelled.deleteError)
+
+        val deleting = requested.startDelete("ses_one")
+        assertNull(deleting.pendingDeleteId)
+        assertEquals("ses_one", deleting.deletingSessionId)
+        assertFalse(deleting.unreachable)
+    }
+
+    @Test
+    fun deletedSessionIsRemovedAndClearsDeleting() {
+        val state = PhoneSessionsState().loaded(listOf(existing, Session("ses_two", "Park")))
+            .requestDelete("ses_one")
+            .startDelete("ses_one")
+            .deleted("ses_one")
+
+        assertEquals(listOf("ses_two"), state.sessions!!.map { it.id })
+        assertNull(state.pendingDeleteId)
+        assertNull(state.deletingSessionId)
+        assertNull(state.deleteError)
+    }
+
+    @Test
+    fun deleteFailureKeepsTheListAndShowsTheError() {
+        val state = PhoneSessionsState().loaded(listOf(existing))
+            .requestDelete("ses_one")
+            .startDelete("ses_one")
+            .deleteFailed("model unavailable")
+
+        assertEquals(listOf("ses_one"), state.sessions!!.map { it.id })
+        assertNull(state.deletingSessionId)
+        assertEquals("model unavailable", state.deleteError)
+        assertFalse(state.unreachable)
+
+        val unreachable = state.startDelete("ses_one").deleteFailed("timeout", unreachable = true)
+        assertTrue(unreachable.unreachable)
+        assertNull(unreachable.deleteError)
+        assertTrue(shouldReloadOnVpnReconnect(true, unreachable.loaded, unreachable.unreachable))
+    }
+
+    @Test
+    fun deletingTheOnlySessionReloadsEmptyAndCreatesAgain() {
+        val deleted = PhoneSessionsState().loaded(listOf(existing))
+            .requestDelete("ses_one")
+            .startDelete("ses_one")
+            .deleted("ses_one")
+        assertEquals(emptyList<Session>(), deleted.sessions)
+
+        val reloaded = deleted.startLoad().loaded(emptyList())
+
+        assertTrue(reloaded.createDirectly)
+    }
+
+    @Test
     fun previewTakesTheNewestNonBlankMessage() {
         val messages = listOf(
             Message("user", "First", 1),

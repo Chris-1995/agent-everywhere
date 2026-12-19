@@ -304,6 +304,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   to `Closed`, other failures to `Failed("Could not load the card")` or `Open.error`.
   `app` declares `kotlinx-coroutines-android:1.9.0` directly.
 
+## Session delete (#51)
+
+- `BridgeClient.deleteSession(sessionId): Boolean` calls `DELETE /sessions/<id>`; `HttpBridgeClient`
+  returns `true` on 2xx, `false` on 404 (already gone), maps other non-2xx to
+  `BridgeResponseException` and transport failures to `IOException`.
+- Phone: `PhoneSessionsState` holds `pendingDeleteId` / `deletingSessionId` / `deleteError`
+  (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
+  has a `Delete` button; tapping asks in an `AlertDialog` before the call. After success the
+  row is removed and the list reloads, so deleting the only session triggers the existing
+  empty-list create rule.
+- Car: each `ConversationItem` gets one `Delete` action (trash icon `ic_delete`, danger tint)
+  that opens `buildDeleteConfirmationTemplate` (`Delete` / `Cancel` rows, optional error row,
+  loading while deleting); `CarSessionsState` holds `pendingDelete` / `deleting` /
+  `deleteError`. Confirming deletes through the client, clears the confirmation and reloads
+  the list (empty list creates directly as before). Deleting a decision-kind session goes
+  through the same confirmation.
+
 ## Build and test
 
 - The Pi cannot build Android; GitHub Actions does (#6). Workflow

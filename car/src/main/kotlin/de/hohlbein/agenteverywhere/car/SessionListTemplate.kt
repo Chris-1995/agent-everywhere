@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.car.app.messaging.model.CarMessage
 import androidx.car.app.messaging.model.ConversationCallback
 import androidx.car.app.messaging.model.ConversationItem
+import androidx.car.app.model.Action
 import androidx.car.app.model.CarText
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
@@ -14,6 +15,7 @@ import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 
 private const val SESSIONS_TITLE = "Sessions"
 private const val NEW_SESSION_TITLE = "New session"
+private const val DELETE_TITLE = "Delete session?"
 
 internal sealed interface SessionSelection {
     data object Create : SessionSelection
@@ -52,6 +54,7 @@ fun buildSessionListTemplate(
     createError: String? = null,
     onCreate: () -> Unit = {},
     onSelected: (BridgeSession) -> Unit = {},
+    onDelete: (BridgeSession) -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
     if (loading || creating) return loadingTemplate(SESSIONS_TITLE, status, context)
@@ -92,7 +95,7 @@ fun buildSessionListTemplate(
             offlineRows.forEach { addItem(it) }
             if (errorRow != null) addItem(errorRow)
             addItem(newSessionRow())
-            sessions.forEach { addItem(conversationItem(it, context)) }
+            sessions.forEach { addItem(conversationItem(it, context, onDelete)) }
         }
         .build()
     return ListTemplate.Builder()
@@ -101,12 +104,46 @@ fun buildSessionListTemplate(
         .build()
 }
 
+fun buildDeleteConfirmationTemplate(
+    session: BridgeSession,
+    deleting: Boolean = false,
+    error: String? = null,
+    status: ConnectionStatus = ConnectionStatus(),
+    onConfirm: () -> Unit = {},
+    onCancel: () -> Unit = {},
+    context: Context? = null,
+): ListTemplate {
+    if (deleting) return loadingTemplate(DELETE_TITLE, status, context)
+    val rows = mutableListOf<Row>()
+    rows += statusRows(status)
+    rows += Row.Builder().setTitle(sessionTitle(session.title)).build()
+    if (error != null) rows += Row.Builder().setTitle(error).build()
+    rows += Row.Builder()
+        .setTitle("Delete")
+        .setOnClickListener { onConfirm() }
+        .build()
+    rows += Row.Builder()
+        .setTitle("Cancel")
+        .setOnClickListener { onCancel() }
+        .build()
+    val list = ItemList.Builder()
+    rows.forEach { list.addItem(it) }
+    return ListTemplate.Builder()
+        .setHeader(statusHeader(DELETE_TITLE, status, context))
+        .setSingleList(list.build())
+        .build()
+}
+
 private fun newSessionRow(): Row =
     Row.Builder()
         .setTitle(NEW_SESSION_TITLE)
         .build()
 
-private fun conversationItem(session: BridgeSession, context: Context?): ConversationItem {
+private fun conversationItem(
+    session: BridgeSession,
+    context: Context?,
+    onDelete: (BridgeSession) -> Unit,
+): ConversationItem {
     val builder = ConversationItem.Builder(
         session.id,
         CarText.create(sessionTitle(session.title)),
@@ -116,6 +153,13 @@ private fun conversationItem(session: BridgeSession, context: Context?): Convers
     )
     if (context != null) {
         builder.setIcon(CarTheme.sessionIcon(context, session.kind))
+        builder.addAction(
+            Action.Builder()
+                .setIcon(CarTheme.icon(context, R.drawable.ic_delete, CarTheme.danger))
+                .setTitle("Delete")
+                .setOnClickListener { onDelete(session) }
+                .build(),
+        )
     }
     return builder.build()
 }

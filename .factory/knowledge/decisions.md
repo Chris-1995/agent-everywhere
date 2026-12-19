@@ -121,6 +121,12 @@ recognition, no cached answers.
   flags without replaying a failed send or decision; a retry shows checking while the
   load runs, and a decision card reload keeps the user's pending selections.
 
+- Session delete (#51, 2026-12-19): phone row delete and car `ConversationItem` action both
+  ask for confirmation first, including for sessions with an open decision card; the client
+  maps 404 to `false` (already gone) and other non-2xx to `BridgeResponseException`. After a
+  successful delete the list reloads and the existing empty-list rule creates a new session
+  when none is left. No bulk delete, no undo.
+
 - Phone session list (#49, 2026-12-19): the phone list mirrors the car load
   (`sessionsWithMessages(limit = 10, historyLimit = 5)`), keeps the bridge's newest-first
   order, shows the shared kind icon and a latest-message preview per row, reloads on
