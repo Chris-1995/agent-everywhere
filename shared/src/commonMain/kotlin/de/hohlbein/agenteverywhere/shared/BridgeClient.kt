@@ -10,6 +10,13 @@ fun Throwable.isBridgeUnreachable(): Boolean = this !is BridgeResponseException
 interface BridgeClient {
     fun sessions(limit: Int = 20): List<Session>
 
+    fun createSession(
+        title: String,
+        channel: String? = null,
+        device: String? = null,
+        agent: String = "general",
+    ): String
+
     fun history(sessionId: String, limit: Int = 5): List<Message>
 
     fun say(sessionId: String, text: String): Reply
