@@ -31,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.ui.AePrimaryButton
+import de.hohlbein.agenteverywhere.shared.ui.AeTheme
 
 @Composable
 fun DesktopSettingsScreen(
@@ -157,7 +159,7 @@ fun DesktopSettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DesktopPrimaryButton(
+                    AePrimaryButton(
                         label = "Save",
                         onClick = { onSave(DesktopSettings(bridgeUrl, channel)) },
                     )

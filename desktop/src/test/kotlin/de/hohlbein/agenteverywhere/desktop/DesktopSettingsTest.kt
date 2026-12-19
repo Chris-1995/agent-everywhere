@@ -43,4 +43,21 @@ class DesktopSettingsTest {
         assertEquals(DEFAULT_BRIDGE_URL, loaded.bridgeUrl)
         assertEquals(DEFAULT_DESKTOP_CHANNEL, loaded.channel)
     }
+
+    @Test
+    fun malformedUrlsFallBackToTheDefault() {
+        for (url in listOf("https://", "not a url", "ftp://example.test", "https:///path")) {
+            val normalized = DesktopSettings(bridgeUrl = url).normalized()
+            assertEquals(DEFAULT_BRIDGE_URL, normalized.bridgeUrl, url)
+        }
+    }
+
+    @Test
+    fun keepsAUsableBridgeUrl() {
+        val normalized = DesktopSettings(
+            bridgeUrl = " https://bridge.example.test:8445/ ",
+        ).normalized()
+
+        assertEquals("https://bridge.example.test:8445", normalized.bridgeUrl)
+    }
 }

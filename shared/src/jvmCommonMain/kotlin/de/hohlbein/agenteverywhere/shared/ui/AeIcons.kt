@@ -1,4 +1,4 @@
-package de.hohlbein.agenteverywhere.desktop
+package de.hohlbein.agenteverywhere.shared.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -14,7 +14,7 @@ import de.hohlbein.agenteverywhere.shared.StatusKind
 import de.hohlbein.agenteverywhere.shared.VpnStatus
 
 // Same paths as the vector drawables in shared/androidMain and design/agent-everywhere.
-object AeDesktopIcons {
+object AeIcons {
     private const val STROKE = 1.75f
 
     private fun icon(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =

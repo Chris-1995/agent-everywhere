@@ -1,4 +1,4 @@
-package de.hohlbein.agenteverywhere.desktop
+package de.hohlbein.agenteverywhere.shared.ui
 
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -28,7 +28,7 @@ import de.hohlbein.agenteverywhere.shared.VpnStatus
 import de.hohlbein.agenteverywhere.shared.statusTone
 
 @Composable
-fun DesktopStatusIndicators(status: ConnectionStatus, modifier: Modifier = Modifier) {
+fun AeStatusIndicators(status: ConnectionStatus, modifier: Modifier = Modifier) {
     val visible = StatusKind.entries.filter { kind ->
         when (kind) {
             StatusKind.BRIDGE -> status.bridge != BridgeStatus.CONNECTED
@@ -41,12 +41,12 @@ fun DesktopStatusIndicators(status: ConnectionStatus, modifier: Modifier = Modif
         horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        visible.forEach { kind -> StatusPill(kind, status) }
+        visible.forEach { kind -> AeStatusPill(kind, status) }
     }
 }
 
 @Composable
-private fun StatusPill(kind: StatusKind, status: ConnectionStatus) {
+private fun AeStatusPill(kind: StatusKind, status: ConnectionStatus) {
     val tone = statusTone(kind, status)
     val color = when (tone) {
         StatusTone.SUCCESS -> AeTheme.colors.success
@@ -60,7 +60,6 @@ private fun StatusPill(kind: StatusKind, status: ConnectionStatus) {
     }
     val label = when (kind) {
         StatusKind.BRIDGE -> status.bridgeLabel
-            ?: "Bridge checking".takeIf { status.bridgePulses }
         StatusKind.VPN -> status.vpnLabel
     }
     val checking = kind == StatusKind.BRIDGE && status.bridgePulses
@@ -93,8 +92,8 @@ private fun StatusPill(kind: StatusKind, status: ConnectionStatus) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = AeDesktopIcons.status(kind, status),
-                contentDescription = label,
+                imageVector = AeIcons.status(kind, status),
+                contentDescription = label ?: if (checking) "Bridge checking" else null,
                 modifier = Modifier
                     .size(DesignTokens.Spacing.Space4.dp)
                     .graphicsLayer { this.alpha = alpha },

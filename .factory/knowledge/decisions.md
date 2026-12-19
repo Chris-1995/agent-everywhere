@@ -151,11 +151,14 @@ recognition, no cached answers.
 
 - Desktop target (#53, 2026-12-19): a Compose Desktop module (`desktop`) uses the shared
   bridge client and state (`PhoneSessionsState`, `ChatState`, `PhoneChatUi`,
-  `DecisionPageState`, `ConnectionStatus`) with the notebook channel and design tokens;
-  the phone composables stay Android-bound (speech, WebView, notifications, drawables),
-  so desktop has its own thin renderer rather than a forked state or client. `shared`
-  adds a `jvm("desktop")` target and moves `HttpBridgeClient` plus the `ioDispatcher`
-  actual into `jvmCommonMain` so Android and desktop share one client. Desktop settings
-  persist bridge URL and channel in the user config directory; the channel is passed on
-  `createSession` and set on resume through the shared client; no desktop speech pipeline
-  yet.
+  `DecisionPageState`, `ConnectionStatus`) with the notebook channel and design tokens.
+  `shared` adds a `jvm("desktop")` target and moves `HttpBridgeClient`, the
+  `ioDispatcher` actual and the neutral Compose screens/theme/icons/status pills
+  (`shared/jvmCommonMain/.../ui/`) into `jvmCommonMain`; phone and desktop render the
+  same screens while Android-only pieces (speech, WebView, notifications, drawables,
+  VPN watcher) stay at the app edge. `SessionsFlow` and `DecisionPageFlow` in
+  `commonMain` hold the shared load/create/delete and card load/select/send flows, with
+  `commonTest` coverage. Desktop settings validate the bridge URL (http/https scheme and
+  host) and fall back to the default; the channel is passed on `createSession` and set
+  on resume through the shared client, and `bridge.py` preserves a stored device/feature
+  when a channel update omits them; no desktop speech pipeline yet.

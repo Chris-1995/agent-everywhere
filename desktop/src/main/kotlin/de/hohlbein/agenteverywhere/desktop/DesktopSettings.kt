@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.desktop
 
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -21,10 +22,20 @@ data class DesktopSettings(
     val channel: String = DEFAULT_DESKTOP_CHANNEL,
 ) {
     fun normalized(): DesktopSettings = copy(
-        bridgeUrl = bridgeUrl.trim().trimEnd('/').ifBlank { DEFAULT_BRIDGE_URL },
+        bridgeUrl = normalizeBridgeUrl(bridgeUrl),
         channel = channel.trim().takeIf { id -> DESKTOP_CHANNELS.any { it.id == id } }
             ?: DEFAULT_DESKTOP_CHANNEL,
     )
+}
+
+private fun normalizeBridgeUrl(raw: String): String {
+    val trimmed = raw.trim().trimEnd('/')
+    if (trimmed.isEmpty()) return DEFAULT_BRIDGE_URL
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return DEFAULT_BRIDGE_URL
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") return DEFAULT_BRIDGE_URL
+    if (uri.host.isNullOrBlank()) return DEFAULT_BRIDGE_URL
+    return trimmed
 }
 
 private fun defaultSettingsFile(): Path {

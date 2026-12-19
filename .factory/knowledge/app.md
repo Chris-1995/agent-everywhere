@@ -48,8 +48,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `StatusIcons.kt` (`statusIconRes(kind, status)`) over the moved `ic_status_*`
   drawables under `shared/src/androidMain/res/drawable/`.
 - `jvmCommonMain` (shared by `androidMain` and `desktopMain`): `HttpBridgeClient` with
-  `HttpURLConnection` and `org.json` (dependency `org.json:json:20240303`), and the
-  `Dispatchers.IO` actual; `androidUnitTest` and `desktopTest` also declare `org.json`.
+  `HttpURLConnection` and `org.json` (dependency `org.json:json:20240303`), the
+  `Dispatchers.IO` actual, and from #53 the shared Compose UI source set under
+  `shared/ui/`; `androidUnitTest` and `desktopTest` also declare `org.json`.
   timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
   calls `GET /sessions?limit=N`, `POST /sessions` with `{"title", "agent"}` plus non-null
   `channel` and `device`, `GET /sessions/<id>/history?limit=N`,
@@ -346,30 +347,44 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 - `desktop` is a Kotlin JVM module with `org.jetbrains.compose` and `kotlin("jvm")`
   (Compose Desktop 1.7.3, main class `de.hohlbein.agenteverywhere.desktop.MainKt`,
-  window 1040x760). It depends on `shared` and renders its own thin Compose screens
-  over the shared `HttpBridgeClient`, `PhoneSessionsState`, `ChatState`, `phoneChatUi`,
-  `DecisionPageState` and `ConnectionStatus`; no state or client logic is forked.
+  window 1040x760). It depends on `shared`; no state, client or screen logic is forked.
   `shared` exposes the JVM target as `jvm("desktop")`, and app/desktop share the JVM
   bridge client through `jvmCommonMain`.
-- The desktop renderer has the session list (new session, preview, kind icon, reload,
+- Shared Compose source set (`shared/src/jvmCommonMain/kotlin/de/hohlbein/agenteverywhere/
+  shared/ui/`, Compose deps only in `jvmCommonMain`) holds the neutral screens both
+  renderers call: `AgentEverywhereTheme` / `AeTheme`, `AeIcons`, `AeStatusIndicators`,
+  `AeSessionsScreen`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
+  `AeCenteredMessage`, `AeErrorRow`, `rememberReconnect` and `formatTime`. `app` and
+  `desktop` keep only platform wrappers: Android speech/mic, WebView page overlay,
+  notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
+  `desktop` passes `vpnConnected = true`. The shared screens use the shared design
+  tokens, session/status vector icons and chat/decision state.
+- Shared flows in `commonMain`: `SessionsFlow` owns load (including the queued-reload
+  stale-response loop), create (empty-list direct create with channel/device) and
+  delete confirmation for both phone and desktop; `DecisionPageFlow` owns card load,
+  selection and send, including reachability and failed-send recovery.
+  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths.
+- The desktop app has the session list (new session, preview, kind icon, reload,
   delete confirmation, empty-list direct create), chat (history, send, waiting spinner,
   errors, ready to retry a failed send), decision page (questions, options, hints,
   recommended marker, Send and Send and end), bridge status indicators and a settings
   screen. No speech pipeline yet (mic/camera/gestures later, `notebook` channel).
 - Settings: bridge URL and channel (`notebook` default, `phone`, `car`) persist to
   `$XDG_CONFIG_HOME/agent-everywhere/desktop.properties` (fallback
-  `~/.config/agent-everywhere/desktop.properties`); blank URL and unknown channel fall
+  `~/.config/agent-everywhere/desktop.properties`); blank URL, a URL without an
+  `http`/`https` scheme and host (for example `https://`) and unknown channel fall
   back to defaults. `createSession` gets the chosen channel and `device = "desktop"`,
-  and opening a session calls the shared `BridgeClient.setChannel` (`POST
-  /sessions/<id>/channel`; default no-op for clients that do not need it). Saving a new
-  bridge URL recreates the client and reloads.
+  and opening a session calls `BridgeClient.setChannel` (`POST /sessions/<id>/channel`;
+  default no-op for clients that do not need it). The bridge preserves a stored
+  `device` and `feature` when a channel update omits those keys (`bridge.py`
+  `set_channel`), so reopening a session does not clear them. Saving a new bridge URL
+  recreates the client and reloads.
 - Desktop has no Android VPN transport, so it calls `ConnectionStatus.of(..., true)`
-  and shows bridge `Bridge offline` / `Bridge checking` pills; `AeDesktopIcons`
-  reuses the same vector path data as the Android session and status drawables.
-  `Theme.kt` mirrors `app/Theme.kt` from the shared design tokens.
-- `DesktopSettingsTest` covers defaults, save/load round trip and normalization.
-  CI step `gradle :desktop:build :shared:desktopTest --no-daemon` builds desktop and
-  runs shared common tests on the JVM target.
+  and shows bridge `Bridge offline` / `Bridge checking` pills. `AeIcons` reuses the
+  same vector path data as the Android session and status drawables.
+- `DesktopSettingsTest` covers defaults, save/load round trip, URL validation and
+  normalization. CI step `gradle :desktop:build :shared:desktopTest --no-daemon` builds
+  desktop and runs shared common tests on the JVM target.
 
 ## Build and test
 

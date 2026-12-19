@@ -56,6 +56,23 @@ class ChannelProfileTest(unittest.TestCase):
             "ses_probe", {"channel": "notebook", "inputs": ["microphone"]})
         self.assertEqual(profile["inputs"], ["microphone"])
 
+    def test_channel_update_keeps_stored_device_and_feature(self):
+        self.bridge.set_channel(
+            "ses_probe",
+            {"channel": "notebook", "device": "desktop", "feature": "camera"},
+        )
+        profile = self.bridge.set_channel("ses_probe", {"channel": "notebook"})
+        self.assertEqual(profile["device"], "desktop")
+        self.assertEqual(profile["feature"], "camera")
+        card = self.bridge.context_card("ses_probe")
+        self.assertIn("device: desktop", card)
+        self.assertIn("feature: camera", card)
+
+        cleared = self.bridge.set_channel(
+            "ses_probe", {"channel": "notebook", "device": "", "feature": ""})
+        self.assertEqual(cleared["device"], "")
+        self.assertEqual(cleared["feature"], "")
+
 
 class ApiStatusTest(unittest.TestCase):
     def setUp(self):
