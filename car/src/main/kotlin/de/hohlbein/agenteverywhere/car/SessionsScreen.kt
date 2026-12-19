@@ -32,6 +32,7 @@ class SessionsScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var state = CarSessionsState()
+    private var pendingReload = false
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch(Dispatchers.Main) {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) reload()
@@ -57,22 +58,38 @@ class SessionsScreen(
     }
 
     private fun reload() {
-        if (state.loading || state.creating || state.deleting) return
+        if (state.loading) {
+            pendingReload = true
+            return
+        }
+        if (state.creating || state.deleting) return
         state = state.loadStarted()
         scope.launch {
-            val result = runCatching {
-                client.sessionsWithMessages(limit = 10, historyLimit = 5)
-            }
-            withContext(Dispatchers.Main) {
-                result.onSuccess { sessions ->
-                    val next = state.loaded(sessions)
-                    state = next
-                    if (next.createDirectly) create() else invalidate()
-                }.onFailure {
-                    val unreachable = it.isBridgeUnreachable()
-                    state = state.loadFailed(it.message ?: FALLBACK_ERROR, unreachable)
-                    invalidate()
+            while (true) {
+                val result = runCatching {
+                    client.sessionsWithMessages(limit = 10, historyLimit = 5)
                 }
+                val reloadAgain = withContext(Dispatchers.Main) {
+                    // A reload queued during this fetch (for example after a delete) makes
+                    // this response stale, so discard it and fetch the list again.
+                    if (pendingReload) {
+                        pendingReload = false
+                        state = state.loadStarted()
+                        true
+                    } else {
+                        result.onSuccess { sessions ->
+                            val next = state.loaded(sessions)
+                            state = next
+                            if (next.createDirectly) create() else invalidate()
+                        }.onFailure {
+                            val unreachable = it.isBridgeUnreachable()
+                            state = state.loadFailed(it.message ?: FALLBACK_ERROR, unreachable)
+                            invalidate()
+                        }
+                        false
+                    }
+                }
+                if (!reloadAgain) break
             }
         }
     }

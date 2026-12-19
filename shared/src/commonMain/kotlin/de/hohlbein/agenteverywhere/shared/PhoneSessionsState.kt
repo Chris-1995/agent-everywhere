@@ -33,13 +33,20 @@ data class PhoneSessionsState(
             openedSessionId == null
 
     fun startLoad(): PhoneSessionsState =
-        copy(loading = true, loadError = null, createError = null, unreachable = false)
+        copy(
+            loading = true,
+            loadError = null,
+            createError = null,
+            deleteError = null,
+            unreachable = false,
+        )
 
     fun loaded(list: List<Session>): PhoneSessionsState = copy(
         sessions = list,
         loading = false,
         loadError = null,
         createError = null,
+        deleteError = null,
         loaded = true,
         unreachable = false,
     )

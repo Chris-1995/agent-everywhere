@@ -61,28 +61,41 @@ fun PhoneApp(client: BridgeClient) {
     var state by remember { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember { mutableStateOf<Session?>(null) }
     var loadInFlight by remember { mutableStateOf(false) }
+    var reloadPending by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val loadSessions: () -> Unit = {
-        if (!loadInFlight) {
+        if (loadInFlight) {
+            reloadPending = true
+        } else {
             loadInFlight = true
             state = state.startLoad()
             scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        client.sessionsWithMessages(limit = SESSION_LIMIT, historyLimit = HISTORY_LIMIT)
+                while (true) {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            client.sessionsWithMessages(limit = SESSION_LIMIT, historyLimit = HISTORY_LIMIT)
+                        }
                     }
+                    // A reload queued during this load (for example after a delete) makes this
+                    // response stale, so discard it and fetch the list again.
+                    if (reloadPending) {
+                        reloadPending = false
+                        state = state.startLoad()
+                        continue
+                    }
+                    state = result.fold(
+                        onSuccess = { state.loaded(it) },
+                        onFailure = {
+                            state.loadFailed(
+                                message = it.message ?: LOAD_ERROR,
+                                unreachable = it.isBridgeUnreachable(),
+                            )
+                        },
+                    )
+                    loadInFlight = false
+                    break
                 }
-                state = result.fold(
-                    onSuccess = { state.loaded(it) },
-                    onFailure = {
-                        state.loadFailed(
-                            message = it.message ?: LOAD_ERROR,
-                            unreachable = it.isBridgeUnreachable(),
-                        )
-                    },
-                )
-                loadInFlight = false
             }
         }
     }

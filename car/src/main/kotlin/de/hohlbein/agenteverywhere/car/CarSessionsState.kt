@@ -32,8 +32,13 @@ data class CarSessionsState(
             !creating &&
             createError == null
 
-    fun loadStarted(): CarSessionsState =
-        copy(loading = true, error = null, createError = null, unreachable = false)
+    fun loadStarted(): CarSessionsState = copy(
+        loading = true,
+        error = null,
+        createError = null,
+        deleteError = null,
+        unreachable = false,
+    )
 
     fun loaded(list: List<Session>): CarSessionsState = copy(
         sessions = list,
@@ -42,6 +47,7 @@ data class CarSessionsState(
         unreachable = false,
         error = null,
         createError = null,
+        deleteError = null,
     )
 
     fun loadFailed(message: String, unreachable: Boolean): CarSessionsState = copy(

@@ -125,7 +125,9 @@ recognition, no cached answers.
   ask for confirmation first, including for sessions with an open decision card; the client
   maps 404 to `false` (already gone) and other non-2xx to `BridgeResponseException`. After a
   successful delete the list reloads and the existing empty-list rule creates a new session
-  when none is left. No bulk delete, no undo.
+  when none is left. A reload requested during an in-flight load is queued, discards the
+  stale response and fetches again, so a deleted row cannot reappear; load start and list
+  completion clear any stale `deleteError`. No bulk delete, no undo.
 
 - Phone session list (#49, 2026-12-19): the phone list mirrors the car load
   (`sessionsWithMessages(limit = 10, historyLimit = 5)`), keeps the bridge's newest-first

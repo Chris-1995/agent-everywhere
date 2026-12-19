@@ -292,6 +292,21 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun reloadClearsAStaleDeleteError() {
+        val failed = PhoneSessionsState().loaded(listOf(existing))
+            .requestDelete("ses_one")
+            .startDelete("ses_one")
+            .deleteFailed("model unavailable")
+        assertEquals("model unavailable", failed.deleteError)
+
+        val reloading = failed.startLoad()
+        assertNull(reloading.deleteError)
+
+        val reloaded = failed.loaded(listOf(existing))
+        assertNull(reloaded.deleteError)
+    }
+
+    @Test
     fun previewTakesTheNewestNonBlankMessage() {
         val messages = listOf(
             Message("user", "First", 1),

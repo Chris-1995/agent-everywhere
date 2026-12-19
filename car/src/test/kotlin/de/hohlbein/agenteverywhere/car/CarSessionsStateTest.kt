@@ -241,4 +241,19 @@ class CarSessionsStateTest {
 
         assertTrue(state.createDirectly)
     }
+
+    @Test
+    fun reloadClearsAStaleDeleteError() {
+        val failed = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .requestDelete(existing)
+            .startDelete()
+            .deleteFailed("model unavailable")
+        assertEquals("model unavailable", failed.deleteError)
+
+        val reloading = failed.loadStarted()
+        assertNull(reloading.deleteError)
+
+        val reloaded = failed.loaded(listOf(existing))
+        assertNull(reloaded.deleteError)
+    }
 }

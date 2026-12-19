@@ -313,13 +313,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
   has a `Delete` button; tapping asks in an `AlertDialog` before the call. After success the
   row is removed and the list reloads, so deleting the only session triggers the existing
-  empty-list create rule.
+  empty-list create rule. A reload requested while a load is in flight is queued and the
+  in-flight response is discarded as stale, so a deleted row cannot come back; both
+  `startLoad` and `loaded` clear a stale `deleteError`.
 - Car: each `ConversationItem` gets one `Delete` action (trash icon `ic_delete`, danger tint)
   that opens `buildDeleteConfirmationTemplate` (`Delete` / `Cancel` rows, optional error row,
   loading while deleting); `CarSessionsState` holds `pendingDelete` / `deleting` /
   `deleteError`. Confirming deletes through the client, clears the confirmation and reloads
   the list (empty list creates directly as before). Deleting a decision-kind session goes
-  through the same confirmation.
+  through the same confirmation. The car reload queues a fetch requested while one is in
+  flight and discards the stale response; `loadStarted` / `loaded` clear `deleteError`.
 
 ## Build and test
 
