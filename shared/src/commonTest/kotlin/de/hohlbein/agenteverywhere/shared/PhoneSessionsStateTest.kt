@@ -28,6 +28,33 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun failedReloadOfAnEmptyListShowsTheErrorInsteadOfCreating() {
+        val loading = PhoneSessionsState().loaded(emptyList()).startLoad()
+        assertTrue(loading.loading)
+        assertFalse(loading.createDirectly)
+
+        val failed = loading.loadFailed("HTTP 500")
+
+        assertEquals(emptyList(), failed.sessions)
+        assertEquals("HTTP 500", failed.loadError)
+        assertFalse(failed.loading)
+        assertFalse(failed.unreachable)
+        assertFalse(failed.createDirectly)
+    }
+
+    @Test
+    fun unreachableReloadOfAnEmptyListDoesNotCreateDirectly() {
+        val failed = PhoneSessionsState().loaded(emptyList())
+            .startLoad()
+            .loadFailed("Bridge down", unreachable = true)
+
+        assertEquals(emptyList(), failed.sessions)
+        assertNull(failed.loadError)
+        assertTrue(failed.unreachable)
+        assertFalse(failed.createDirectly)
+    }
+
+    @Test
     fun failedLoadDoesNotCreateDirectly() {
         val state = PhoneSessionsState().startLoad().loadFailed("Bridge offline")
 

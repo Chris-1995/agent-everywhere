@@ -210,7 +210,21 @@ private fun PhoneSessionsScreen(
                 } else if (state.creating) {
                     CreatingMessage()
                 } else if (sessions.isEmpty()) {
-                    if (createError != null || state.unreachable) {
+                    if (loadError != null) {
+                        CenteredMessage {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+                            ) {
+                                Text(
+                                    loadError,
+                                    style = AeTheme.type.body,
+                                    color = AeTheme.colors.danger,
+                                )
+                                PrimaryButton(label = "Retry", onClick = onRetryLoad)
+                            }
+                        }
+                    } else if (createError != null || state.unreachable) {
                         CenteredMessage {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -226,8 +240,10 @@ private fun PhoneSessionsScreen(
                                 PrimaryButton(label = "Retry", onClick = onCreate)
                             }
                         }
-                    } else {
+                    } else if (state.createDirectly) {
                         CreatingMessage()
+                    } else {
+                        CenteredMessage { CircularProgressIndicator() }
                     }
                 } else {
                     PullToRefreshBox(

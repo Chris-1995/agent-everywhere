@@ -245,7 +245,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   reloads the list so the title comes from opencode. The list reloads on return and by
   pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
-  and leaves the status indicator at `Bridge offline`); `createError` uses the same row. `DecisionPage` takes an optional `onBack` for the
+  and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
+  An empty list that failed to reload shows `loadError` with Retry for the load, and a
+  reload in progress shows a spinner instead of `Creating session`. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
