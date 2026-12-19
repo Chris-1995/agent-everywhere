@@ -172,6 +172,7 @@ fun PhoneChatScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(DesignTokens.Spacing.Space4.dp),
             verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
         ) {

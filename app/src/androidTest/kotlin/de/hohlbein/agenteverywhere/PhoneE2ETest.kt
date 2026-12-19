@@ -3,7 +3,7 @@ package de.hohlbein.agenteverywhere
 import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
+import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -22,8 +22,6 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
-import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
 import org.json.JSONObject
 import org.junit.After
@@ -335,14 +333,11 @@ class PhoneE2ETest {
 
     private fun screenshot(name: String) {
         compose.waitForIdle()
-        val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-            ?: return
-        val directory = InstrumentationRegistry.getInstrumentation().targetContext
-            .filesDir.resolve("screenshots")
-        if (!directory.exists()) directory.mkdirs()
-        FileOutputStream(File(directory, "$name.png")).use { output ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-        }
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val command = "mkdir -p /data/local/tmp/agenteverywhere-e2e && " +
+            "screencap -p /data/local/tmp/agenteverywhere-e2e/$name.png"
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+            .use { it.readBytes() }
     }
 
     private fun onNodeWithTag(tag: String) = compose.onNodeWithTag(tag)
