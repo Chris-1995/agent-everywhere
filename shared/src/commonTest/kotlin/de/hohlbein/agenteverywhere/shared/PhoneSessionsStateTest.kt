@@ -152,4 +152,38 @@ class PhoneSessionsStateTest {
         assertEquals("Treadmill question", state.find("ses_one")!!.title)
         assertFalse(state.sessions!!.any { it.title == "Voice session" })
     }
+
+    @Test
+    fun loadedSessionsKeepKindOrderAndMessages() {
+        val decision = Session(
+            "ses_decision",
+            "Pick a direction",
+            messages = listOf(
+                Message("user", "Which one?", 1),
+                Message("assistant", "Last night works", 2),
+            ),
+            kind = SessionKind.DECISION,
+        )
+        val work = Session("ses_work", "Work", kind = SessionKind.WORK)
+
+        val state = PhoneSessionsState().loaded(listOf(decision, work))
+
+        assertEquals(listOf("ses_decision", "ses_work"), state.sessions!!.map { it.id })
+        assertEquals(SessionKind.DECISION, state.sessions!!.first().kind)
+        assertEquals(SessionKind.WORK, state.sessions!!.last().kind)
+        assertEquals("Last night works", latestMessagePreview(decision.messages))
+        assertNull(latestMessagePreview(work.messages))
+    }
+
+    @Test
+    fun previewTakesTheNewestNonBlankMessage() {
+        val messages = listOf(
+            Message("user", "First", 1),
+            Message("assistant", "Latest answer", 2),
+            Message("user", "   ", 3),
+        )
+
+        assertEquals("Latest answer", latestMessagePreview(messages))
+        assertNull(latestMessagePreview(emptyList()))
+    }
 }

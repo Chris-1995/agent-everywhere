@@ -8,15 +8,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,20 +30,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.NO_MESSAGES_PREVIEW
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.iconRes
 import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
+import de.hohlbein.agenteverywhere.shared.latestMessagePreview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val PHONE_CHANNEL = "phone"
+private const val SESSION_LIMIT = 10
+private const val HISTORY_LIMIT = 5
 private const val LOAD_ERROR = "Could not load sessions"
 private const val CREATE_ERROR = "Could not create a session"
 
@@ -56,7 +67,9 @@ fun PhoneApp(client: BridgeClient) {
             state = state.startLoad()
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
-                    runCatching { client.sessions() }
+                    runCatching {
+                        client.sessionsWithMessages(limit = SESSION_LIMIT, historyLimit = HISTORY_LIMIT)
+                    }
                 }
                 state = result.fold(
                     onSuccess = { state.loaded(it) },
@@ -112,15 +125,24 @@ fun PhoneApp(client: BridgeClient) {
 
     val session = openSession
     if (session != null) {
-        PhoneChatScreen(
-            session = session,
-            client = client,
-            vpnConnected = vpnConnected,
-            onBack = {
-                openSession = null
-                loadSessions()
-            },
-        )
+        val backToList = {
+            openSession = null
+            loadSessions()
+        }
+        if (session.kind == SessionKind.DECISION) {
+            DecisionPage(
+                sessionId = session.id,
+                client = client,
+                onBack = backToList,
+            )
+        } else {
+            PhoneChatScreen(
+                session = session,
+                client = client,
+                vpnConnected = vpnConnected,
+                onBack = backToList,
+            )
+        }
     } else {
         PhoneSessionsScreen(
             state = state,
@@ -132,6 +154,7 @@ fun PhoneApp(client: BridgeClient) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PhoneSessionsScreen(
     state: PhoneSessionsState,
@@ -207,39 +230,45 @@ private fun PhoneSessionsScreen(
                         CreatingMessage()
                     }
                 } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(DesignTokens.Spacing.Space4.dp),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+                    PullToRefreshBox(
+                        isRefreshing = state.loading,
+                        onRefresh = onRetryLoad,
+                        modifier = Modifier.fillMaxSize(),
                     ) {
-                        Text("Sessions", style = AeTheme.type.title, color = AeTheme.colors.ink)
-                        createError?.let { error ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
-                            ) {
-                                Text(
-                                    error,
-                                    modifier = Modifier.weight(1f),
-                                    style = AeTheme.type.body,
-                                    color = AeTheme.colors.danger,
-                                )
-                                TextButton(onClick = onCreate) {
-                                    Text("Retry", style = AeTheme.type.label)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(DesignTokens.Spacing.Space4.dp),
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+                        ) {
+                            Text("Sessions", style = AeTheme.type.title, color = AeTheme.colors.ink)
+                            createError?.let { error ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                                ) {
+                                    Text(
+                                        error,
+                                        modifier = Modifier.weight(1f),
+                                        style = AeTheme.type.body,
+                                        color = AeTheme.colors.danger,
+                                    )
+                                    TextButton(onClick = onCreate) {
+                                        Text("Retry", style = AeTheme.type.label)
+                                    }
                                 }
                             }
-                        }
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
-                        ) {
-                            item {
-                                NewSessionRow(onClick = onCreate)
-                            }
-                            items(sessions, key = { it.id }) { session ->
-                                SessionRow(session = session, onClick = { onOpen(session) })
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                            ) {
+                                item {
+                                    NewSessionRow(onClick = onCreate)
+                                }
+                                items(sessions, key = { it.id }) { session ->
+                                    SessionRow(session = session, onClick = { onOpen(session) })
+                                }
                             }
                         }
                     }
@@ -319,15 +348,39 @@ private fun SessionRow(session: Session, onClick: () -> Unit) {
         color = AeTheme.colors.surfaceRaised,
         contentColor = AeTheme.colors.ink,
     ) {
-        Text(
-            session.title.ifBlank { "(untitled)" },
+        Row(
             modifier = Modifier.padding(
                 horizontal = DesignTokens.Spacing.Space4.dp,
                 vertical = DesignTokens.Spacing.Space3.dp,
             ),
-            style = AeTheme.type.body,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+        ) {
+            Icon(
+                painter = painterResource(session.kind.iconRes()),
+                contentDescription = session.kind.wire,
+                modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                tint = AeTheme.colors.inkMuted,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+            ) {
+                Text(
+                    session.title.ifBlank { "(untitled)" },
+                    style = AeTheme.type.label,
+                    color = AeTheme.colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    latestMessagePreview(session.messages) ?: NO_MESSAGES_PREVIEW,
+                    style = AeTheme.type.caption,
+                    color = AeTheme.colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
