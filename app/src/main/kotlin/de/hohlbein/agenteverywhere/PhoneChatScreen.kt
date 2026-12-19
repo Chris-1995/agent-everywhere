@@ -74,7 +74,6 @@ import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
-import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -99,6 +98,7 @@ fun PhoneChatScreen(
     val load: () -> Unit = {
         if (!loadInFlight) {
             loadInFlight = true
+            state.beginLoad()
             scope.launch {
                 state.load()
                 loadInFlight = false
@@ -112,23 +112,18 @@ fun PhoneChatScreen(
         load()
     }
 
-    var vpnInitialized by remember(session.id) { mutableStateOf(false) }
-    LaunchedEffect(session.id, vpnConnected) {
-        if (!vpnInitialized) {
-            vpnInitialized = true
-        } else if (
-            vpnConnected &&
-            shouldReloadOnVpnReconnect(true, state.loaded, state.unreachable)
-        ) {
-            load()
-        }
-    }
+    rememberVpnReconnect(
+        key = session.id,
+        vpnConnected = vpnConnected,
+        loaded = state.loaded,
+        unreachable = state.unreachable,
+    ) { load() }
 
-    val ui = remember(revision, input, session.page) {
+    val ui = remember(revision, loadInFlight, input, session.page) {
         phoneChatUi(state, input, session.page)
     }
     val status = ConnectionStatus.of(
-        bridgeStatus(checking = state.messages == null, unreachable = state.unreachable),
+        bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
         vpnConnected,
     )
     val speech = rememberSpeechInput { recognized ->

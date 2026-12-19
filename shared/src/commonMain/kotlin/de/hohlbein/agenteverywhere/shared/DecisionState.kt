@@ -34,6 +34,8 @@ class DecisionState(
     val canEnd: Boolean get() = !closed && !sending && currentAnswer != null
 
     suspend fun load() {
+        loading = true
+        unreachable = false
         val result = withContext(ioDispatcher) {
             runCatching { client.card(sessionId) }
         }

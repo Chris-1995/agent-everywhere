@@ -41,8 +41,18 @@ sealed interface DecisionPageState {
     }
 
     companion object {
-        fun loaded(card: DecisionCard?): DecisionPageState =
-            if (card == null || card.closed) Closed() else Open(card, card.answers)
+        fun loaded(
+            card: DecisionCard?,
+            selected: Map<String, String> = emptyMap(),
+        ): DecisionPageState {
+            if (card == null || card.closed) return Closed()
+            val kept = card.questions.mapNotNull { question ->
+                selected[question.id]
+                    ?.takeIf { optionId -> question.options.any { it.id == optionId } }
+                    ?.let { question.id to it }
+            }.toMap()
+            return Open(card, card.answers + kept)
+        }
     }
 }
 

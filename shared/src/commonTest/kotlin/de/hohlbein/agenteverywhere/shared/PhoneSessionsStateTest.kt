@@ -54,6 +54,21 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun retryAfterUnreachableFailureShowsChecking() {
+        val failed = PhoneSessionsState().startLoad()
+            .loadFailed("Bridge down", unreachable = true)
+
+        val retried = failed.startLoad()
+
+        assertFalse(retried.unreachable)
+        assertTrue(retried.loading)
+        assertEquals(
+            BridgeStatus.CHECKING,
+            bridgeStatus(checking = retried.loading, unreachable = retried.unreachable),
+        )
+    }
+
+    @Test
     fun unreachableCreateFailureKeepsTheListLoadedForAReload() {
         val failed = PhoneSessionsState().loaded(listOf(existing))
             .startCreate()

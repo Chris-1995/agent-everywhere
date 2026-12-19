@@ -272,9 +272,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   transport load failures leave `loadError` empty and the screen hides `createError`, so the
   status shows `Bridge offline`; HTTP failures keep their error row. `PhoneApp`, `PhoneChatScreen` and
   `DecisionPage` retry a failed load on VPN reconnect through the shared
-  `shouldReloadOnVpnReconnect` rule, clearing stale `unreachable` flags without replaying
-  a failed send or decision; chat's unreachable send and decision's failed send are
-  suppressed in favour of `Bridge offline`.
+  `shouldReloadOnVpnReconnect` rule through the one `rememberVpnReconnect` helper,
+  clearing stale `unreachable` flags when a retry starts (`startLoad`/`loadStarted`,
+  `ChatState.beginLoad`, `DecisionPage.load`) so the status shows checking, without
+  replaying a failed send or decision; chat's unreachable send and decision's failed send
+  are suppressed in favour of `Bridge offline`. `ChatState.reloading` keeps the checking
+  status and loading spinner during a reload. A decision reload merges the user's pending
+  `selected` map into `DecisionPageState.loaded(card, selected)` instead of dropping it.
 - First slice: the decision page rendered from the card, with "Send" and "Send and end".
   Option hints and the recommended option are shown; the button shows a spinner and is
   disabled while a request is in flight; a closed card (404) shows a short message.

@@ -15,11 +15,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,28 +35,45 @@ import de.hohlbein.agenteverywhere.shared.StatusTone
 import de.hohlbein.agenteverywhere.shared.VpnStatus
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import de.hohlbein.agenteverywhere.shared.isVpnConnected
+import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.statusIconRes
 import de.hohlbein.agenteverywhere.shared.statusTone
 import kotlinx.coroutines.launch
 
 // One persistent watcher for the phone screens; VPN changes arrive through the callback.
 @Composable
-fun rememberVpnConnection(onChanged: (Boolean) -> Unit = {}): Boolean {
+fun rememberVpnConnection(): Boolean {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val currentOnChanged by rememberUpdatedState(onChanged)
     var connected by remember { mutableStateOf(isVpnConnected(context)) }
     DisposableEffect(context) {
         val watcher = VpnWatcher(context) { value ->
-            scope.launch {
-                connected = value
-                currentOnChanged(value)
-            }
+            scope.launch { connected = value }
         }
         watcher.start()
         onDispose { watcher.stop() }
     }
     return connected
+}
+
+// One reconnect seam for the phone screens: after the first value, a reconnect runs the
+// shared retry rule instead of replaying a failed send or decision.
+@Composable
+fun rememberVpnReconnect(
+    key: Any? = Unit,
+    vpnConnected: Boolean,
+    loaded: Boolean,
+    unreachable: Boolean,
+    onReconnect: () -> Unit,
+) {
+    var initialized by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key, vpnConnected) {
+        if (!initialized) {
+            initialized = true
+        } else if (shouldReloadOnVpnReconnect(vpnConnected, loaded, unreachable)) {
+            onReconnect()
+        }
+    }
 }
 
 @Composable

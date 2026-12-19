@@ -44,7 +44,6 @@ import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
 import de.hohlbein.agenteverywhere.shared.send
-import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,7 +72,9 @@ fun DecisionPage(
                 unreachable = false
                 loadInFlight = false
             } else {
+                val keepSelected = (state as? DecisionPageState.Open)?.selected.orEmpty()
                 loading = true
+                unreachable = false
                 state = DecisionPageState.Loading
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
@@ -81,7 +82,7 @@ fun DecisionPage(
                     }
                     result.fold(
                         onSuccess = { card ->
-                            state = DecisionPageState.loaded(card)
+                            state = DecisionPageState.loaded(card, keepSelected)
                             loaded = true
                             unreachable = false
                         },
@@ -105,17 +106,12 @@ fun DecisionPage(
         load()
     }
 
-    var vpnInitialized by remember(sessionId) { mutableStateOf(false) }
-    LaunchedEffect(sessionId, vpnConnected) {
-        if (!vpnInitialized) {
-            vpnInitialized = true
-        } else if (
-            vpnConnected &&
-            shouldReloadOnVpnReconnect(true, loaded, unreachable)
-        ) {
-            load()
-        }
-    }
+    rememberVpnReconnect(
+        key = sessionId,
+        vpnConnected = vpnConnected,
+        loaded = loaded,
+        unreachable = unreachable,
+    ) { load() }
 
     val status = ConnectionStatus.of(
         bridgeStatus(checking = loading, unreachable = unreachable),

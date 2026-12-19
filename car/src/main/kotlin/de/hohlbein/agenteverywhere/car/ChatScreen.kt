@@ -80,7 +80,7 @@ class ChatScreen(
             kind = session.kind,
             context = carContext,
             status = ConnectionStatus.of(
-                bridgeStatus(checking = state.messages == null, unreachable = state.unreachable),
+                bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
                 vpn.connected,
             ),
         )

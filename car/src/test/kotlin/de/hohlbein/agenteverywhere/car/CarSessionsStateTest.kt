@@ -96,6 +96,17 @@ class CarSessionsStateTest {
     }
 
     @Test
+    fun startingAReloadClearsStaleUnreachable() {
+        val failed = CarSessionsState().loadStarted().loadFailed("timeout", unreachable = true)
+        assertTrue(failed.unreachable)
+
+        val reloading = failed.loadStarted()
+
+        assertFalse(reloading.unreachable)
+        assertTrue(reloading.loading)
+    }
+
+    @Test
     fun reachableHttpLoadFailureKeepsItsErrorAndDoesNotCreate() {
         val state = CarSessionsState().loadStarted()
             .loadFailed("model unavailable", unreachable = false)

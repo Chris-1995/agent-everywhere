@@ -35,7 +35,6 @@ import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
-import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -97,21 +96,14 @@ fun PhoneApp(client: BridgeClient) {
     }
 
     val vpnConnected = rememberVpnConnection()
+    rememberVpnReconnect(
+        vpnConnected = vpnConnected,
+        loaded = state.loaded,
+        unreachable = state.unreachable,
+    ) { loadSessions() }
 
     LaunchedEffect(Unit) {
         loadSessions()
-    }
-
-    var vpnInitialized by remember { mutableStateOf(false) }
-    LaunchedEffect(vpnConnected) {
-        if (!vpnInitialized) {
-            vpnInitialized = true
-        } else if (
-            vpnConnected &&
-            shouldReloadOnVpnReconnect(true, state.loaded, state.unreachable)
-        ) {
-            loadSessions()
-        }
     }
 
     LaunchedEffect(state.createDirectly) {

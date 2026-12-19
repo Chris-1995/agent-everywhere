@@ -118,4 +118,5 @@ recognition, no cached answers.
   `ConnectionStatus.of` (no VPN forces both offline). Transport-failed phone screens show
   the offline status instead of an error row; VPN reconnect runs the shared
   `shouldReloadOnVpnReconnect` rule to retry a failed load and clear stale unreachable
-  flags without replaying a failed send or decision.
+  flags without replaying a failed send or decision; a retry shows checking while the
+  load runs, and a decision card reload keeps the user's pending selections.
