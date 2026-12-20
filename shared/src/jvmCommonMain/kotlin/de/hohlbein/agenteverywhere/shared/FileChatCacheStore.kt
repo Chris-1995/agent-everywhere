@@ -13,13 +13,21 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
         if (!Files.exists(file)) return null
         return runCatching {
             val obj = JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
-            val messagesJson = obj.optJSONArray("messages") ?: JSONArray()
-            val messages = (0 until messagesJson.length()).mapNotNull { index ->
-                val item = messagesJson.optJSONObject(index) ?: return@mapNotNull null
+            val messagesJson = obj.optJSONArray("messages") ?: error("messages missing")
+            val messages = (0 until messagesJson.length()).map { index ->
+                val item = messagesJson.optJSONObject(index) ?: error("message not an object")
+                val role = item.opt("role") as? String ?: error("role missing")
+                val text = item.opt("text") as? String ?: error("text missing")
+                if (role.isBlank()) error("role blank")
+                val time = if (item.has("time")) {
+                    (item.opt("time") as? Number)?.toLong() ?: error("time invalid")
+                } else {
+                    0L
+                }
                 Message(
-                    role = item.optString("role"),
-                    text = item.optString("text"),
-                    time = item.optLong("time", 0L),
+                    role = role,
+                    text = text,
+                    time = time,
                     agent = item.optString("agent").takeIf { it.isNotBlank() },
                 )
             }

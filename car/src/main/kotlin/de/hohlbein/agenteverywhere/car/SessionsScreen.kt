@@ -8,6 +8,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
@@ -15,6 +16,7 @@ import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import de.hohlbein.agenteverywhere.shared.SessionKind
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,6 +35,9 @@ class SessionsScreen(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var state = CarSessionsState()
     private var pendingReload = false
+    private val chatCache by lazy {
+        FileChatCacheStore(File(carContext.filesDir, "chat-cache").toPath())
+    }
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch(Dispatchers.Main) {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) reload()
@@ -133,7 +138,11 @@ class SessionsScreen(
         state = state.startDelete()
         invalidate()
         scope.launch {
-            val result = runCatching { client.deleteSession(target.id) }
+            val result = runCatching {
+                client.deleteSession(target.id).also { deleted ->
+                    if (deleted) runCatching { chatCache.remove(target.id) }
+                }
+            }
             withContext(Dispatchers.Main) {
                 result.onSuccess {
                     state = state.deleted(target.id)

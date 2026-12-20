@@ -51,10 +51,31 @@ fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Mess
                     break
                 }
             }
-            if (matches) return cached.take(cachedStart) + incoming
+            if (matches) {
+                return dropDuplicates(
+                    cached.take(cachedStart),
+                    incoming.take(incomingStart),
+                ) + incoming
+            }
         }
     }
-    return cached + incoming
+    return dropDuplicates(cached, incoming) + incoming
+}
+
+/** Drops cached entries that the authoritative incoming tail repeats. */
+private fun dropDuplicates(cached: List<Message>, incoming: List<Message>): List<Message> {
+    if (cached.isEmpty() || incoming.isEmpty()) return cached
+    val remaining = incoming.groupingBy { messageKey(it) }.eachCount().toMutableMap()
+    return cached.filter { message ->
+        val key = messageKey(message)
+        val count = remaining[key] ?: 0
+        if (count > 0) {
+            remaining[key] = count - 1
+            false
+        } else {
+            true
+        }
+    }
 }
 
 /** Same turn; an assistant turn may also continue and replace its cached partial answer. */

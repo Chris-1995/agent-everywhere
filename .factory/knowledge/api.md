@@ -143,9 +143,13 @@ Existing routes:
 - Malformed requests return 400: non-object JSON bodies, invalid `Content-Length`,
   non-numeric `GET /sessions?limit=`, like the history route.
 - Chat history hash (#107): `GET /sessions/<id>/history/hash` returns
-  `{"hash": "<sha256>"}` over the latest fixed history window (`HISTORY_HASH_LIMIT`,
+  `{"hash": "<rolling>"}` over the latest fixed history window (`HISTORY_HASH_LIMIT`,
   1000 messages) of canonical full message JSON, so in-place assistant text/time updates
   (`content`, `time.completed`/`streamed`, same id and `time.created`) change the hash.
+  The hash is a double polynomial rolling hash over per-message SHA-256 digests, with
+  precomputed prefix hashes and powers, so checking one candidate window boundary costs
+  O(1); a hash miss on a 2000-message fetch scans the lookback without a multi-second
+  SHA-256 re-hash per boundary.
   `GET /sessions/<id>/history?after=<hash>&limit=N` hashes the same fixed window and
   returns `{"changed": false, "hash", "messages": []}` when the hash still matches,
   `{"changed": true, "hash", "reset": false, "messages": [...]}` with the full tail after

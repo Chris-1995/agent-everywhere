@@ -750,6 +750,37 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertFalse(unchanged["changed"])
             self.assertEqual(unchanged["messages"], [])
 
+    def test_history_hash_miss_on_long_session_checks_boundaries_fast(self):
+        messages = [
+            {"id": f"msg_{index}", "type": "user",
+             "payload": {"text": f"message {index}"},
+             "time": {"created": 1000 + index}}
+            for index in range(1200)
+        ]
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            limit = int(path.split("limit=")[1])
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": list(reversed(messages[-limit:]))}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            old_hash = first["hash"]
+            messages[1100]["payload"]["text"] = "changed in place"
+
+            started = time.monotonic()
+            code, after = self._get(
+                f"/sessions/ses_x/history?limit=10&after={old_hash}")
+            elapsed = time.monotonic() - started
+
+        self.assertEqual(code, 200)
+        self.assertTrue(after["changed"])
+        self.assertTrue(after["reset"])
+        self.assertEqual(len(after["messages"]), 10)
+        self.assertLess(elapsed, 2.0)
+
     def test_history_hash_changes_when_assistant_message_updates_in_place(self):
         messages = [{
             "id": "msg_a", "type": "assistant",

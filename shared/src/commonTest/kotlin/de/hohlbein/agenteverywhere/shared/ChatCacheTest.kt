@@ -152,6 +152,21 @@ class ChatCacheTest {
     }
 
     @Test
+    fun mergeDeduplicatesLocalTurnsAroundARemoteTurn() {
+        val older = Message("user", "Hello", 1)
+        val firstSend = Message("user", "First", 2)
+        val remote = Message("user", "Other device", 3)
+        val secondSend = Message("user", "Second", 4)
+
+        val merged = mergeChatMessages(
+            listOf(older, firstSend, secondSend),
+            listOf(firstSend, remote, secondSend),
+        )
+
+        assertEquals(listOf(older, firstSend, remote, secondSend), merged)
+    }
+
+    @Test
     fun storeRemovesASessionCache() {
         val store = MemoryChatCacheStore()
         store.save("ses_one", ChatCache("h1", listOf(Message("user", "Hi", 1))))

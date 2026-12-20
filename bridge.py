@@ -418,49 +418,76 @@ def _message_time(msg: dict):
     return ts.get("created") if isinstance(ts, dict) else ts
 
 
+_HASH_MOD = (1 << 61) - 1
+_HASH_BASES = (911382323, 972663749)
+
+
 def _history_fingerprint(msg) -> str:
     # Include the whole message so in-place updates (text, completed time,
     # streamed steps) change the hash even when id and time.created stay equal.
     return json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
-def _history_fingerprints(raw: list) -> list[bytes]:
-    return [_history_fingerprint(msg).encode("utf-8") for msg in raw]
+def _history_digest(msg) -> int:
+    fingerprint = _history_fingerprint(msg).encode("utf-8")
+    return int.from_bytes(hashlib.sha256(fingerprint).digest(), "big") % _HASH_MOD
 
 
-def _history_hash_range(fingerprints: list[bytes], start: int, end: int) -> str:
-    digest = hashlib.sha256()
-    for index in range(start, end):
-        digest.update(fingerprints[index])
-        digest.update(b"\n")
-    return digest.hexdigest()
+class _HistoryHashIndex:
+    """Polynomial prefix hashes over per-message digests: any window is O(1)."""
+
+    def __init__(self, raw: list):
+        self.length = len(raw)
+        digests = [_history_digest(msg) for msg in raw]
+        self.prefixes = []
+        self.powers = []
+        for base in _HASH_BASES:
+            prefix = [0] * (self.length + 1)
+            for index, digest in enumerate(digests):
+                prefix[index + 1] = (prefix[index] * base + digest) % _HASH_MOD
+            powers = [1] * (self.length + 1)
+            for index in range(1, self.length + 1):
+                powers[index] = powers[index - 1] * base % _HASH_MOD
+            self.prefixes.append(prefix)
+            self.powers.append(powers)
+
+    def range_hash(self, start: int, end: int) -> str:
+        span = end - start
+        parts = []
+        for prefix, powers in zip(self.prefixes, self.powers):
+            value = (prefix[end] - prefix[start] * powers[span]) % _HASH_MOD
+            parts.append(f"{value:016x}")
+        return "".join(parts)
+
+    def window_hash(self, limit: int = HISTORY_HASH_LIMIT) -> str:
+        return self.range_hash(max(0, self.length - limit), self.length)
 
 
 def history_hash(raw: list) -> str:
-    fingerprints = _history_fingerprints(raw)
-    return _history_hash_range(fingerprints, 0, len(fingerprints))
+    return _HistoryHashIndex(raw).range_hash(0, len(raw))
 
 
 def history_window_hash(raw: list) -> str:
     """Hash of the canonical latest window, shared by /history/hash and ?after."""
-    return history_hash(raw[-HISTORY_HASH_LIMIT:])
+    return _HistoryHashIndex(raw).window_hash()
 
 
-def _find_history_end(raw: list, after: str, truncated: bool) -> int | None:
+def _find_history_end(raw: list, after: str, truncated: bool,
+                      index: _HistoryHashIndex | None = None) -> int | None:
     """Index just past the cached history window that matches `after`.
 
     The canonical window slides once a session has more than HISTORY_HASH_LIMIT
     raw messages, so the cached hash is matched against windows ending at each
     newer boundary instead of only as a prefix from the fetched window start.
     """
-    fingerprints = _history_fingerprints(raw)
-    max_back = min(len(raw) - 1, HISTORY_HASH_LOOKBACK)
+    index = index or _HistoryHashIndex(raw)
+    max_back = min(index.length - 1, HISTORY_HASH_LOOKBACK)
     for back in range(1, max_back + 1):
-        end = len(raw) - back
+        end = index.length - back
         if truncated and end < HISTORY_HASH_LIMIT:
             break
         start = max(0, end - HISTORY_HASH_LIMIT)
-        if _history_hash_range(fingerprints, start, end) == after:
+        if index.range_hash(start, end) == after:
             return end
     return None
 
@@ -958,7 +985,8 @@ class Handler(BaseHTTPRequestHandler):
                 status, response, raw = history_window(parts[1], fetch_limit)
                 if status != 200:
                     return self._send(status, response)
-                current = history_window_hash(raw)
+                index = _HistoryHashIndex(raw)
+                current = index.window_hash()
                 if after and after == current:
                     return self._send(200, {
                         "changed": False,
@@ -968,7 +996,7 @@ class Handler(BaseHTTPRequestHandler):
                 end = None
                 if after:
                     end = _find_history_end(
-                        raw, after, truncated=len(raw) >= fetch_limit)
+                        raw, after, truncated=len(raw) >= fetch_limit, index=index)
                 if end is not None:
                     start = end
                     # Keep a joined assistant answer whole when the cached hash ends mid-answer.

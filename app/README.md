@@ -55,6 +55,8 @@ against the same HTTP connection.
 | `POST /sessions` | new session, title from the first sentence |
 | `POST /sessions/<id>/say` | send a sentence and wait for the answer |
 | `GET /sessions/<id>/history` | recent messages of a session |
+| `GET /sessions/<id>/history/hash` | hash of the session's latest fixed history window for cache comparison |
+| `GET /sessions/<id>/history?limit=N&after=<hash>` | `changed`, new hash and only the newer tail after that hash, or a `reset` window when the hash is unknown |
 | `POST /sessions/<id>/card` | store a decision card (agent side) |
 | `GET /sessions/<id>/card` | read the decision card (gzip on request) |
 | `POST /sessions/<id>/decision` | answer a question on the card; `end` closes it |

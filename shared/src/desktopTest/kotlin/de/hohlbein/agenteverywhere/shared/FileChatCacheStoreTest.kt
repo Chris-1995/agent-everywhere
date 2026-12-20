@@ -58,6 +58,28 @@ class FileChatCacheStoreTest {
     }
 
     @Test
+    fun structurallyCorruptFilesFallBackAsMissingCache() {
+        val dir = Files.createTempDirectory("chat-cache-test")
+        try {
+            val bodies = listOf(
+                """{"hash":"h1"}""",
+                """{"hash":"h1","messages":{}}""",
+                """{"hash":"h1","messages":[{"role":"user"}]}""",
+                """{"hash":"h1","messages":[{"text":"Hello","time":1}]}""",
+                """{"hash":"h1","messages":[{"role":"user","text":"Hello","time":"bad"}]}""",
+            )
+            bodies.forEach { body ->
+                Files.createDirectories(dir)
+                Files.writeString(sessionFile(dir, "ses_one"), body)
+
+                assertNull(FileChatCacheStore(dir).load("ses_one"), body)
+            }
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
     fun removeDeletesTheCacheFile() {
         val dir = Files.createTempDirectory("chat-cache-test")
         try {

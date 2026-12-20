@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -126,6 +127,17 @@ fun AeChatScreen(
     val ui = remember(state, messages, revision, loadInFlight, input, page) {
         phoneChatUi(messages, state, input, page)
     }
+    val listState = rememberLazyListState()
+    val lastItemIndex = when {
+        ui.messages.isNotEmpty() -> ui.messages.lastIndex + if (ui.waiting) 1 else 0
+        ui.waiting -> 0
+        else -> null
+    }
+    LaunchedEffect(session.id, ui.loading, ui.messages, ui.waiting, lastItemIndex) {
+        if (!ui.loading) {
+            lastItemIndex?.let { listState.scrollToItem(it) }
+        }
+    }
     val status = ConnectionStatus.of(
         bridgeStatus(
             checking = state.messages == null || state.reloading,
@@ -211,6 +223,7 @@ fun AeChatScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().weight(1f),
+                        state = listState,
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                     ) {
                         if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {

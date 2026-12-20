@@ -568,6 +568,47 @@ class ChatStateTest {
     }
 
     @Test
+    fun twoSendsAroundARemoteTurnReopenWithoutDuplicatingTheFirstSend() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val firstUser = Message("user", "First", 2)
+        val firstAnswer = Message("assistant", "First answer", 3)
+        val remote = Message("user", "Other device", 4)
+        val secondUser = Message("user", "Second", 5)
+        val secondAnswer = Message("assistant", "Second answer", 6)
+        val store = MemoryChatCacheStore(
+            mapOf("ses_one" to ChatCache("hash-1", listOf(hello))),
+        )
+        val client = ChatFakeBridgeClient(
+            hashResult = { "hash-2" },
+            updateResult = { _, after ->
+                assertEquals("hash-1", after)
+                HistoryUpdate(
+                    changed = true,
+                    hash = "hash-2",
+                    messages = listOf(firstUser, firstAnswer, remote, secondUser, secondAnswer),
+                )
+            },
+            sayResult = { text ->
+                if (text == "First") {
+                    Reply("First answer", firstUser, 3)
+                } else {
+                    Reply("Second answer", secondUser, 6)
+                }
+            },
+        )
+        val state = ChatState(client, "ses_one", store)
+
+        state.send("First")
+        state.send("Second")
+        state.load()
+
+        assertEquals(
+            listOf(hello, firstUser, firstAnswer, remote, secondUser, secondAnswer),
+            state.messages,
+        )
+    }
+
+    @Test
     fun sendWithoutCacheSkipsTheHashAndHistoryRequests() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },

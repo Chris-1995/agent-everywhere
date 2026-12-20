@@ -85,6 +85,17 @@ Sending, answering a decision or deleting a session invalidates both entries of 
 session; a late older response cannot overwrite a newer cache entry or refill an
 invalidated one.
 
+Chats opened on the phone keep every loaded message and the bridge history hash in a
+per-session local cache (`filesDir/chat-cache`), so a long chat opens immediately with
+its cached messages, including older pages scrolled back to, scrolled to the newest
+message. `GET /sessions/<id>/history/hash` returns a hash of the session's latest fixed
+history window (a rolling hash over full message JSON, so in-place assistant updates
+change it); when the cached hash still matches, the app makes no history call. When it
+changed, `GET /sessions/<id>/history?limit=N&after=<hash>` returns the new hash and only
+the newer tail after the cached window, or a `reset` window when the hash is unknown.
+Deleting a session from the phone or the car removes its cache file; a corrupt cache or
+a failed refresh falls back to loading from the bridge.
+
 ## Building blocks
 
 | Block | Where | Language |

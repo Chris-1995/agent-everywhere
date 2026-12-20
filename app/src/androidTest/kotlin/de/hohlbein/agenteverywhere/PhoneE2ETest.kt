@@ -893,6 +893,58 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun cachedLongChat_reopensAtNewestMessage_andShowsNewTail() {
+        val messages = (1..30).flatMap { index ->
+            listOf(
+                FakeMessage("user", "Long question $index", 1_000L * (index * 2 - 1)),
+                FakeMessage("assistant", "Long answer $index", 1_000L * (index * 2)),
+            )
+        }.toMutableList()
+        server.addSession(
+            FakeSession(id = "cache-long", title = "Long cached chat", messages = messages),
+        )
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = File(context.filesDir, "chat-cache")
+
+        launchActivity()
+        waitForTag("session_row_cache-long")
+        onNodeWithTag("session_row_cache-long").performClick()
+        waitForTag("chat_input")
+        waitForText("Long answer 30")
+        onNodeWithText("Long answer 30").assertIsDisplayed()
+        waitUntil { cacheDir.listFiles()?.isNotEmpty() == true }
+
+        scenario?.close()
+        scenario = null
+        server.requests.clear()
+
+        launchActivity(sessionId = "cache-long", title = "Long cached chat", kind = "general")
+        waitForTag("chat_input")
+        waitForText("Long answer 30")
+        onNodeWithText("Long answer 30").assertIsDisplayed()
+        waitUntil {
+            server.requests.any { it.path == "/sessions/cache-long/history/hash" }
+        }
+        waitUntil { !hasText("Bridge checking") }
+        assertFalse(
+            server.requests.any { it.method == "GET" && it.path == "/sessions/cache-long/history" },
+        )
+        assertEquals(1, compose.onAllNodesWithText("Long answer 30").fetchSemanticsNodes().size)
+
+        scenario?.close()
+        scenario = null
+        messages.add(FakeMessage("assistant", "Brand new answer", 99_000L))
+        server.requests.clear()
+
+        launchActivity(sessionId = "cache-long", title = "Long cached chat", kind = "general")
+        waitForTag("chat_input")
+        waitForText("Brand new answer")
+        onNodeWithText("Brand new answer").assertIsDisplayed()
+        assertEquals(1, compose.onAllNodesWithText("Brand new answer").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("Long answer 30").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun notificationIntent_opensChat_andNewIntentSwitchesToDecision() {
         server.addSession(FakeSession(id = "chat-1", title = "Deep_linked_chat"))
         server.addSession(FakeSession(id = "decision-1", title = "Deep_linked_decision", kind = "decision"))
