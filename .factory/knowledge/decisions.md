@@ -30,6 +30,8 @@ recognition, no cached answers.
   on a normal head unit; "Unknown sources" does not apply to them. The car icon needs the
   Play internal testing track (signed with the fixed keystore) or a developer head unit
   (AAWireless developer mode / Desktop Head Unit). See `docs/operations.md`.
+- E10 chosen path (2026-12-20): Google Play internal testing track; the workflow builds the
+  signed release AAB with API 36, the owner sets up the Play Console account and app.
 - E11: Gestures later; the card keeps an empty feature field.
 - E12: Project knowledge lives in the repository (`docs/` plus the MCP search in `tools/mcp/`).
 - E13: MIT license.

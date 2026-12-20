@@ -479,6 +479,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   apps). The car launcher icon needs an install through the Play internal testing track or
   a developer head unit (AAWireless developer mode / Desktop Head Unit); the manifest and
   APK are already correct.
+- Play internal testing build (2026-12-20): `targetSdk` and `compileSdk` 36 for all Android
+  modules, AGP 8.9.3 with Gradle 8.11.1. The workflow builds `:app:bundleRelease` signed
+  with the fixed keystore and uploads artifact `agent-everywhere-release`
+  (`app/build/outputs/bundle/release/*.aab`); `versionCode` is
+  `github.run_number * 1000 + github.run_attempt`. Console steps (personal Play account,
+  app, Android Auto form factor, Play App Signing, internal testing email list, opt-in
+  link, install from Play Store) are in `docs/operations.md`.
 - Gradle config notes: app manifest uses built-in theme, no launcher icon resources; car
   library manifest merges the `CarAppService`, category MESSAGING, minCarApiLevel 7 and
   `res/xml/automotive_app_desc.xml` into the phone APK.

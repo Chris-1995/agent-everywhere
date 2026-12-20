@@ -63,7 +63,9 @@ documents that the option does not apply to apps built with the Car App Library
 the Play internal testing track (Play Console account, signed with the same fixed keystore;
 templated messaging apps are allowed on internal and closed testing tracks) or a developer
 head unit (AAWireless in developer mode; Desktop Head Unit for tests on the computer). See
-`operations.md`, "Android Auto launcher". Play Store for everyone later.
+`operations.md`, "Android Auto launcher". Chosen on 2026-12-20: the Play internal testing
+track. The repo builds the signed release AAB with API 36 and documents the console steps;
+the owner sets up the Play Console account and app. Play Store for everyone later.
 
 ## E11 · Gestures later (29.11.2026)
 
