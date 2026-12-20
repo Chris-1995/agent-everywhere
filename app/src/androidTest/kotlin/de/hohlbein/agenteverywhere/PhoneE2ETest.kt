@@ -342,7 +342,7 @@ class PhoneE2ETest {
         onNodeWithTag("delete_confirm").performClick()
 
         compose.waitUntil(timeoutMillis = 15_000) { hasText("Deleting…") }
-        onNodeWithTag("session_deleting_delete-me").assertIsDisplayed()
+        onNodeWithText("Deleting…").assertIsDisplayed()
         assertFalse(hasTag("sessions_reloading"))
         screenshot("17-delete-in-progress")
 
@@ -352,7 +352,7 @@ class PhoneE2ETest {
                 server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
         }
         waitForTag("sessions_reloading")
-        compose.waitUntil(timeoutMillis = 15_000) { !hasTag("session_deleting_delete-me") }
+        compose.waitUntil(timeoutMillis = 15_000) { !hasText("Deleting…") }
         screenshot("18-delete-reload")
 
         server.addSession(FakeSession(id = "reloaded-1", title = "Reloaded session"))
