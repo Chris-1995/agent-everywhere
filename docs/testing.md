@@ -39,6 +39,7 @@ Cases in `PhoneE2ETest`:
 | `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title and opens its chat |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
+| `sessionLoadTiming_comparesLegacySerialWithAggregate` | Compares legacy serial list/history with the aggregate load and records emulator/phone timings to `session-load-timings.txt` |
 
 Run on a connected, unlocked phone or emulator with Android SDK and Gradle:
 
@@ -107,17 +108,30 @@ Baseline from the 2026-12-19 manual pass: about 13 s to the first useful rows on
 with `sessionsWithMessages(limit = 10, historyLimit = 5)`, which then made one
 `GET /sessions` request and ten serial `GET /sessions/<id>/history` calls.
 
-Bridge-side harness on the Pi (same Pi, mocked opencode latency fixed at 0.47 s per CLI
-call, ten sessions, five messages each):
+Bridge-side harness on the Pi (`python3 tools/session_load_timing.py`; same Pi, mocked
+opencode CLI latency fixed at 0.47 s per call, ten sessions, five messages each):
 
 | Path | Wall time |
 |---|---|
-| Old: `GET /sessions` + 10 serial `/history` calls | 5.2 s |
-| New: `GET /sessions?limit=10&history=5`, cold cache | 0.95 s |
-| New: same request, warm cache | 0.47 s |
+| Old: `GET /sessions` + 10 serial `/history` calls | 5.25 s |
+| New: `GET /sessions?limit=10&history=5`, cold cache | 0.96 s |
+| New: same request, warm cache | 0.48 s |
+
+`tests/test_project.py` runs the same harness with a shorter delay and asserts the
+aggregate path stays at least twice as fast as the legacy serial path, so the numbers can
+be checked without opencode running.
 
 The phone now makes the same single aggregate request, so the ten extra HTTPS round trips
-are gone too. The local harness measures the bridge only, not the phone; a comparable
-phone before/after measurement is still to be taken on the device or emulator (the Pi
-cannot build or attach one). The E2E test asserts that the list load sends exactly the
+are gone too. The instrumented E2E test
+`PhoneE2ETest.sessionLoadTiming_comparesLegacySerialWithAggregate` measures the same
+app-observed paths through the real `HttpBridgeClient` and loopback HTTP fake bridge with
+a 470 ms per-history delay (legacy list plus ten serial history calls, aggregate cold and
+warm), then launches the real activity and records time to the first useful row and until
+all ten previews are visible. It writes the measurements to logcat tag `SessionLoadTiming`
+and `/data/local/tmp/agenteverywhere-e2e/session-load-timings.txt`, which CI uploads inside
+`phone-e2e-results/screenshots`. On a connected phone the same test runs with
+`gradle :app:connectedDebugAndroidTest --no-daemon` and `adb pull
+/data/local/tmp/agenteverywhere-e2e`. No phone was attached to the Pi during this run, so
+the phone-hardware numbers are produced by that test on device/emulator rather than
+recorded here. The E2E list tests also assert that the list load sends exactly the
 aggregate query and no per-session `/history` request before a chat is opened.

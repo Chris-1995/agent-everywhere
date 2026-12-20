@@ -249,7 +249,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   in flight and discards the stale response, including a load that predates a successful
   session creation. Bridge preview cache invalidation and staleness rules are in `api.md`.
   The phone `PhoneE2ETest` asserts the list uses `limit=10&history=5` and makes no
-  per-session `/history` calls before a chat opens.
+  per-session `/history` calls before a chat opens. It also has
+  `sessionLoadTiming_comparesLegacySerialWithAggregate`, which measures legacy serial vs
+  aggregate cold/warm through the real client and loopback fake bridge (470 ms per-history
+  delay) plus UI cold time to first row and all previews, and writes
+  `session-load-timings.txt` to the E2E results directory.
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
   `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
   `client.sessionsWithMessages(limit = 10, historyLimit = 5)` like the car; with an empty
@@ -410,9 +414,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Seven tests cover list/chat/reply, waiting and failed send, decision
-  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
-  notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  options/buttons. Eight tests cover list/chat/reply, waiting and failed send, decision
+  selection/end, delete cancel/confirm, empty-list creation, list error/retry,
+  notification/deep-link intents and the legacy/aggregate load timing comparison. Tests
+  launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Workflow job `emulator-e2e`
   depends on `debug`,

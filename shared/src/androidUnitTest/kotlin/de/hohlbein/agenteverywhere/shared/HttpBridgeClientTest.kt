@@ -21,6 +21,7 @@ private data class RecordedRequest(
 private class BridgeStub(
     private val status: Int = 200,
     private val body: String = """{"id":"ses_new"}""",
+    private val routes: Map<String, Pair<Int, String>> = emptyMap(),
 ) {
     val requests = mutableListOf<RecordedRequest>()
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -28,16 +29,18 @@ private class BridgeStub(
 
     init {
         server.createContext("/") { exchange ->
-            val body = exchange.requestBody.bufferedReader().use { it.readText() }
-            requests += RecordedRequest(
+            val requestBody = exchange.requestBody.bufferedReader().use { it.readText() }
+            val request = RecordedRequest(
                 exchange.requestMethod,
                 exchange.requestURI.path,
-                body,
+                requestBody,
                 exchange.requestURI.rawQuery.orEmpty(),
             )
-            val bytes = this.body.toByteArray(Charsets.UTF_8)
+            requests += request
+            val (responseStatus, responseBody) = routes[request.path] ?: (status to this.body)
+            val bytes = responseBody.toByteArray(Charsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.sendResponseHeaders(responseStatus, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
         server.start()
@@ -49,9 +52,10 @@ private class BridgeStub(
 private fun <T> withStub(
     status: Int = 200,
     body: String = """{"id":"ses_new"}""",
+    routes: Map<String, Pair<Int, String>> = emptyMap(),
     block: (BridgeStub) -> T,
 ): T {
-    val stub = BridgeStub(status, body)
+    val stub = BridgeStub(status, body, routes)
     return try {
         block(stub)
     } finally {
@@ -170,6 +174,39 @@ class HttpBridgeClientTest {
         assertEquals(listOf("hello", "hi"), sessions[0].messages.map { it.text })
         assertEquals(20L, sessions[0].messages[1].time)
         assertTrue(sessions[1].messages.isEmpty())
+    }
+
+    @Test
+    fun sessionsWithMessagesFallsBackToPerSessionHistoryForOldBridge() = withStub(
+        routes = mapOf(
+            "/sessions" to (200 to """{"sessions":[
+                {"id":"ses_a","title":"A"},
+                {"id":"ses_b","title":"B"}
+            ]}"""),
+            "/sessions/ses_a/history" to (200 to """{"messages":[
+                {"role":"user","text":"hello","time":10}
+            ]}"""),
+            "/sessions/ses_b/history" to (502 to """{"error":"history failed"}"""),
+        ),
+    ) { stub ->
+        val sessions = HttpBridgeClient(stub.url).sessionsWithMessages(limit = 10, historyLimit = 5)
+
+        assertEquals(listOf("ses_a", "ses_b"), sessions.map { it.id })
+        assertEquals(listOf("hello"), sessions[0].messages.map { it.text })
+        assertEquals(10L, sessions[0].messages[0].time)
+        assertTrue(sessions[1].messages.isEmpty())
+        assertEquals(3, stub.requests.size)
+        val listRequest = stub.requests[0]
+        assertEquals("GET", listRequest.method)
+        assertEquals("/sessions", listRequest.path)
+        assertEquals("limit=10&history=5", listRequest.query)
+        assertEquals(
+            listOf("/sessions/ses_a/history", "/sessions/ses_b/history"),
+            stub.requests.drop(1).map { it.path },
+        )
+        assertTrue(
+            stub.requests.drop(1).all { it.method == "GET" && it.query == "limit=5" },
+        )
     }
 
     @Test

@@ -45,8 +45,10 @@ Existing routes:
   workers) and caches each preview in memory keyed by the session's opencode `updated`
   timestamp and `K`; `say`, `decision` and `delete` invalidate the session entry, a late
   older/invalidated fetch is ignored, and the cache is pruned to the sessions in the
-  current list. Measured on the Pi with a mocked 0.47 s opencode call and 10 sessions:
-  legacy serial list + 10 histories 5.2 s, aggregate cold 0.95 s, aggregate warm 0.47 s.
+  current list. Measured on the Pi with
+  `python3 tools/session_load_timing.py` (mocked 0.47 s opencode call, 10 sessions):
+  legacy serial list + 10 histories 5.25 s, aggregate cold 0.96 s, aggregate warm 0.48 s;
+  `tests/test_project.py` runs the harness with a shorter delay as a regression check.
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored

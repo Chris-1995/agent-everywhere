@@ -156,8 +156,13 @@ recognition, no cached answers.
   uses the aggregate request and falls back to per-session history only for an older
   bridge; `SessionsFlow` still discards stale in-flight loads after a queued reload or a
   session creation. Presentation changes stay in #69; this ticket is elapsed time only.
-  Bridge-side harness: 5.2 s legacy serial vs 0.95 s cold / 0.47 s warm for 10 sessions
-  with 0.47 s opencode latency; phone before/after measurement remains device-side work.
+  Bridge-side harness is committed at `tools/session_load_timing.py`
+  (`python3 tools/session_load_timing.py`: 5.25 s legacy serial vs 0.96 s cold / 0.48 s
+  warm for 10 sessions with 0.47 s opencode latency; `SessionLoadTimingTest` checks it
+  with a shorter delay). The instrumented
+  `PhoneE2ETest.sessionLoadTiming_comparesLegacySerialWithAggregate` records legacy,
+  aggregate cold/warm and UI first-row/all-preview timings on the emulator or phone and
+  writes `session-load-timings.txt` into the E2E results artifact.
 
 - Desktop target (#53, 2026-12-19): a Compose Desktop module (`desktop`) uses the shared
   bridge client and state (`PhoneSessionsState`, `ChatState`, `PhoneChatUi`,

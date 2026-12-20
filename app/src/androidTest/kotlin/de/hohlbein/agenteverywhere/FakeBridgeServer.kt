@@ -59,6 +59,9 @@ internal class FakeBridgeServer {
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
     @Volatile var answerText = "Answer from bridge"
+    @Volatile var historyDelayMs: Long = 0
+    @Volatile var cachePreviewDelay = false
+    private var previewsWarmed = false
 
     val baseUrl: String = "http://127.0.0.1:${serverSocket.localPort}"
     val requests = CopyOnWriteArrayList<RecordedRequest>()
@@ -87,7 +90,13 @@ internal class FakeBridgeServer {
     @Synchronized
     fun addSession(session: FakeSession): FakeBridgeServer {
         sessions.add(session)
+        previewsWarmed = false
         return this
+    }
+
+    @Synchronized
+    fun resetPreviewCache() {
+        previewsWarmed = false
     }
 
     @Synchronized
@@ -147,6 +156,7 @@ internal class FakeBridgeServer {
                 .firstOrNull { it.startsWith("history=") }
                 ?.removePrefix("history=")
                 ?.toIntOrNull() ?: 0
+            if (historyLimit > 0) delayPreviewLoad()
             return 200 to sessionsJson(historyLimit)
         }
         if (method == "POST" && path == "/sessions") {
@@ -155,6 +165,7 @@ internal class FakeBridgeServer {
             val title = body.optString("title").ifBlank { "Created session" }
             synchronized(this) {
                 sessions.add(FakeSession(id = id, title = title))
+                previewsWarmed = false
             }
             return 200 to JSONObject().put("id", id).toString()
         }
@@ -162,6 +173,7 @@ internal class FakeBridgeServer {
             val sessionId = path.removePrefix("/sessions/")
             val removed = synchronized(this) {
                 cards.remove(sessionId)
+                previewsWarmed = false
                 sessions.removeAll { it.id == sessionId }
             }
             return if (removed) 200 to "{}" else status(404, "Unknown session")
@@ -178,9 +190,27 @@ internal class FakeBridgeServer {
         }
     }
 
+    private fun delayPreviewLoad() {
+        val delay = historyDelayMs
+        if (delay <= 0) return
+        if (cachePreviewDelay) {
+            val skip = synchronized(this) {
+                if (previewsWarmed) {
+                    true
+                } else {
+                    previewsWarmed = true
+                    false
+                }
+            }
+            if (skip) return
+        }
+        Thread.sleep(delay)
+    }
+
     private fun history(sessionId: String): Pair<Int, String> {
         val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
             ?: return status(404, "Unknown session")
+        if (historyDelayMs > 0) Thread.sleep(historyDelayMs)
         val messages = JSONArray()
         synchronized(this) {
             session.messages.forEach { message ->
@@ -229,6 +259,7 @@ internal class FakeBridgeServer {
         synchronized(this) {
             session.messages.add(FakeMessage("user", text, time))
             session.messages.add(FakeMessage("assistant", answer, time))
+            previewsWarmed = false
         }
         return 200 to JSONObject()
             .put("answer", answer)

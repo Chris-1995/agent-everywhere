@@ -976,6 +976,22 @@ class DesignSystemTest(unittest.TestCase):
                 (ROOT / f"app/src/main/res/drawable/{logo}.xml").exists(), logo)
 
 
+class SessionLoadTimingTest(unittest.TestCase):
+    @staticmethod
+    def _harness():
+        spec = importlib.util.spec_from_file_location(
+            "session_load_timing", ROOT / "tools" / "session_load_timing.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_aggregate_load_beats_legacy_serial_path(self):
+        result = self._harness().benchmark(sessions=10, latency=0.03, messages=5)
+
+        self.assertLess(result["cold"] * 2, result["legacy"])
+        self.assertLess(result["warm"], result["cold"])
+
+
 class KnowledgeSearchTest(unittest.TestCase):
     def _server(self, name: str):
         spec = importlib.util.spec_from_file_location(

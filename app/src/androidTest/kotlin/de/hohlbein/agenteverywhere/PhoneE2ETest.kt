@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -22,6 +23,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import java.util.concurrent.CountDownLatch
 import org.json.JSONObject
 import org.junit.After
@@ -260,6 +262,66 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun sessionLoadTiming_comparesLegacySerialWithAggregate() {
+        val count = 10
+        for (index in 0 until count) {
+            server.addSession(
+                FakeSession(
+                    id = "timing-$index",
+                    title = "Timing session $index",
+                    messages = mutableListOf(FakeMessage("assistant", "Timing preview $index")),
+                ),
+            )
+        }
+        val delayMs = 470L
+        server.historyDelayMs = delayMs
+        server.cachePreviewDelay = true
+        val client = HttpBridgeClient(server.baseUrl)
+
+        val legacyMs = offMain {
+            val start = System.nanoTime()
+            val sessions = client.sessions(limit = 10)
+            sessions.forEach { client.history(it.id, limit = 5) }
+            elapsedMs(start)
+        }
+        val cold = offMain {
+            val start = System.nanoTime()
+            val sessions = client.sessionsWithMessages(limit = 10, historyLimit = 5)
+            elapsedMs(start) to sessions
+        }
+        val aggregateColdMs = cold.first
+        val warmStart = System.nanoTime()
+        offMain { client.sessionsWithMessages(limit = 10, historyLimit = 5) }
+        val aggregateWarmMs = elapsedMs(warmStart)
+
+        server.resetPreviewCache()
+        val beforeUi = server.requests.size
+        val uiStart = System.nanoTime()
+        launchActivity()
+        waitForTag("session_row_timing-0")
+        val firstRowMs = elapsedMs(uiStart)
+        waitForText("Timing preview ${count - 1}")
+        val allPreviewsMs = elapsedMs(uiStart)
+        val uiRequests = server.requests.drop(beforeUi)
+
+        val line = "session-load timing (emulator, $count sessions, $delayMs ms per " +
+            "history): legacy serial $legacyMs ms; aggregate cold $aggregateColdMs ms; " +
+            "aggregate warm $aggregateWarmMs ms; ui cold first row $firstRowMs ms; " +
+            "ui cold all previews $allPreviewsMs ms"
+        Log.i("SessionLoadTiming", line)
+        shellCommand("mkdir -p /data/local/tmp/agenteverywhere-e2e")
+        shellCommand(
+            "echo '$line' >> /data/local/tmp/agenteverywhere-e2e/session-load-timings.txt",
+        )
+
+        assertTrue(cold.second.all { it.messages.isNotEmpty() })
+        assertTrue("legacy $legacyMs ms vs aggregate $aggregateColdMs ms", legacyMs > aggregateColdMs * 2)
+        assertTrue("cold $aggregateColdMs ms vs warm $aggregateWarmMs ms", aggregateWarmMs < aggregateColdMs)
+        assertTrue(uiRequests.any { it.method == "GET" && it.path == "/sessions" && it.query == "limit=10&history=5" })
+        assertFalse(uiRequests.any { it.path.endsWith("/history") })
+    }
+
+    @Test
     fun notificationIntent_opensChat_andNewIntentSwitchesToDecision() {
         server.addSession(FakeSession(id = "chat-1", title = "Deep_linked_chat"))
         server.addSession(FakeSession(id = "decision-1", title = "Deep_linked_decision", kind = "decision"))
@@ -345,6 +407,16 @@ class PhoneE2ETest {
 
     private fun waitUntil(condition: () -> Boolean) {
         compose.waitUntil(timeoutMillis = 15_000, condition = condition)
+    }
+
+    private fun elapsedMs(start: Long): Long = (System.nanoTime() - start) / 1_000_000
+
+    private fun <T> offMain(block: () -> T): T {
+        var result: Result<T>? = null
+        val worker = Thread { result = runCatching(block) }
+        worker.start()
+        worker.join()
+        return result!!.getOrThrow()
     }
 
     private fun screenshot(name: String) {
