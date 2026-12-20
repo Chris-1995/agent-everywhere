@@ -19,7 +19,8 @@ Runs on `127.0.0.1:49374`. `/api/...` needs a login; `opencode api` carries it a
   `text`, `tool`; the answer is the join of `text` of the parts with `type == "text"`.
   While a turn is still running the same call already returns the assistant message with a
   growing `content[type=text].text` (`time.completed` still null), so the bridge polls it
-  (text parts only) for the live turn preview; `GET /api/event` also exposes
+  (text parts only) for the live turn preview and writes the turn file only when the
+  partial text changes; `GET /api/event` also exposes
   `session.text.started`, `session.text.delta` and `session.text.ended`, but no SSE path is
   used.
 - `GET /api/session/<id>/message?type=idle&limit=1` gives the idle message with

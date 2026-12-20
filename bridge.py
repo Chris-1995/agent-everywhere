@@ -656,7 +656,7 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
             raw = response.get("data")
             partial, _, _ = turn_answer(
                 raw if isinstance(raw, list) else [], user_time, user_id)
-            if partial:
+            if partial and partial != turn.get("partial"):
                 _update_turn(sid, turn_id, only_state="pending", partial=partial)
 
     poller = threading.Thread(target=poll_partial, daemon=True)

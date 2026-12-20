@@ -364,7 +364,7 @@ class HttpBridgeClientTest {
         val server = ServerSocket(0)
         val seen = mutableListOf<String>()
         val responder = Thread {
-            for (index in 0 until 3) {
+            for (index in 0 until 4) {
                 server.accept().use { socket ->
                     val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
                     val requestLine = reader.readLine() ?: return@use
@@ -378,8 +378,14 @@ class HttpBridgeClientTest {
                         }
                     }
                     repeat(contentLength) { reader.read() }
-                    // Drop the first poll connection before sending any response.
+                    // Drop the first poll connection before sending any response. The JDK
+                    // retries it once internally, so reset that retry too to surface the
+                    // IOException to the client.
                     if (index == 1) return@use
+                    if (index == 2) {
+                        socket.setSoLinger(true, 0)
+                        return@use
+                    }
                     val (status, body) = if (index == 0) {
                         "202 Accepted" to """{"accepted":true,"pending":true,"turn":"t1",
                             "partial":"Hel",
@@ -409,6 +415,7 @@ class HttpBridgeClientTest {
             assertEquals(
                 listOf(
                     "POST /sessions/ses_one/say HTTP/1.1",
+                    "GET /sessions/ses_one/turn?turn=t1 HTTP/1.1",
                     "GET /sessions/ses_one/turn?turn=t1 HTTP/1.1",
                     "GET /sessions/ses_one/turn?turn=t1 HTTP/1.1",
                 ),

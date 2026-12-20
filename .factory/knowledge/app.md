@@ -346,7 +346,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the growing text and the final `reply.user` + assistant message with its timestamp
   replaces it without duplication. `ChatStateTest` covers growth, replacement and clearing
   on failure; `HttpBridgeClientTest` covers pending partial parsing and clearing on a
-  dropped connection. Phone E2E `chat_streamsPartialAnswer_beforeTurnEnds` uses
+  dropped connection. The test drops one socket and resets the next, because JDK
+  `HttpURLConnection` transparently retries a dropped GET once before the client sees the
+  `IOException`. Phone E2E `chat_streamsPartialAnswer_beforeTurnEnds` uses
   `FakeBridgeServer.streamingSay` with `partialAnswer` / `finishStreamedTurn` and the
   `/sessions/<id>/turn` fake route.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to

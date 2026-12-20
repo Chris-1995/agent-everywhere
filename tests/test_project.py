@@ -398,6 +398,17 @@ class BridgeHttpTest(unittest.TestCase):
                 time.sleep(0.02)
             self.assertEqual(pending["partial"], "First and second")
 
+            writes = []
+            real_write = self.bridge._write_turn
+
+            def counted(sid, turn):
+                writes.append(turn.get("partial"))
+                real_write(sid, turn)
+
+            with unittest.mock.patch.object(self.bridge, "_write_turn", side_effect=counted):
+                time.sleep(0.15)
+            self.assertEqual(writes, [])
+
             release.set()
             for _ in range(200):
                 code, done = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
