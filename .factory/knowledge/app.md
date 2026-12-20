@@ -68,10 +68,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `BridgeResponseException`; transport failures stay `IOException`. `isBridgeUnreachable()`
   in shared `BridgeClient.kt` treats everything except `BridgeResponseException` as
   unreachable; invalid JSON on any response maps to `BridgeResponseException(200, ...)`.
-  `HttpBridgeClient.sessions` parses `id`, `title`, `kind` and `page`; the phone and
-  desktop `SessionsFlow` load the list first and then each row's `history` in parallel
-  for the preview, while `sessionsWithMessages` (car) maps `sessions` plus a `history`
-  call per session.
+  `HttpBridgeClient.sessions` parses `id`, `title`, `kind` and `page` and uses
+  `GET /sessions?limit=N` only; the phone and desktop `SessionsFlow` load the list first
+  for the rows and then request all previews through the single aggregate
+  `GET /sessions?limit=N&history=K` (`sessionsWithMessages`), which parses the
+  per-session `messages` array and falls back to per-session `history` calls when an
+  older bridge answers without any `messages` field (empty list on error).
   `BridgeClient.syncChannel(sessionId, channel)` updates the channel card on
   `ioDispatcher` and ignores failures; phone chat, phone decision and the car chat and
   decision screens call it when they open a session.
@@ -270,12 +272,29 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 ## Phone (Compose Multiplatform)
 
+- Phone session loading (#78): the phone shows rows from `client.sessions(limit = 10)`
+  first (#69), then fills all previews with one aggregate `sessionsWithMessages(limit =
+  10, historyLimit = 5)` request through `PhoneSessionsState.previewsLoaded`; the car
+  still makes the single aggregate request. `previewsLoaded` only updates rows still in
+  state, so a late aggregate response cannot drop a session created meanwhile. `SessionsFlow`
+  queues a reload requested while the list fetch is in flight and discards stale list or
+  preview responses by generation, including a load that predates a successful session
+  creation. Bridge preview cache invalidation and staleness rules are in `api.md`.
+  The phone `PhoneE2ETest` asserts the list uses `limit=10` followed by
+  `limit=10&history=5` and makes no per-session `/history` calls before a chat opens. It
+  also has `sessionLoadTiming_comparesLegacySerialWithAggregate`, which measures legacy
+  serial vs aggregate cold/warm through the real client and loopback fake bridge (470 ms
+  per-history delay) plus UI cold time to first row and all previews, and writes
+  `session-load-timings.txt` to the E2E results directory. The session `LazyColumn` carries
+  test tag `sessions_list` so that test can scroll to the last preview row; without the
+  scroll a ten-row list does not compose its last row on shorter screens.
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
   `session_id` extra is present, otherwise the decision page. `PhoneApp` uses
   `SessionsFlow`: it loads `client.sessions(limit = 10)` first and publishes the rows, then
-  fetches each session's `client.history(id, limit = 5)` in parallel and fills the preview
-  through `PhoneSessionsState.messagesLoaded` (a failed history leaves the row empty, no
-  load error; a reload invalidates earlier history results by generation). With an empty
+  requests all previews with one aggregate `sessionsWithMessages(limit = 10, historyLimit
+  = 5)` call and fills them through `PhoneSessionsState.previewsLoaded` (a failed preview
+  request leaves the rows empty, no load error; a reload invalidates earlier preview
+  results by generation). With an empty
   list it immediately calls `client.createSession(title = "", channel = "phone")` (no
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
@@ -504,21 +523,22 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Debug builds also accept `MainActivity.EXTRA_VPN_CONNECTED` (`vpn_connected`) to pin
   the VPN status in E2E status-pill checks.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
-  `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
-  options/buttons. Seventeen tests cover list/chat/reply, initial load showing one
-  indeterminate spinner with the header and `VPN offline` status pill visible (with a
-  `sessionListGate` on `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh
-  gesture showing the `sessions_reloading` row while its `GET /sessions` is in flight,
-  composer short and long multi-line paste with cursor placement, markdown preview/chat,
-  waiting and failed send, decision selection/end, delete cancel/confirm, the delete
-  dialog at 1.5x accessibility font scale, the delete row's `Deleting…` state and the
-  content reload row after the delete (gated `FakeBridgeServer` delete/list latches) with
-  a deliberate pull gesture showing the same content row, empty-list creation, list
-  error/retry, reload indicator bounds and status-pill separation (exactly one progress
-  node between header and `+ New Session`), bridge offline without a reload indicator, a
-  gated history that keeps the header and rows visible before previews arrive, and
-  notification/deep-link intents. The dialog
+  `sessions_list`, session rows and delete, delete confirmation (`delete_dialog`,
+  `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back
+  and decision options/buttons. Eighteen tests cover list/chat/reply, initial load
+  showing one indeterminate spinner with the header and `VPN offline` status pill visible
+  (with a `sessionListGate` on `FakeBridgeServer` delaying `GET /sessions`), a
+  pull-to-refresh gesture showing the `sessions_reloading` row while its `GET /sessions`
+  is in flight, composer short and long multi-line paste with cursor placement, markdown
+  preview/chat, waiting and failed send, decision selection/end, delete cancel/confirm,
+  the delete dialog at 1.5x accessibility font scale, the delete row's `Deleting…` state
+  and the content reload row after the delete (gated `FakeBridgeServer` delete/list
+  latches) with a deliberate pull gesture showing the same content row, empty-list
+  creation, list error/retry, reload indicator bounds and status-pill separation (exactly
+  one progress node between header and `+ New Session`), bridge offline without a reload
+  indicator, a gated history that keeps the header and rows visible before previews
+  arrive, notification/deep-link intents, and the serial/aggregate load timing
+  comparison. The dialog
   checks assert the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding,
   `Space4` inset, `Space3` button gap) and `aeShapes().extraLarge` directly, measure
   title/body/action bounds against the tagged Surface using values derived from

@@ -16,10 +16,10 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   allows cleartext traffic for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
   language: `sessions_header`, `sessions_reloading`, `new_session`, `sessions_list`,
-  `session_row_<id>`, `session_menu_<id>`, `session_delete_<id>`,
-  `session_deleting_<id>`, `delete_dialog`, `delete_title`, `delete_body`,
-  `delete_cancel`, `delete_confirm`, `sessions_loading`, `chat_back`, `chat_input`,
-  `chat_send`, `decision_back`, `decision_option_<question>_<option>`, `decision_send`,
+  `session_row_<id>`, `session_menu_<id>`, `session_delete_<id>`, `session_deleting_<id>`,
+  `delete_dialog`, `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`,
+  `sessions_loading`, `chat_back`, `chat_input`, `chat_send`, `decision_back`,
+  `decision_option_<question>_<option>`, `decision_send`,
   `decision_send_end`.
 - Every test saves a full-screen PNG through `UiAutomation.executeShellCommand` and
   `screencap` in `/data/local/tmp/agenteverywhere-e2e`. In CI the workflow pulls the
@@ -62,6 +62,7 @@ Cases in `PhoneE2ETest`:
 | `reload_usesContentIndicator_andKeepsStatusPillDistinct` | A held list reload shows the in-content `Reloading sessions` row below the header and above `+ New Session`; exactly one progress indicator sits between them and intersects neither, alongside the amber `Bridge checking` pill |
 | `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge shows the `Bridge offline` pill and Retry without any reload indicator |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
+| `sessionLoadTiming_comparesLegacySerialWithAggregate` | Compares legacy serial list/history with the aggregate load and records emulator/phone timings to `session-load-timings.txt` |
 | `slowHistory_showsHeaderAndRowsBeforePreviews` | With history requests blocked the header and rows show `No messages yet`, then the preview fills in when history returns |
 
 The delete dialog checks assert the shape and spacing tokens from the design system
@@ -138,7 +139,7 @@ Findings from that pass:
 | P1 | High | Fixed on this branch | Opening a chat auto-focused the composer and the keyboard panned the window: header and history moved off-screen (semantics bounds `[0,0][0,0]`) and left a blank area. The activity now uses `adjustResize`, the chat applies `safeDrawing` including IME insets, and the emulator test asserts a sent message stays visible while the keyboard is open. |
 | P2 | Medium | Fixed on this branch | In the dark theme the navigation bar stayed light grey with a dark gesture pill. `enableEdgeToEdge` uses transparent system bars with icon appearance derived from the system dark-mode setting; the screens draw their surface behind the bars. |
 | P2 | Medium | Fixed on this branch | Session previews and chat messages showed raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. The shared phone renderer now converts Markdown to plain text in previews and chat messages, keeping previews on one line for ellipsis. |
-| P2 | Medium | Fixed on this branch, [#69](https://github.com/Chris-1995/agent-everywhere/issues/69) | Cold list loading on the phone showed only a full-screen spinner, with no header or status, for about 13 seconds. `sessionsWithMessages` fetched ten sessions and their last five messages before anything was shown. `SessionsFlow` now loads the session list first and fetches each history in parallel, so the list appears after one request and previews fill in as they arrive. |
+| P2 | Medium | Fixed on this branch, [#69](https://github.com/Chris-1995/agent-everywhere/issues/69) | Cold list loading on the phone showed only a full-screen spinner, with no header or status, for about 13 seconds. `sessionsWithMessages` fetched ten sessions and their last five messages before anything was shown. `SessionsFlow` now loads the session list first (`GET /sessions?limit=10`), so the list appears after one request, then requests all previews through the single aggregate request (`GET /sessions?limit=10&history=5`, #78) instead of ten per-session `/history` calls; previews fill in when that aggregate response arrives. |
 | P2 | Medium | Fixed on this branch, [#70](https://github.com/Chris-1995/agent-everywhere/issues/70) | Every session row carried a red `Delete` button that consumed horizontal space and dominated the list, truncating titles and previews. The destructive action now sits in a row overflow menu behind a muted icon; the confirmation dialog is unchanged. |
 | P3 | Low | Fixed on this branch, [#71](https://github.com/Chris-1995/agent-everywhere/issues/71) | The pull-to-refresh overlay indicator overlapped the top of the `+ New Session` row while reloading, and the unlabelled `Bridge checking` status pill was easy to confuse with the reload spinner. The overlay is disabled; reloads show one `Reloading sessions` row in the content flow between the header and the list, and the checking pill carries its own `Bridge checking` label. `reload_usesContentIndicator_andKeepsStatusPillDistinct` asserts the bounds and takes reload/offline screenshots. |
 
@@ -148,3 +149,86 @@ the single loading indicator and distinct status pills are covered by
 `reload_usesContentIndicator_andKeepsStatusPillDistinct` and
 `bridgeOffline_showsOfflinePillWithoutReloadIndicator`. The physical Poco run was stopped
 after MIUI blocked background activity starts; the CI emulator is the primary target.
+
+## Session load timing (#78)
+
+Baseline from the 2026-12-19 manual pass: about 13 s to the first useful rows on the phone
+with `sessionsWithMessages(limit = 10, historyLimit = 5)`, which then made one
+`GET /sessions` request and ten serial `GET /sessions/<id>/history` calls.
+
+Bridge-side harness on the Pi (`python3 tools/session_load_timing.py`; mocked opencode
+CLI latency fixed at 0.47 s per call, ten sessions, five messages each; measured
+2026-12-20). The serial-histories row calls the current bridge's list first and then ten
+serial `/history` calls; with blank titles the current list already derives titles
+concurrently, so that row is not the old bridge's serial-title path.
+
+| Path | Wall time |
+|---|---|
+| Serial histories: `GET /sessions` + 10 serial `/history` calls | 5.26 s |
+| Aggregate: `GET /sessions?limit=10&history=5`, cold cache | 0.95 s |
+| Aggregate: same request, warm cache | 0.48 s |
+| Two-phase (phone): list + aggregate, cold cache | 1.42 s |
+| Blank opencode titles (`--blank-titles`): list + 10 serial `/history` calls | 5.76 s |
+| Blank opencode titles: aggregate cold cache | 1.42 s |
+| Blank opencode titles: aggregate warm cache | 0.48 s |
+| Blank opencode titles: two-phase cold cache | 1.92 s |
+
+`tests/test_project.py` runs the same harness with a shorter delay and asserts the
+aggregate path stays at least twice as fast as the serial-histories path, for preset and
+blank titles, so the numbers can be checked without opencode running. Blank-title
+derivation is also covered by a barrier test that proves the title histories are fetched
+concurrently and reused on the next list load.
+
+The phone shows rows from the list request (#69) and then fills all previews with the
+single aggregate request (#78), so the ten per-session `/history` round trips are gone
+while rows still appear before previews finish. The instrumented E2E test
+`PhoneE2ETest.sessionLoadTiming_comparesLegacySerialWithAggregate` measures the same
+app-observed paths through the real `HttpBridgeClient` and loopback HTTP fake bridge with
+a 470 ms per-history delay (legacy list plus ten serial history calls, aggregate cold and
+warm), then launches the real activity and records time to the first useful row and until
+all ten previews are visible. It writes the measurements to logcat tag `SessionLoadTiming` (so they land in the
+`logcat.txt` of the `phone-e2e-results` artifact) and appends the line to
+`/data/local/tmp/agenteverywhere-e2e/session-load-timings.txt` for a manual `adb pull` on a
+connected phone. The same test runs on a phone with
+`gradle :app:connectedDebugAndroidTest --no-daemon`. The list is a `LazyColumn`, so the test scrolls
+`sessions_list` to the last preview row instead of expecting all ten rows in the viewport.
+
+App-client fixture on the Pi, 2026-12-20 (the real `HttpBridgeClient` against a loopback
+fake bridge with the same 10 sessions and 470 ms per-history delay as the instrumented
+test; three runs):
+
+| Path | Wall time |
+|---|---|
+| Legacy: `GET /sessions` + 10 serial `/history` calls | 5.04-5.09 s |
+| Aggregate: `GET /sessions?limit=10&history=5`, cold | 476 ms |
+| Aggregate: same request, warm | 7 ms |
+
+Against the 2026-12-19 phone baseline of about 13 s, the aggregate path removes ten serial
+HTTPS round trips on the phone, not just the serial CLI calls measured here; the on-device
+first-row and all-preview numbers are what the instrumented test writes to
+`session-load-timings.txt`. No phone or Android emulator is attached to the Pi, so this
+Pi-only run records the client fixture numbers above rather than physical phone numbers.
+The E2E list tests assert that the list load sends the `limit=10` list request followed by
+the aggregate `limit=10&history=5` request and no per-session `/history` request before a
+chat is opened.
+
+Emulator measurements from CI, 2026-12-20 (Pixel 6, API 35, GitHub Actions run
+50628001417, 10 sessions, 470 ms per history, logcat tag `SessionLoadTiming`). These were
+recorded on the single aggregate UI path before #69's list-first split was merged; the
+instrumented test now measures the two-phase UI path (list request, then aggregate) into
+`session-load-timings.txt` on each emulator run, and the legacy client path stays the
+comparison baseline.
+
+| Path | Wall time |
+|---|---|
+| Legacy client path: `GET /sessions` + 10 serial `/history` calls | 5994 ms |
+| Aggregate: `GET /sessions?limit=10&history=5`, cold | 582 ms |
+| Aggregate: same request, warm | 17 ms |
+| UI cold: first useful row (aggregate path, real activity) | 1769 ms |
+| UI cold: all ten previews visible (aggregate path, real activity) | 1904 ms |
+
+The legacy path is measured at the client level by the instrumented test because the old
+UI code is not in this branch. Its UI equivalent is derived: the legacy path fetches all
+ten histories serially before it can show any row, so its time to the first useful row is
+at least the 5994 ms client time, against 1769 ms for the aggregate UI path (1904 ms until
+all previews). The manual phone pass measured about 13 s to the first useful rows.

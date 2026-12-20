@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
@@ -38,6 +41,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
 import de.hohlbein.agenteverywhere.shared.ui.aeShapes
 import java.util.concurrent.CountDownLatch
@@ -101,9 +105,14 @@ class PhoneE2ETest {
 
         launchActivity()
         waitForTag("session_row_work-1")
+        waitForText("Earlier agent message")
+        val listRequests = server.requests.filter { it.method == "GET" && it.path == "/sessions" }
+        assertTrue(listRequests.isNotEmpty())
+        assertTrue(listRequests.all { it.query == "limit=10" || it.query == "limit=10&history=5" })
+        assertTrue(listRequests.any { it.query == "limit=10&history=5" })
+        assertFalse(server.requests.any { it.path.endsWith("/history") })
         onNodeWithText("Sessions").assertIsDisplayed()
         onNodeWithText("Prepare weekly review").assertIsDisplayed()
-        waitForText("Earlier agent message")
         onNodeWithText("Earlier agent message").assertIsDisplayed()
         onNodeWithContentDescription("work").assertIsDisplayed()
         screenshot("01-session-list")
@@ -160,7 +169,12 @@ class PhoneE2ETest {
         server.addSession(FakeSession(id = "pull-1", title = "Pull session"))
         launchActivity()
         waitForTag("session_row_pull-1")
-        assertEquals(1, server.requests.count { it.method == "GET" && it.path == "/sessions" })
+        assertEquals(
+            1,
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions" && it.query == "limit=10"
+            },
+        )
         assertEquals(0, indeterminateProgressIndicatorCount())
         assertFalse(hasTag("sessions_reloading"))
 
@@ -169,7 +183,9 @@ class PhoneE2ETest {
             swipeDown(startY = centerY, endY = centerY + 800f, durationMillis = 500)
         }
         waitUntil {
-            server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions" && it.query == "limit=10"
+            } >= 2
         }
         waitForTag("sessions_reloading")
         onNodeWithTag("sessions_reloading").assertIsDisplayed()
@@ -566,6 +582,70 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun sessionLoadTiming_comparesLegacySerialWithAggregate() {
+        val count = 10
+        for (index in 0 until count) {
+            server.addSession(
+                FakeSession(
+                    id = "timing-$index",
+                    title = "Timing session $index",
+                    messages = mutableListOf(FakeMessage("assistant", "Timing preview $index")),
+                ),
+            )
+        }
+        val delayMs = 470L
+        server.historyDelayMs = delayMs
+        server.cachePreviewDelay = true
+        val client = HttpBridgeClient(server.baseUrl)
+
+        val legacyMs = offMain {
+            val start = System.nanoTime()
+            val sessions = client.sessions(limit = 10)
+            sessions.forEach { client.history(it.id, limit = 5) }
+            elapsedMs(start)
+        }
+        val cold = offMain {
+            val start = System.nanoTime()
+            val sessions = client.sessionsWithMessages(limit = 10, historyLimit = 5)
+            elapsedMs(start) to sessions
+        }
+        val aggregateColdMs = cold.first
+        val warmStart = System.nanoTime()
+        offMain { client.sessionsWithMessages(limit = 10, historyLimit = 5) }
+        val aggregateWarmMs = elapsedMs(warmStart)
+
+        server.resetPreviewCache()
+        val beforeUi = server.requests.size
+        val uiStart = System.nanoTime()
+        launchActivity()
+        waitForTag("session_row_timing-0")
+        val firstRowMs = elapsedMs(uiStart)
+        // The list is a LazyColumn: the last row is only composed after scrolling to it.
+        compose.onNodeWithTag("sessions_list")
+            .performScrollToNode(androidx.compose.ui.test.hasText("Timing preview ${count - 1}"))
+        waitForText("Timing preview ${count - 1}")
+        val allPreviewsMs = elapsedMs(uiStart)
+        val uiRequests = server.requests.drop(beforeUi)
+
+        val line = "session-load timing (emulator, $count sessions, $delayMs ms per " +
+            "history): legacy serial $legacyMs ms; aggregate cold $aggregateColdMs ms; " +
+            "aggregate warm $aggregateWarmMs ms; ui cold first row $firstRowMs ms; " +
+            "ui cold all previews $allPreviewsMs ms"
+        Log.i("SessionLoadTiming", line)
+        shellCommand("mkdir -p /data/local/tmp/agenteverywhere-e2e")
+        shellCommand(
+            "echo '$line' >> /data/local/tmp/agenteverywhere-e2e/session-load-timings.txt",
+        )
+
+        assertTrue(cold.second.all { it.messages.isNotEmpty() })
+        assertTrue("legacy $legacyMs ms vs aggregate $aggregateColdMs ms", legacyMs > aggregateColdMs * 2)
+        assertTrue("cold $aggregateColdMs ms vs warm $aggregateWarmMs ms", aggregateWarmMs < aggregateColdMs)
+        assertTrue(uiRequests.any { it.method == "GET" && it.path == "/sessions" && it.query == "limit=10" })
+        assertTrue(uiRequests.any { it.method == "GET" && it.path == "/sessions" && it.query == "limit=10&history=5" })
+        assertFalse(uiRequests.any { it.path.endsWith("/history") })
+    }
+
+    @Test
     fun reload_usesContentIndicator_andKeepsStatusPillDistinct() {
         server.addSession(FakeSession(id = "reload-1", title = "Reload target"))
         launchActivity(vpnConnected = true)
@@ -934,6 +1014,16 @@ class PhoneE2ETest {
 
     private fun waitUntil(condition: () -> Boolean) {
         compose.waitUntil(timeoutMillis = 15_000, condition = condition)
+    }
+
+    private fun elapsedMs(start: Long): Long = (System.nanoTime() - start) / 1_000_000
+
+    private fun <T> offMain(block: () -> T): T {
+        var result: Result<T>? = null
+        val worker = Thread { result = runCatching(block) }
+        worker.start()
+        worker.join()
+        return result!!.getOrThrow()
     }
 
     private fun screenshot(name: String) {

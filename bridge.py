@@ -41,6 +41,17 @@ SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "").str
 FACTORY_WORKSPACES = os.environ.get("SOFTWARE_FACTORY_WORKSPACES", "/mnt/oc-storage/factory")
 TIMEOUT = 30
 WAIT_TIMEOUT = 120
+HISTORY_WORKERS = 16
+
+# Per-session message previews keyed by (session updated, limit). The updated
+# timestamp comes from opencode itself, so a new turn makes the key miss.
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = {}
+# Derived titles for blank/generic opencode titles, keyed by session updated.
+_TITLE_CACHE: dict[str, tuple[int, str]] = {}
+# Bumped on every invalidation so an in-flight fetch cannot repopulate a
+# preview after a say, decision or delete landed.
+_HISTORY_CACHE_GEN: dict[str, int] = {}
+_HISTORY_CACHE_LOCK = threading.Lock()
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
 
@@ -166,17 +177,43 @@ def content_title(turns: list[dict]) -> str:
 GENERIC_TITLES = {"voice session", "voice chat"}
 
 
-def session_title(sid: str, session: dict) -> str:
+def _stored_title(session: dict) -> str:
     title = (session.get("title") or "").strip()
     if title and title.lower() not in GENERIC_TITLES:
         return title
-    if not sid:
-        return ""
+    return ""
+
+
+def _derive_title(sid: str, updated) -> str:
+    """Title from the first user line, cached by the session's updated timestamp."""
+    key = None
+    generation = 0
+    if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
+        key = updated
+        with _HISTORY_CACHE_LOCK:
+            generation = _HISTORY_CACHE_GEN.get(sid, 0)
+            cached = _TITLE_CACHE.get(sid)
+            if cached is not None and cached[0] == key:
+                return cached[1]
     status, response = session_history(sid, limit=5)
     if status != 200 or not isinstance(response, dict):
         return ""
     raw = response.get("data")
-    return content_title(chat_turns(raw if isinstance(raw, list) else []))
+    title = content_title(chat_turns(raw if isinstance(raw, list) else []))
+    if key is not None:
+        with _HISTORY_CACHE_LOCK:
+            if _HISTORY_CACHE_GEN.get(sid, 0) == generation:
+                cached = _TITLE_CACHE.get(sid)
+                if cached is None or cached[0] <= key:
+                    _TITLE_CACHE[sid] = (key, title)
+    return title
+
+
+def session_title(sid: str, session: dict) -> str:
+    title = _stored_title(session)
+    if title or not sid:
+        return title
+    return _derive_title(sid, (session.get("time") or {}).get("updated"))
 
 
 def _needs_title(session: dict) -> bool:
@@ -217,6 +254,100 @@ def list_sessions(limit: int = 20) -> list[dict]:
             "channel": get_channel(sid).get("channel"),
         })
     return result
+
+
+def _history_cache_get(sid: str, key: tuple[int, int]) -> tuple[list[dict] | None, int]:
+    with _HISTORY_CACHE_LOCK:
+        generation = _HISTORY_CACHE_GEN.get(sid, 0)
+        cached = _HISTORY_CACHE.get(sid)
+        if cached is not None and cached[0] == key:
+            return cached[1], generation
+    return None, generation
+
+
+def _history_cache_set(
+    sid: str,
+    key: tuple[int, int],
+    messages: list[dict],
+    generation: int,
+) -> None:
+    with _HISTORY_CACHE_LOCK:
+        if _HISTORY_CACHE_GEN.get(sid, 0) != generation:
+            return
+        cached = _HISTORY_CACHE.get(sid)
+        if cached is not None and cached[0][0] > key[0]:
+            return
+        _HISTORY_CACHE[sid] = (key, messages)
+
+
+def _history_cache_invalidate(sid: str) -> None:
+    with _HISTORY_CACHE_LOCK:
+        _HISTORY_CACHE.pop(sid, None)
+        _TITLE_CACHE.pop(sid, None)
+        _HISTORY_CACHE_GEN[sid] = _HISTORY_CACHE_GEN.get(sid, 0) + 1
+
+
+def _history_cache_prune(ids: set[str]) -> None:
+    with _HISTORY_CACHE_LOCK:
+        for sid in list(_HISTORY_CACHE):
+            if sid not in ids:
+                del _HISTORY_CACHE[sid]
+        for sid in list(_TITLE_CACHE):
+            if sid not in ids:
+                del _TITLE_CACHE[sid]
+
+
+def session_messages(sid: str, updated, limit: int) -> list[dict]:
+    """Latest `limit` messages of a session for the list preview; cached by updated."""
+    key = None
+    generation = 0
+    if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
+        key = (updated, limit)
+        cached, generation = _history_cache_get(sid, key)
+        if cached is not None:
+            return cached
+    try:
+        status, response = session_history(sid, limit, latest=True)
+        if status != 200 or not isinstance(response, dict):
+            return []
+        raw = response.get("data")
+        messages = chat_turns(raw if isinstance(raw, list) else [])
+    except Exception:
+        return []
+    if key is not None:
+        _history_cache_set(sid, key, messages, generation)
+    return messages
+
+
+def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
+    """Sessions with derived titles, optionally latest messages, fetched concurrently."""
+    sessions = list_sessions(limit)
+    ids = {s["id"] for s in sessions if s.get("id")}
+    _history_cache_prune(ids)
+    if not sessions:
+        return sessions
+    title_futures = {}
+    history_futures = {}
+    workers = len(sessions) * (2 if history_limit > 0 else 1)
+    with ThreadPoolExecutor(max_workers=min(workers, HISTORY_WORKERS)) as pool:
+        for s in sessions:
+            sid = s.get("id")
+            if not sid:
+                continue
+            if not s.get("title"):
+                title_futures[sid] = pool.submit(_derive_title, sid, s.get("updated"))
+            if history_limit > 0:
+                history_futures[sid] = pool.submit(
+                    session_messages, sid, s.get("updated"), history_limit)
+    for s in sessions:
+        sid = s.get("id")
+        title_future = title_futures.get(sid)
+        if title_future is not None:
+            s["title"] = title_future.result()
+        if history_limit > 0:
+            history_future = history_futures.get(sid)
+            s["messages"] = history_future.result() if history_future is not None else []
+    return sessions
 
 
 def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
@@ -644,11 +775,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "state": str(STATE), "channels": list(CHANNELS)})
 
         if parts == ["sessions"]:
+            query = parse_qs(path.query)
             try:
-                limit = int((parse_qs(path.query).get("limit") or ["20"])[0])
+                limit = int((query.get("limit") or ["20"])[0])
+                history_limit = int((query.get("history") or ["0"])[0])
             except ValueError:
-                return self._send(400, {"error": "limit must be a number"})
-            return self._send(200, {"sessions": list_sessions(limit)})
+                return self._send(400, {"error": "limit and history must be numbers"})
+            if history_limit < 0:
+                history_limit = 0
+            return self._send(200, {"sessions": session_overview(limit, history_limit)})
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, get_channel(parts[1]) or {"channel": None})
@@ -741,6 +876,7 @@ class Handler(BaseHTTPRequestHandler):
                 user_text = user.get("text")
                 if user_text is None:
                     user_text = (user.get("payload") or {}).get("text") or prompt
+                _history_cache_invalidate(sid)
                 turn = {
                     "id": uuid.uuid4().hex,
                     "state": "pending",
@@ -830,6 +966,7 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("end"):
                     card["closed"] = True
                     set_card(sid, card)
+                _history_cache_invalidate(sid)
                 return self._send(200, card)
 
         return self._send(404, {"error": "unknown path"})
@@ -838,6 +975,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
         if len(parts) == 2 and parts[0] == "sessions":
             status, response = delete_session(parts[1])
+            _history_cache_invalidate(parts[1])
             for path in (_meta_path(parts[1]), _card_path(parts[1]), _turn_path(parts[1])):
                 try:
                     path.unlink(missing_ok=True)

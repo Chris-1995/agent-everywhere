@@ -50,6 +50,7 @@ against the same HTTP connection.
 | Call | Purpose |
 |---|---|
 | `GET /sessions` | list |
+| `GET /sessions?history=N` | list with each session's latest N messages in one response (falls back to per-session history on older bridges) |
 | `POST /sessions` | new session, title from the first sentence |
 | `POST /sessions/<id>/say` | send a sentence and wait for the answer |
 | `GET /sessions/<id>/history` | recent messages of a session |

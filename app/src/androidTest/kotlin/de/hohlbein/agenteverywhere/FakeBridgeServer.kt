@@ -40,7 +40,12 @@ internal data class FakeSession(
     val messages: MutableList<FakeMessage> = mutableListOf(),
 )
 
-internal data class RecordedRequest(val method: String, val path: String, val body: String)
+internal data class RecordedRequest(
+    val method: String,
+    val path: String,
+    val body: String,
+    val query: String = "",
+)
 
 /** Loopback HTTP stand-in for the bridge. The real activity and HttpBridgeClient talk to it. */
 internal class FakeBridgeServer {
@@ -58,6 +63,9 @@ internal class FakeBridgeServer {
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
     @Volatile var answerText = "Answer from bridge"
+    @Volatile var historyDelayMs: Long = 0
+    @Volatile var cachePreviewDelay = false
+    private var previewsWarmed = false
 
     val baseUrl: String = "http://127.0.0.1:${serverSocket.localPort}"
     val requests = CopyOnWriteArrayList<RecordedRequest>()
@@ -86,7 +94,13 @@ internal class FakeBridgeServer {
     @Synchronized
     fun addSession(session: FakeSession): FakeBridgeServer {
         sessions.add(session)
+        previewsWarmed = false
         return this
+    }
+
+    @Synchronized
+    fun resetPreviewCache() {
+        previewsWarmed = false
     }
 
     @Synchronized
@@ -120,8 +134,10 @@ internal class FakeBridgeServer {
         val length = headers["content-length"]?.toIntOrNull() ?: 0
         val bodyBytes = readBytes(input, length)
         val body = String(bodyBytes, Charsets.UTF_8)
-        val path = parts[1].substringBefore('?')
-        val request = RecordedRequest(parts[0], path, body)
+        val target = parts[1]
+        val path = target.substringBefore('?')
+        val query = target.substringAfter('?', "")
+        val request = RecordedRequest(parts[0], path, body, query)
         requests.add(request)
         val (status, payload) = try {
             route(request)
@@ -140,7 +156,16 @@ internal class FakeBridgeServer {
                 failNextSessionList = false
                 return status(503, "Bridge unavailable")
             }
-            return 200 to sessionsJson()
+            val historyLimit = request.query
+                .split("&")
+                .firstOrNull { it.startsWith("history=") }
+                ?.removePrefix("history=")
+                ?.toIntOrNull() ?: 0
+            if (historyLimit > 0) {
+                historyGate?.await(15, TimeUnit.SECONDS)
+                delayPreviewLoad()
+            }
+            return 200 to sessionsJson(historyLimit)
         }
         if (method == "POST" && path == "/sessions") {
             val body = JSONObject(request.body)
@@ -148,6 +173,7 @@ internal class FakeBridgeServer {
             val title = body.optString("title")
             synchronized(this) {
                 sessions.add(FakeSession(id = id, title = title))
+                previewsWarmed = false
             }
             return 200 to JSONObject().put("id", id).toString()
         }
@@ -156,6 +182,7 @@ internal class FakeBridgeServer {
             val sessionId = path.removePrefix("/sessions/")
             val removed = synchronized(this) {
                 cards.remove(sessionId)
+                previewsWarmed = false
                 sessions.removeAll { it.id == sessionId }
             }
             return if (removed) 200 to "{}" else status(404, "Unknown session")
@@ -173,6 +200,23 @@ internal class FakeBridgeServer {
         }
     }
 
+    private fun delayPreviewLoad() {
+        val delay = historyDelayMs
+        if (delay <= 0) return
+        if (cachePreviewDelay) {
+            val skip = synchronized(this) {
+                if (previewsWarmed) {
+                    true
+                } else {
+                    previewsWarmed = true
+                    false
+                }
+            }
+            if (skip) return
+        }
+        Thread.sleep(delay)
+    }
+
     private fun channel(sessionId: String, rawBody: String): Pair<Int, String> {
         val channel = JSONObject(rawBody).getString("channel")
         synchronized(this) { channels[sessionId] = channel }
@@ -183,6 +227,7 @@ internal class FakeBridgeServer {
         historyGate?.await(15, TimeUnit.SECONDS)
         val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
             ?: return status(404, "Unknown session")
+        if (historyDelayMs > 0) Thread.sleep(historyDelayMs)
         val messages = JSONArray()
         synchronized(this) {
             session.messages.forEach { message ->
@@ -234,6 +279,7 @@ internal class FakeBridgeServer {
             }
             session.messages.add(FakeMessage("user", text, time))
             session.messages.add(FakeMessage("assistant", answer, time))
+            previewsWarmed = false
         }
         return 200 to JSONObject()
             .put("answer", answer)
@@ -245,7 +291,7 @@ internal class FakeBridgeServer {
             .toString()
     }
 
-    private fun sessionsJson(): String {
+    private fun sessionsJson(historyLimit: Int): String {
         val array = JSONArray()
         synchronized(this) {
             sessions.forEach { session ->
@@ -255,12 +301,23 @@ internal class FakeBridgeServer {
                     session.kind == "decision" -> "general"
                     else -> session.kind
                 }
-                array.put(
-                    JSONObject()
-                        .put("id", session.id)
-                        .put("title", session.title)
-                        .put("kind", kind),
-                )
+                val item = JSONObject()
+                    .put("id", session.id)
+                    .put("title", session.title)
+                    .put("kind", kind)
+                if (historyLimit > 0) {
+                    val messages = JSONArray()
+                    session.messages.takeLast(historyLimit).forEach { message ->
+                        messages.put(
+                            JSONObject()
+                                .put("role", message.role)
+                                .put("text", message.text)
+                                .put("time", message.time),
+                        )
+                    }
+                    item.put("messages", messages)
+                }
+                array.put(item)
             }
         }
         return JSONObject().put("sessions", array).toString()

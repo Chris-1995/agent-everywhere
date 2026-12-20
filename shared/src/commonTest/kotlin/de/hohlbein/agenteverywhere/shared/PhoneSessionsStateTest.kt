@@ -236,23 +236,41 @@ class PhoneSessionsStateTest {
     }
 
     @Test
-    fun messagesLoadedFillsOnlyTheMatchingSessionPreview() {
+    fun previewsLoadedFillsMatchingSessionPreviewsOnly() {
         val other = Session("ses_two", "Park")
         val loaded = PhoneSessionsState().loaded(listOf(existing, other))
         val messages = listOf(Message("assistant", "Latest answer", 2))
 
-        val updated = loaded.messagesLoaded("ses_one", messages)
+        val updated = loaded.previewsLoaded(
+            listOf(
+                existing.copy(messages = messages),
+                other.copy(messages = emptyList()),
+            ),
+        )
 
         assertEquals(messages, updated.sessions!!.first().messages)
         assertEquals(emptyList(), updated.sessions!!.last().messages)
-        assertEquals(loaded, loaded.messagesLoaded("ses_one", emptyList()))
+        assertEquals(loaded, loaded.previewsLoaded(emptyList()))
     }
 
     @Test
-    fun reloadKeepsThePreviousPreviewUntilTheHistoryArrives() {
+    fun previewsLoadedDoesNotDropASessionCreatedAfterTheRequest() {
         val message = Message("assistant", "Latest answer", 2)
         val loaded = PhoneSessionsState().loaded(listOf(existing))
-            .messagesLoaded("ses_one", listOf(message))
+            .startCreate()
+            .created(Session("ses_new", ""))
+
+        val updated = loaded.previewsLoaded(listOf(existing.copy(messages = listOf(message))))
+
+        assertEquals(listOf("ses_one", "ses_new"), updated.sessions!!.map { it.id })
+        assertEquals(listOf(message), updated.find("ses_one")!!.messages)
+    }
+
+    @Test
+    fun reloadKeepsThePreviousPreviewUntilTheNewOneArrives() {
+        val message = Message("assistant", "Latest answer", 2)
+        val loaded = PhoneSessionsState().loaded(listOf(existing))
+            .previewsLoaded(listOf(existing.copy(messages = listOf(message))))
 
         val reloaded = loaded.loaded(listOf(existing))
 
