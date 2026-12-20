@@ -172,4 +172,6 @@ recognition, no cached answers.
   placeholders `Voice session` / `Voice chat` (trimmed, case-insensitive), which count as
   blank. Car templates also leave a blank title blank. The phone E2E fake keeps a
   blank created title and derives its title on the first message like opencode, covering
-  the blank-before, real-title-after flow.
+  the blank-before, real-title-after flow. The phone E2E `launchActivity` waits for the
+  activity window to gain focus before interacting, because Android refuses clipboard
+  (paste) and IME actions until the launch transition has settled.

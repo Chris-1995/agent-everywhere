@@ -329,6 +329,17 @@ class PhoneE2ETest {
             scenario?.close()
             scenario = ActivityScenario.launch(intent)
         }
+        waitForWindowFocus()
+    }
+
+    // Compose semantics clicks work before the activity window has focus, but clipboard
+    // and IME actions are refused until it does. Wait for the launch transition to settle.
+    private fun waitForWindowFocus() {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            var focused = false
+            scenario?.onActivity { activity -> focused = activity.hasWindowFocus() }
+            focused
+        }
     }
 
     private fun waitForTag(tag: String) {
