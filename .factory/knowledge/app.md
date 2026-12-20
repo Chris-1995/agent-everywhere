@@ -292,8 +292,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   one line (row still uses `maxLines = 1` + ellipsis); `phoneChatUi` maps every chat
   message through `markdownToPlainText` before the shared `AeChatScreen` renders it, so
   phone and desktop both show plain text; `AeChatScreen` remembers the converted
-  messages per history revision so typing in the composer does not re-parse them. The car
-  templates and notifications stay on raw message text. Covered by `commonTest/PlainTextTest.kt`,
+  messages per history revision so typing in the composer does not re-parse them. The
+  failed-send restore reads a plain draft holder synced on every input change, not a
+  `rememberUpdatedState`, because a fast HTTP failure otherwise saw the sent text as the
+  draft and duplicated it. The car templates and notifications stay on raw message text. Covered by `commonTest/PlainTextTest.kt`,
   `PhoneSessionsStateTest.previewRendersMarkdownAsOnePlainLine`,
   `PhoneChatUiTest.chatMessagesRenderMarkdownAsPlainText` and the phone E2E test
   `markdown_rendersAsPlainText_inPreviewAndChat`.

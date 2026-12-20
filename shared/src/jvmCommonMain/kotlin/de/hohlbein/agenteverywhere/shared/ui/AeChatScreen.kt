@@ -78,7 +78,13 @@ fun AeChatScreen(
     var loadInFlight by remember(session.id) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    val currentInput by rememberUpdatedState(input)
+    // Plain holder: a fast failed send must see the cleared field before recomposition runs.
+    val draft = remember { InputDraft(input) }
+    draft.value = input
+    val updateInput: (String) -> Unit = { value ->
+        draft.value = value
+        onInputChange(value)
+    }
     val currentOnAssistantAnswer by rememberUpdatedState(onAssistantAnswer)
 
     val load: () -> Unit = {
@@ -120,11 +126,11 @@ fun AeChatScreen(
     val send: () -> Unit = {
         if (ui.canSend) {
             val text = input
-            onInputChange("")
+            updateInput("")
             scope.launch {
                 val handled = state.send(text) { revision++ }
                 if (handled && state.error != null) {
-                    onInputChange(restoreFailedSend(text, currentInput))
+                    updateInput(restoreFailedSend(text, draft.value))
                 } else if (handled) {
                     state.messages?.lastOrNull()
                         ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
@@ -211,7 +217,7 @@ fun AeChatScreen(
                 ) {
                     OutlinedTextField(
                         value = input,
-                        onValueChange = onInputChange,
+                        onValueChange = updateInput,
                         modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("chat_input"),
                         placeholder = { Text("Message", style = AeTheme.type.body) },
                         shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
@@ -258,6 +264,8 @@ fun AeChatScreen(
         }
     }
 }
+
+private class InputDraft(var value: String)
 
 @Composable
 private fun AePageLinkRow(onClick: () -> Unit) {
