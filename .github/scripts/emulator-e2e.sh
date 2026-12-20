@@ -4,6 +4,8 @@ set +e
 out="build/outputs/phone-e2e"
 mkdir -p "$out"
 adb shell 'rm -rf /data/local/tmp/agenteverywhere-e2e'
+# Launcher ANR dialogs steal window focus, and Android denies clipboard reads without focus.
+adb shell settings put global hide_error_dialogs 1
 adb logcat -c
 gradle :app:connectedDebugAndroidTest --no-daemon
 status=$?

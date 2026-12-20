@@ -33,6 +33,12 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `IllegalStateException` as "not there yet" and retry until the 15 s timeout instead of
   failing the test. Waiting for a tag or text after an intent must always go through
   `waitForTag`/`waitForText`/`hasTag`/`hasText`, not a bare `fetchSemanticsNodes()` call.
+- `.github/scripts/emulator-e2e.sh` sets `hide_error_dialogs 1` before the suite. A
+  Pixel Launcher ANR dialog takes window focus, and Android denies clipboard reads to an
+  unfocused app, which otherwise breaks the composer paste semantics action. Compose
+  marks indeterminate spinners with `ProgressBarRangeInfo.Indeterminate` (current `0f`,
+  range `0f..0f`), not `NaN`; the idle pull-to-refresh arrow is a determinate `0f..1f`
+  progress node.
 
 Cases in `PhoneE2ETest`:
 

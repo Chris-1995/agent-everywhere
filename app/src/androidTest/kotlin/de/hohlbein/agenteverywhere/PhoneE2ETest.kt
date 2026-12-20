@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextRange
@@ -150,7 +151,7 @@ class PhoneE2ETest {
         screenshot("17-pull-refresh")
 
         server.sessionListGate?.countDown()
-        waitUntil { !hasTag("pull_refresh_indicator") }
+        waitUntil { !hasTag("pull_refresh_indicator") && indeterminateProgressIndicatorCount() == 0 }
         waitForTag("session_row_pull-1")
         assertEquals(0, indeterminateProgressIndicatorCount())
     }
@@ -447,14 +448,15 @@ class PhoneE2ETest {
         compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
     }
 
-    // The idle pull-to-refresh arrow is a determinate progress node above the top edge.
-    // Counting indeterminate indicators catches a second spinner driven by state.loading.
+    // The idle pull-to-refresh arrow is a determinate progress node (range 0..1).
+    // Indeterminate spinners use ProgressBarRangeInfo.Indeterminate (current 0f, range 0f..0f);
+    // counting them catches a second spinner driven by state.loading.
     private fun indeterminateProgressIndicatorCount(): Int =
         try {
             compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
                 .fetchSemanticsNodes()
                 .count {
-                    it.config[SemanticsProperties.ProgressBarRangeInfo].current.isNaN()
+                    it.config[SemanticsProperties.ProgressBarRangeInfo] == ProgressBarRangeInfo.Indeterminate
                 }
         } catch (_: IllegalStateException) {
             0

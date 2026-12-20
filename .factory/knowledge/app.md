@@ -259,7 +259,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `isRefreshing` uses that flag, not `state.loading`, so the initial and automatic
   loads show only the centered spinner (`sessions_loading`) while the header and status
   stay visible; the default indicator is tagged `pull_refresh_indicator` only while
-  pulling. A failed reload keeps the existing rows and shows
+  pulling. The E2E helpers count progress nodes equal to `ProgressBarRangeInfo.Indeterminate`
+  (`current = 0f`, `range = 0f..0f`; not `NaN`), while the idle pull arrow is determinate
+  `0f..1f`; the initial-load test asserts exactly one indeterminate spinner plus the
+  header and connection status, and the pull test asserts one tagged top indicator during
+  the gesture and none after. A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
   An empty list that failed to reload shows `loadError` with Retry for the load, and a
@@ -333,7 +337,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `PhoneE2ETest.kt` sets the clipboard, calls `SemanticsActions.PasteText` and checks
   short/multi-line text, selection via `SemanticsProperties.TextSelectionRange` and
   Send enabled. The IME's own paste gesture stays a manual emulator/phone check in
-  `docs/testing.md`.
+  `docs/testing.md`. Android denies clipboard reads to an unfocused app, so
+  `.github/scripts/emulator-e2e.sh` sets `hide_error_dialogs 1` before the suite to keep
+  a Pixel Launcher ANR dialog from stealing window focus.
 - Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
   shared car helper with the session kind; tapping it launches `MainActivity` with
   `session_id`, `session_title` and `session_kind`, which opens
