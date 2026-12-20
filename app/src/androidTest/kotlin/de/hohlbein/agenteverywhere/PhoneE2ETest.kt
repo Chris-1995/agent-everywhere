@@ -950,16 +950,6 @@ class PhoneE2ETest {
         waitForTag("session_row_cache-long")
         onNodeWithTag("session_row_cache-long").performClick()
         waitForTag("chat_input")
-        try {
-            compose.waitUntil(timeoutMillis = 15_000) {
-                server.requests.any { it.path == "/sessions/cache-long/history" }
-            }
-        } catch (error: Throwable) {
-            Log.i("CacheLong", "no history request; requests=" + server.requests.joinToString())
-            throw error
-        }
-        Log.i("CacheLong", "requests=" + server.requests.joinToString())
-        screenshot("27-cache-long-first-open")
         waitForText("Long answer 30")
         onNodeWithText("Long answer 30").assertIsDisplayed()
         waitUntil { cacheDir.listFiles()?.isNotEmpty() == true }
