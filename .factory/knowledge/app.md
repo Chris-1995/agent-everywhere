@@ -33,7 +33,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   sets `createDirectly`, `hasNewSessionRow` marks existing-list entries, `startCreate` /
   `createFailed` / `created` / `openedSessionHandled` cover retry, adding the created
   session and opening its chat; `commonTest/PhoneSessionsStateTest.kt` covers it.
-  `ChatState` (`ChatState.kt`, `CHAT_TURNS = 5`) and `DecisionState` (`DecisionState.kt`)
+  `ChatState` (`ChatState.kt`, `CHAT_TURNS = 10`) and `DecisionState` (`DecisionState.kt`)
   hold the conversation and decision state shared by phone and car renderers: load,
   waiting/sending, errors, bounded message list, decision answers, and the
   `unreachable`/`loaded` flags; `ChatState.send` ignores blanks and a second send
@@ -135,18 +135,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   spinner; `buildSessionListTemplate` shows the load error plus a clickable `Retry` row
   (reload) when the bridge is reachable.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
-  `error`, `loading`, loads `history(session.id, limit = 5)` and trims it to the latest five
-  messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
+  `error`, `loading`, loads `history(session.id, limit = 10)` and trims it to the latest ten
+  non-blank messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
   wrapper that owns a `ChatState`, launches on `Dispatchers.Main` and
   calls `invalidate()` on load completion and through the change callback around a send.
   `send` sets `waiting` and calls the callback before `say` (loading template), appends
-  `reply.user` plus assistant message with `reply.time` or sets `error`, trims `messages`
-  to the latest five, then clears `waiting` and calls the callback again. `waiting`
+  `reply.user` plus assistant message with `reply.time` or sets `error`, drops blank
+  entries and trims `messages` to the latest ten, then clears `waiting` and calls the
+  callback again. `waiting`
   ignores a second reply while a turn is pending. Empty history
   and errors still build one `ConversationItem` with placeholder message `No messages yet`
   and the chat callback, so the reply affordance stays available; a history or send error
   adds a `Row` with the error text below it. `buildChatTemplate` in `ChatTemplate.kt` shows
-  the latest five non-blank messages; sender is `Me` for role `user` and `Agent` otherwise
+  the latest ten non-blank messages; sender is `Me` for role `user` and `Agent` otherwise
   (the template truncates at ten). Design: `CarMessaging.kt` holds the shared `selfPerson`,
   `senderNameFor(role)`, `carMessage`, `recentMessages`, `placeholderMessage` and
   `loadingTemplate` used by both car templates. `ConversationItem` keeps the message
@@ -334,7 +335,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
-  `CHAT_TURNS = 5`, oldest first, waiting spinner and answer time, blank send ignored in
+  `CHAT_TURNS = 10`, oldest first, waiting spinner and answer time, blank send ignored in
   both UI and state, second send ignored while waiting) and maps it through shared
   `phoneChatUi` (`PhoneChat.kt`, unit-tested in `PhoneChatUiTest.kt`): an unreachable
   failure suppresses the error row and exposes `bridgeOffline` (which hides the empty
