@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -564,6 +565,96 @@ class BridgeHttpTest(unittest.TestCase):
 
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(seen[-1][-1]).get("title"), "Treadmill question")
+
+    def test_create_session_sends_configured_location(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_new"}}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions", {"channel": "phone"})
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"id": "ses_new"})
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": "/home/pi/code"},
+        )
+
+    def test_create_session_location_comes_from_environment(self):
+        with unittest.mock.patch.dict(
+            os.environ, {"AGENT_EVERYWHERE_SESSION_DIRECTORY": "/tmp/project"}
+        ):
+            bridge = _load_bridge(Path(self.tmp.name))
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_env"}}), "")
+
+        with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+            status, body = bridge.create_session("probe")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["id"], "ses_env")
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": "/tmp/project"},
+        )
+
+    def test_create_session_blank_location_falls_back_to_default(self):
+        for blank in ("", "   "):
+            with self.subTest(value=blank):
+                with unittest.mock.patch.dict(
+                    os.environ, {"AGENT_EVERYWHERE_SESSION_DIRECTORY": blank}
+                ):
+                    bridge = _load_bridge(Path(self.tmp.name))
+                seen = []
+
+                def run(cmd, **kwargs):
+                    seen.append(cmd)
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({"data": {"id": "ses_blank"}}), "")
+
+                with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+                    status, _ = bridge.create_session("probe")
+
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    json.loads(seen[-1][-1])["location"],
+                    {"directory": "/home/pi/code"},
+                )
+
+    def test_sessions_lists_sessions_from_multiple_projects(self):
+        sessions = {"data": [
+            {"id": "ses_code", "title": "Code", "agent": "general",
+             "projectID": "3f8b974c38c5baeef5dbd45311e29fa472d1b115",
+             "location": {"directory": "/home/pi/code"},
+             "time": {"updated": 300}},
+            {"id": "ses_other", "title": "Other", "agent": "work",
+             "projectID": "7053eaf980919d1f735f0afdc94257b3a36c2498",
+             "location": {"directory": "/home/pi"},
+             "time": {"updated": 200}},
+        ]}
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [s["id"] for s in body["sessions"]],
+            ["ses_code", "ses_other"],
+        )
+        self.assertEqual(seen[-1][3], "/api/session")
 
     def test_sessions_keeps_blank_title_empty(self):
         sessions = {"data": [
@@ -1159,6 +1250,71 @@ class DesignSystemTest(unittest.TestCase):
         for logo in ("ae_mark", "ae_mark_dark", "ae_wordmark", "ae_lockup"):
             self.assertTrue(
                 (ROOT / f"app/src/main/res/drawable/{logo}.xml").exists(), logo)
+
+
+def _parse_systemd_unit(text):
+    sections = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, {})
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        sections[current].setdefault(key.strip(), []).append(value.strip())
+    return sections
+
+
+class DeploymentConfigTest(unittest.TestCase):
+    def _service(self):
+        unit = (ROOT / "deploy/agent-everywhere.service").read_text()
+        return _parse_systemd_unit(unit).get("Service", {})
+
+    def test_bridge_unit_sets_explicit_session_directory(self):
+        service = self._service()
+        self.assertEqual(
+            service.get("WorkingDirectory"),
+            ["/home/pi/code/agent-everywhere"],
+        )
+        environment = {}
+        for entry in service.get("Environment", []):
+            for assignment in shlex.split(entry):
+                name, value = assignment.split("=", 1)
+                environment[name] = value
+        self.assertEqual(
+            environment.get("AGENT_EVERYWHERE_SESSION_DIRECTORY"),
+            "/home/pi/code",
+        )
+
+    def test_bridge_session_directory_works_from_unit_environment(self):
+        environment = {}
+        for entry in self._service().get("Environment", []):
+            for assignment in shlex.split(entry):
+                name, value = assignment.split("=", 1)
+                environment[name] = value
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.dict(os.environ, environment):
+                bridge = _load_bridge(Path(tmp))
+            seen = []
+
+            def run(cmd, **kwargs):
+                seen.append(cmd)
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "ses_deploy"}}), "")
+
+            with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+                status, _ = bridge.create_session("probe")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": environment["AGENT_EVERYWHERE_SESSION_DIRECTORY"]},
+        )
 
 
 class KnowledgeSearchTest(unittest.TestCase):
