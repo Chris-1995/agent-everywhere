@@ -26,7 +26,12 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   secrets are available.
 - Tests launch the real activity with `ActivityScenario`; notification-style extras and
   later `onNewIntent` delivery use the same activity-task flags as the notification
-  intent. This keeps Compose recomposition on the Android main looper.
+  intent. This keeps Compose recomposition on the Android main looper. A launch or
+  `onNewIntent` briefly detaches the Compose hierarchy while the activity pauses and
+  resumes, so the wait helpers treat Compose's `No compose hierarchies found`
+  `IllegalStateException` as "not there yet" and retry until the 15 s timeout instead of
+  failing the test. Waiting for a tag or text after an intent must always go through
+  `waitForTag`/`waitForText`/`hasTag`/`hasText`, not a bare `fetchSemanticsNodes()` call.
 
 Cases in `PhoneE2ETest`:
 

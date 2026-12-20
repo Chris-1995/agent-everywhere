@@ -421,7 +421,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   selection/end, delete cancel/confirm, empty-list creation, list error/retry and
   notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
-  `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Workflow job `emulator-e2e`
+  `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
+  `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
+  `No compose hierarchies found` exception and retry until timeout. Workflow job `emulator-e2e`
   depends on `debug`,
   boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
   it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
