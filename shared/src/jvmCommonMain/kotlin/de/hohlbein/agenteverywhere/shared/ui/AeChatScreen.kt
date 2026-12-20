@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -63,6 +64,7 @@ import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
@@ -136,8 +138,11 @@ fun AeChatScreen(
         else -> null
     }
     LaunchedEffect(session.id, ui.loading, ui.messages, ui.waiting, lastItemIndex) {
-        if (!ui.loading) {
-            lastItemIndex?.let { listState.scrollToItem(it) }
+        val target = lastItemIndex
+        if (!ui.loading && target != null) {
+            // Wait until the LazyColumn has measured the new items before scrolling.
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > target }
+            listState.scrollToItem(target)
         }
     }
     val status = ConnectionStatus.of(
