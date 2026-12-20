@@ -11,6 +11,26 @@ import org.junit.Test
 
 class ChatTemplateTest {
     @Test
+    fun loadingAndLoadedBlankTitleBuildWithoutHeaderTitle() {
+        val loading = buildChatTemplate(
+            sessionId = "ses_new",
+            title = "",
+            messages = emptyList(),
+            loading = true,
+        )
+        assertTrue(loading.isLoading)
+        assertNull(loading.header!!.title)
+
+        val loaded = buildChatTemplate(
+            sessionId = "ses_new",
+            title = "",
+            messages = listOf(Message("user", "Hello")),
+        )
+        assertFalse(loaded.isLoading)
+        assertNull(loaded.header!!.title)
+    }
+
+    @Test
     fun waitingTemplateIsLoading() {
         val template = buildChatTemplate(
             sessionId = "ses_one",

@@ -98,7 +98,7 @@ fun PhoneChatScreen(
             postAnswerNotification(
                 context,
                 session.id,
-                session.title.ifBlank { "(untitled)" },
+                session.title,
                 answer,
                 session.kind,
             )

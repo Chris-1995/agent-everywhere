@@ -172,6 +172,22 @@ recognition, no cached answers.
   on resume through the shared client, and `bridge.py` preserves a stored device/feature
   when a channel update omits them; no desktop speech pipeline yet.
 
+- Phone session titles (#75, 2026-12-20): phone session rows and the chat header show no
+  title at all while the title is blank, and shared dialogs/notifications never substitute
+  `(untitled)` or `Voice session`; `HttpBridgeClient` parses a missing title as blank.
+  The bridge keeps an empty title from opencode and, only when that stays blank after a
+  user message, derives a fallback from the first non-empty user line (context card
+  stripped, 60 chars max); a named opencode title always wins, except the old generic
+  placeholders `Voice session` / `Voice chat` (trimmed, case-insensitive), which count as
+  blank. Car templates also leave a blank title blank: blank headers omit the title and
+  use `Action.BACK` as start header action, and the delete-confirmation row is skipped,
+  because AndroidX Car App `Header`/`Row` builders reject empty titles. The phone E2E
+  fake keeps a
+  blank created title and derives its title on the first message like opencode, covering
+  the blank-before, real-title-after flow. The phone E2E `launchActivity` waits for the
+  activity window to gain focus before interacting, because Android refuses clipboard
+  (paste) and IME actions until the launch transition has settled.
+
 - Session kinds and factory runners (#76, 2026-12-20): real software-factory sessions run
   `opencode run` without a session agent, so the bridge classifies any session whose
   `location.directory` lies under the software-factory workspace
@@ -181,3 +197,15 @@ recognition, no cached answers.
   `messageSenderLabel` names assistant turns from session kind, then message agent, then
   `Agent`. Python tests cover null agent, a realistic factory runner payload, a plain
   no-agent chat outside the workspace and an open decision card on a factory session.
+
+- Phone delete confirmation dialog (#82, 2026-12-20): the phone/shared delete dialog is
+  `AeDeleteSessionDialog`, a `BasicAlertDialog` around its own `Surface` styled from
+  `AeDeleteDialogStyle` instead of the default Material3 look: `Radius.Large` shape,
+  `surfaceRaised` container, no tonal elevation, `Space4` horizontal window inset,
+  `widthIn(max = 480.dp)`, `Space6` content padding, title/body in the dialog title and
+  body styles with ink/inkMuted, and a weighted action row with `OutlinedButton` Cancel
+  and `dangerSoft`/`danger` Delete at `Space3` gap. Material3 `extraLarge` maps to
+  `Radius.Large`; `Radius.Full` stays reserved for pills and round icon buttons. The
+  phone E2E delete tests assert the shape tokens and padding/wrapping directly against
+  the tagged Surface, keep the screenshots, and cover a 1.5x system font scale whose
+  previous scale is written, read back and restored with failures reported.

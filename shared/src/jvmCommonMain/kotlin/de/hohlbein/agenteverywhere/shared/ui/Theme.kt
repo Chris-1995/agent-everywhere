@@ -88,17 +88,19 @@ fun AgentEverywhereTheme(
         MaterialTheme(
             colorScheme = scheme,
             typography = materialTypography(),
-            shapes = Shapes(
-                extraSmall = RoundedCornerShape(DesignTokens.Radius.Small.dp),
-                small = RoundedCornerShape(DesignTokens.Radius.Small.dp),
-                medium = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
-                large = RoundedCornerShape(DesignTokens.Radius.Large.dp),
-                extraLarge = RoundedCornerShape(DesignTokens.Radius.Full.dp),
-            ),
+            shapes = aeShapes(),
             content = content,
         )
     }
 }
+
+fun aeShapes(): Shapes = Shapes(
+    extraSmall = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+    small = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+    medium = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+    large = RoundedCornerShape(DesignTokens.Radius.Large.dp),
+    extraLarge = RoundedCornerShape(DesignTokens.Radius.Large.dp),
+)
 
 private fun lightScheme(c: AeColors): ColorScheme = lightColorScheme(
     primary = c.primary,

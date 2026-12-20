@@ -80,6 +80,14 @@ object AeIcons {
         }
     }
 
+    val Overflow: ImageVector by lazy {
+        icon("Overflow") {
+            fill("M10.5 6a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z")
+            fill("M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z")
+            fill("M10.5 18a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z")
+        }
+    }
+
     val Bridge: ImageVector by lazy {
         icon("Bridge") {
             stroke("M2.5,9H21.5M5,9C5,13.6 8,16 12,16S19,13.6 19,9M5,9V16.5M19,9V16.5")

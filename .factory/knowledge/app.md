@@ -89,6 +89,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DesignTokens` spacing/radii); launcher icon is the adaptive icon in
   `mipmap-anydpi-v26` built from the adaptive SVGs, logos are vector drawables under
   `app/src/main/res/drawable/` (wordmark text outlined for VectorDrawable).
+  Material3 `extraLarge` maps to `Radius.Large` (24dp), not `Radius.Full`; full is
+  only for status pills and round icon buttons, so Material3 dialog sheets do not
+  become stadium shapes that clip inset text.
 - `car/CarTheme.kt` converts token colours to day/night `CarColor` and builds
   `CarIcon` from `SessionKind.iconRes()`; session list and chat set the icon. Car
   templates only colour icons/actions, the rest stays with the host.
@@ -147,8 +150,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `creating`, `createError`, `onCreate` and `onSelected`: it shows the loading template
   while loading or creating, offline status rows, an error row for a failed load, a
   creation-error row, the `New session` row, then one `ConversationItem` per session.
-  A blank title displays as `(untitled)` (as in chat); previews take up to five non-blank
-  messages, otherwise one `No messages yet`. Unit test
+  A blank title stays empty (also in the chat header and notifications, no `(untitled)`
+  placeholder); previews take up to five non-blank messages, otherwise one `No messages
+  yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
+  its title and sets `Action.BACK` as start header action, and the delete confirmation
+  skips the session title row; `ChatTemplateTest` covers blank headers for loading and
+  loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (direct create only after an empty successful load, fixed car create values, error
   rows, retry, created-session dedupe, clearing `unreachable` after a successful create)
@@ -249,21 +256,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
-  the title, the kind icon from `SessionKind.iconRes()` and `latestMessagePreview`
+  the title only when it is non-blank (no `(untitled)` placeholder; blank stays an empty
+  title, also in the chat header and the shared delete dialog), the kind icon from
+  `SessionKind.iconRes()` and `latestMessagePreview`
   (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
   Chat history entries carry the assistant `agent` (`Message.agent`) when opencode
   provides it; `messageSenderLabel` labels assistant turns from the session kind
   (`Factory`, `Work`, `Decision`) then the message agent then `Agent`, and the shared
   `AeChatScreen` header shows the session kind icon next to the title.
   Creation errors stay in the list state with a Retry action. After creating, the new
-  session is added to the list state and opening the chat focuses its input; going back
-  reloads the list so the title comes from opencode. The list reloads on return and by
-  pull-to-refresh (`PullToRefreshBox`). Since #81 `PhoneApp` keeps a local
-  `pullRefreshing` flag set only by the pull gesture and cleared when the load ends or
-  a session is opened: `isRefreshing` uses that flag, not `state.loading`, so the initial
-  and automatic loads show only the centered spinner (`sessions_loading`) while the header
-  and status stay visible; the default indicator is tagged `pull_refresh_indicator` only
-  while pulling. The E2E helpers count progress nodes equal to `ProgressBarRangeInfo.Indeterminate`
+  session is added to the list state with a blank title and opening the chat focuses its
+  input; going back reloads the list so the content title comes from opencode (or the
+  bridge's first-message fallback). Phone notifications pass the session title through
+  without a placeholder. The list reloads on return and by pull-to-refresh
+  (`PullToRefreshBox`). Since #81 `PhoneApp` keeps a local `pullRefreshing` flag set only
+  by the pull gesture and cleared when the load ends or a session is opened:
+  `isRefreshing` uses that flag, not `state.loading`, so the initial and automatic loads
+  show only the centered spinner (`sessions_loading`) while the header and status stay
+  visible; the default indicator is tagged `pull_refresh_indicator` only while pulling.
+  The E2E helpers count progress nodes equal to `ProgressBarRangeInfo.Indeterminate`
   (`current = 0f`, `range = 0f..0f`; not `NaN`), while the idle pull arrow is determinate
   `0f..1f`; the initial-load test asserts exactly one indeterminate spinner plus the
   `Sessions` header and the `VPN offline` status pill (the emulator has no VPN transport
@@ -372,7 +383,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `BridgeResponseException` and transport failures to `IOException`.
 - Phone: `PhoneSessionsState` holds `pendingDeleteId` / `deletingSessionId` / `deleteError`
   (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
-  has a `Delete` button; tapping asks in an `AlertDialog` before the call. After success the
+  has an overflow icon button (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that
+  opens a `DropdownMenu` with the red `Delete` item (test tag `session_delete_<id>`); tapping it
+  opens `AeDeleteSessionDialog` in `AeDeleteDialog.kt` (test tag `delete_dialog`) before
+  the call (#70, #82). It is a `BasicAlertDialog` around its own `Surface`, styled from
+  `AeDeleteDialogStyle`: `Radius.Large` shape, `surfaceRaised` container, no tonal
+  elevation, `Space4` horizontal window inset and `widthIn(max = 480.dp)`, `Space6`
+  content padding, title/body in the title/body type styles and `ink`/`inkMuted`, and
+  one full-width action row with `OutlinedButton` Cancel (test tag `delete_cancel`) and
+  a `dangerSoft`/`danger` Button Delete (test tag `delete_confirm`) at `Space3` gap.
+  Title and body carry tags `delete_title` and `delete_body`. That replaces the default
+  Material3 full-radius dialog that clipped the leading title letter. After success the
   row is removed and the list reloads, so deleting the only session triggers the existing
   empty-list create rule. A reload requested while a load is in flight is queued and the
   in-flight response is discarded as stale, so a deleted row cannot come back; both
@@ -394,8 +415,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   bridge client through `jvmCommonMain`.
 - Shared Compose source set (`shared/src/jvmCommonMain/kotlin/de/hohlbein/agenteverywhere/
   shared/ui/`, Compose deps only in `jvmCommonMain`) holds the neutral screens both
-  renderers call: `AgentEverywhereTheme` / `AeTheme`, `AeIcons`, `AeStatusIndicators`,
-  `AeSessionsScreen`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
+  renderers call: `AgentEverywhereTheme` / `AeTheme` / `aeShapes`, `AeIcons`,
+  `AeStatusIndicators`, `AeSessionsScreen`, `AeDeleteSessionDialog` /
+  `AeDeleteDialogStyle`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
   `AeCenteredMessage`, `AeErrorRow`, `rememberReconnect` and `formatTime`. `app` and
   `desktop` keep only platform wrappers: Android speech/mic, WebView page overlay,
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
@@ -443,14 +465,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Eleven tests cover list/chat/reply, initial load showing one
-  indeterminate spinner with the header visible (with a `sessionListGate` on
-  `FakeBridgeServer` delaying `GET /sessions`), pull-to-refresh gesture showing only
-  the top indicator while its `GET /sessions` is in flight, composer short and long
-  multi-line paste with cursor placement, markdown preview/chat, waiting and failed
-  send, decision selection/end, delete cancel/confirm, empty-list creation, list
-  error/retry and notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
+  `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
+  options/buttons. Twelve tests cover list/chat/reply, initial load showing one
+  indeterminate spinner with the header and `VPN offline` status pill visible (with a
+  `sessionListGate` on `FakeBridgeServer` delaying `GET /sessions`), pull-to-refresh
+  gesture showing only the top indicator while its `GET /sessions` is in flight,
+  composer short and long multi-line paste with cursor placement, markdown preview/chat,
+  waiting and failed send, decision selection/end, delete cancel/confirm, the delete
+  dialog at 1.5x accessibility font scale, empty-list creation, list error/retry and
+  notification/deep-link intents. The dialog checks assert the `AeDeleteDialogStyle`
+  shape and spacing tokens (`Space6` padding, `Space4` inset, `Space3` button gap) and
+  `aeShapes().extraLarge` directly, measure title/body/action bounds against the tagged
+  Surface using values derived from `DesignTokens`, and check the text layout contains
+  every character inside its node with no visual overflow; the large-font test sets
+  `settings put system font_scale 1.5` through shell, reads the value back to confirm
+  the write, and reports a failed restore as a test failure. Tests launch the real
+  activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's

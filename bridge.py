@@ -126,6 +126,38 @@ def session_kind(sid: str, session: dict) -> str:
     return "general"
 
 
+def content_title(turns: list[dict]) -> str:
+    """First non-empty user line, used when opencode left the session title blank."""
+    for turn in turns:
+        if turn.get("role") != "user":
+            continue
+        text = (turn.get("text") or "").strip()
+        if text.startswith("[context card "):
+            _, _, text = text.partition("\n")
+            text = text.strip()
+        for line in text.splitlines():
+            line = " ".join(line.split())
+            if line:
+                return line[:60].rstrip()
+    return ""
+
+
+GENERIC_TITLES = {"voice session", "voice chat"}
+
+
+def session_title(sid: str, session: dict) -> str:
+    title = (session.get("title") or "").strip()
+    if title and title.lower() not in GENERIC_TITLES:
+        return title
+    if not sid:
+        return ""
+    status, response = session_history(sid, limit=5)
+    if status != 200 or not isinstance(response, dict):
+        return ""
+    raw = response.get("data")
+    return content_title(chat_turns(raw if isinstance(raw, list) else []))
+
+
 def list_sessions(limit: int = 20) -> list[dict]:
     status, data = _api("GET", "/api/session")
     if status != 200 or not isinstance(data, dict):
@@ -138,7 +170,7 @@ def list_sessions(limit: int = 20) -> list[dict]:
         sid = s.get("id") or ""
         result.append({
             "id": s.get("id"),
-            "title": s.get("title") or "(untitled)",
+            "title": session_title(sid, s),
             "agent": s.get("agent"),
             "kind": session_kind(sid, s),
             "updated": ts.get("updated"),

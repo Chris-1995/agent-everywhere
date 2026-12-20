@@ -116,7 +116,10 @@ fun buildDeleteConfirmationTemplate(
     if (deleting) return loadingTemplate(DELETE_TITLE, status, context)
     val rows = mutableListOf<Row>()
     rows += statusRows(status)
-    rows += Row.Builder().setTitle(sessionTitle(session.title)).build()
+    val title = sessionTitle(session.title)
+    if (title.isNotBlank()) {
+        rows += Row.Builder().setTitle(title).build()
+    }
     if (error != null) rows += Row.Builder().setTitle(error).build()
     rows += Row.Builder()
         .setTitle("Delete")
