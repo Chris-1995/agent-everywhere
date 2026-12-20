@@ -114,4 +114,7 @@ const val NO_MESSAGES_PREVIEW = "No messages yet"
 
 /** Newest non-blank message, used as the one-line preview in a phone session row. */
 fun latestMessagePreview(messages: List<Message>): String? =
-    messages.lastOrNull { it.text.isNotBlank() }?.text?.trim()
+    messages.lastOrNull { it.text.isNotBlank() }
+        ?.text
+        ?.let(::singleLinePreview)
+        ?.takeIf { it.isNotEmpty() }

@@ -99,6 +99,37 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun markdown_rendersAsPlainText_inPreviewAndChat() {
+        val plain = "Merged PR #65 into main, changed app/src/main/MainActivity.kt and kept build.gradle.kts."
+        server.addSession(
+            FakeSession(
+                id = "markdown-1",
+                title = "Markdown preview",
+                messages = mutableListOf(
+                    FakeMessage(
+                        "assistant",
+                        "Merged [PR #65](https://github.com/Chris-1995/agent-everywhere/pull/65) " +
+                            "into `main`, changed `app/src/main/MainActivity.kt` and kept `build.gradle.kts`.",
+                    ),
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_markdown-1")
+        onNodeWithText(plain).assertIsDisplayed()
+        assertFalse(hasText("](", substring = true))
+        screenshot("15-markdown-preview")
+
+        onNodeWithTag("session_row_markdown-1").performClick()
+        waitForTag("chat_input")
+        waitForText(plain)
+        onNodeWithText(plain).assertIsDisplayed()
+        assertFalse(hasText("`", substring = true))
+        screenshot("16-markdown-chat")
+    }
+
+    @Test
     fun chat_showsWaiting_andSendFailureKeepsText() {
         server.addSession(FakeSession(id = "chat-1", title = "Treadmill question"))
         server.sayGate = CountDownLatch(1)
@@ -204,9 +235,7 @@ class PhoneE2ETest {
             .assertIsDisplayed()
         screenshot("09-delete-dialog")
         onNodeWithTag("delete_cancel").performClick()
-        waitUntil {
-            compose.onAllNodesWithText("Delete session?").fetchSemanticsNodes().isEmpty()
-        }
+        waitUntil { !hasText("Delete session?") }
         assertTrue(server.hasSession("delete-me"))
         assertFalse(server.requests.any { it.method == "DELETE" })
 
@@ -214,9 +243,7 @@ class PhoneE2ETest {
         waitForTag("delete_confirm")
         onNodeWithTag("delete_confirm").performClick()
         waitUntil { !server.hasSession("delete-me") }
-        waitUntil {
-            compose.onAllNodesWithTag("session_row_delete-me").fetchSemanticsNodes().isEmpty()
-        }
+        waitUntil { !hasTag("session_row_delete-me") }
         onNodeWithTag("session_row_keep-me").assertIsDisplayed()
         assertTrue(
             server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" },
@@ -321,23 +348,42 @@ class PhoneE2ETest {
     }
 
     private fun waitForTag(tag: String) {
-        compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
-        }
+        compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
     }
 
     private fun waitForText(text: String) {
-        compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
-        }
+        compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
     }
 
     private fun waitUntilTagEnabled(tag: String) {
         compose.waitUntil(timeoutMillis = 15_000) {
-            val nodes = compose.onAllNodesWithTag(tag).fetchSemanticsNodes()
+            val nodes = try {
+                compose.onAllNodesWithTag(tag).fetchSemanticsNodes()
+            } catch (_: IllegalStateException) {
+                emptyList()
+            }
             nodes.isNotEmpty() && nodes.none { SemanticsProperties.Disabled in it.config }
         }
     }
+
+    // An activity start or onNewIntent delivery briefly leaves no Compose hierarchy attached.
+    // Compose throws IllegalStateException for that moment; treat it as "not there yet" and
+    // let waitUntil retry until the timeout.
+    private fun hasTag(tag: String): Boolean =
+        try {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        } catch (_: IllegalStateException) {
+            false
+        }
+
+    private fun hasText(text: String, substring: Boolean = false): Boolean =
+        try {
+            compose.onAllNodesWithText(text, substring = substring)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        } catch (_: IllegalStateException) {
+            false
+        }
 
     private fun waitUntil(condition: () -> Boolean) {
         compose.waitUntil(timeoutMillis = 15_000, condition = condition)
