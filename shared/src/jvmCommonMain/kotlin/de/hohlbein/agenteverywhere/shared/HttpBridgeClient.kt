@@ -1,10 +1,14 @@
 package de.hohlbein.agenteverywhere.shared
 
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+
+private const val TURN_POLL_MS = 1_000L
+private const val TURN_POLL_RETRIES = 10
 
 class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
@@ -101,16 +105,43 @@ class HttpBridgeClient(
 
     override fun say(sessionId: String, text: String): Reply {
         val body = JSONObject().put("text", text).toString()
-        // The bridge waits up to 120 s for the turn; keep the read timeout above that.
-        val response = JSONObject(
-            request("POST", "/sessions/$sessionId/say", body, readTimeoutMs = 130_000),
-        )
+        // The bridge starts the turn and returns 202 at once when it is still running.
+        val response = JSONObject(request("POST", "/sessions/$sessionId/say", body))
+        if (!response.optBoolean("pending", false)) return parseReply(response, text)
+        val turn = response.optString("turn")
+        val path = if (turn.isEmpty()) {
+            "/sessions/$sessionId/turn"
+        } else {
+            "/sessions/$sessionId/turn?turn=$turn"
+        }
+        while (true) {
+            Thread.sleep(TURN_POLL_MS)
+            val polled = JSONObject(pollTurn(path))
+            if (!polled.optBoolean("pending", false)) return parseReply(polled, text)
+        }
+    }
+
+    // A brief tailnet drop or bridge restart must resume the same turn, not fail the send.
+    private fun pollTurn(path: String): String {
+        var retries = 0
+        while (true) {
+            try {
+                return request("GET", path)
+            } catch (e: IOException) {
+                if (retries >= TURN_POLL_RETRIES) throw e
+                retries++
+                Thread.sleep(TURN_POLL_MS)
+            }
+        }
+    }
+
+    private fun parseReply(response: JSONObject, fallbackText: String): Reply {
         val user = response.optJSONObject("user") ?: JSONObject()
         return Reply(
             answer = response.optString("answer"),
             user = Message(
                 role = "user",
-                text = user.optString("text", text),
+                text = user.optString("text", fallbackText),
                 time = user.optLong("time", 0L),
             ),
             time = response.optLong("time", 0L),

@@ -1,12 +1,16 @@
+import contextlib
 import gzip
 import importlib.util
+import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -249,19 +253,117 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertFalse(body["accepted"])
         self.assertEqual(body["error"], "model unavailable")
 
-    def test_say_wait_timeout_returns_non_200(self):
+    def test_long_turn_returns_pending_then_answer_on_poll(self):
+        self.bridge.TURN_GRACE = 0.1
+        self.bridge.WAIT_RETRY = 0.01
+        release = threading.Event()
+        waits = []
+
         def run(cmd, **kwargs):
-            if cmd[3].endswith("/prompt"):
+            path = cmd[3]
+            if path.endswith("/prompt"):
                 user = {"id": "msg_u", "type": "user",
                         "time": {"created": 1000}, "text": "hello"}
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
-            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 0)
+            if path.endswith("/wait"):
+                waits.append(kwargs.get("timeout"))
+                if len(waits) == 1:
+                    raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 0)
+                release.wait(5)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user", "payload": {"text": "hello"},
+                 "time": {"created": 1000}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": "Hi there"}]},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
 
         with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            started = time.monotonic()
             code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
-        self.assertEqual(code, 504)
-        self.assertFalse(body["accepted"])
-        self.assertIn("120", body["error"])
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(code, 202)
+            self.assertLess(elapsed, 2)
+            self.assertTrue(body["accepted"])
+            self.assertTrue(body["pending"])
+            turn_id = body["turn"]
+            self.assertEqual(body["user"], {"text": "hello", "time": 1000})
+
+            for _ in range(100):
+                if len(waits) >= 2:
+                    break
+                time.sleep(0.01)
+            self.assertGreaterEqual(len(waits), 2)
+            self.assertGreaterEqual(waits[0], 120)
+
+            code, pending = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+            self.assertEqual(code, 202)
+            self.assertTrue(pending["pending"])
+
+            release.set()
+            for _ in range(100):
+                code, done = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+                if code == 200:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(code, 200)
+            self.assertEqual(done["answer"], "Hi there")
+            self.assertEqual(done["time"], 2000)
+            self.assertEqual(done["user"], {"text": "hello", "time": 1000})
+
+    def test_pending_turn_resumes_after_bridge_restart(self):
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_1",
+            "state": "pending",
+            "created": 1,
+            "user": {"text": "hello", "time": 1000},
+        })
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user", "payload": {"text": "hello"},
+                 "time": {"created": 1000}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": "Recovered"}]},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, _ = self._get("/sessions/ses_x/turn/turn_1")
+            self.assertEqual(code, 202)
+            for _ in range(100):
+                code, done = self._get("/sessions/ses_x/turn?turn=turn_1")
+                if code == 200:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(code, 200)
+        self.assertEqual(done["answer"], "Recovered")
+
+    def test_broken_pipe_is_quiet(self):
+        handler = object.__new__(self.bridge.Handler)
+        handler.send_response = lambda code: None
+        handler.send_header = lambda name, value: None
+        handler.end_headers = lambda: None
+
+        class BrokenWriter:
+            def write(self, data):
+                raise BrokenPipeError()
+
+        handler.wfile = BrokenWriter()
+        handler._send(200, {"ok": True})
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            try:
+                raise BrokenPipeError()
+            except BrokenPipeError:
+                self.server.handle_error(None, ("127.0.0.1", 0))
+        self.assertEqual(buf.getvalue(), "")
 
     def test_history_returns_latest_turns_oldest_first(self):
         history = {"data": [
@@ -779,6 +881,96 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(seen[-1][-1]).get("title"), "Treadmill question")
 
+    def test_create_session_sends_configured_location(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_new"}}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions", {"channel": "phone"})
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"id": "ses_new"})
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": "/home/pi/code"},
+        )
+
+    def test_create_session_location_comes_from_environment(self):
+        with unittest.mock.patch.dict(
+            os.environ, {"AGENT_EVERYWHERE_SESSION_DIRECTORY": "/tmp/project"}
+        ):
+            bridge = _load_bridge(Path(self.tmp.name))
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_env"}}), "")
+
+        with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+            status, body = bridge.create_session("probe")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["id"], "ses_env")
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": "/tmp/project"},
+        )
+
+    def test_create_session_blank_location_falls_back_to_default(self):
+        for blank in ("", "   "):
+            with self.subTest(value=blank):
+                with unittest.mock.patch.dict(
+                    os.environ, {"AGENT_EVERYWHERE_SESSION_DIRECTORY": blank}
+                ):
+                    bridge = _load_bridge(Path(self.tmp.name))
+                seen = []
+
+                def run(cmd, **kwargs):
+                    seen.append(cmd)
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({"data": {"id": "ses_blank"}}), "")
+
+                with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+                    status, _ = bridge.create_session("probe")
+
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    json.loads(seen[-1][-1])["location"],
+                    {"directory": "/home/pi/code"},
+                )
+
+    def test_sessions_lists_sessions_from_multiple_projects(self):
+        sessions = {"data": [
+            {"id": "ses_code", "title": "Code", "agent": "general",
+             "projectID": "3f8b974c38c5baeef5dbd45311e29fa472d1b115",
+             "location": {"directory": "/home/pi/code"},
+             "time": {"updated": 300}},
+            {"id": "ses_other", "title": "Other", "agent": "work",
+             "projectID": "7053eaf980919d1f735f0afdc94257b3a36c2498",
+             "location": {"directory": "/home/pi"},
+             "time": {"updated": 200}},
+        ]}
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [s["id"] for s in body["sessions"]],
+            ["ses_code", "ses_other"],
+        )
+        self.assertEqual(seen[-1][3], "/api/session")
+
     def test_sessions_keeps_blank_title_empty(self):
         sessions = {"data": [
             {"id": "ses_blank", "title": "", "agent": "general",
@@ -1153,6 +1345,71 @@ class SessionLoadTimingTest(unittest.TestCase):
 
         self.assertLess(result["cold"] * 2, result["legacy"])
         self.assertLess(result["warm"], result["cold"])
+
+
+def _parse_systemd_unit(text):
+    sections = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, {})
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        sections[current].setdefault(key.strip(), []).append(value.strip())
+    return sections
+
+
+class DeploymentConfigTest(unittest.TestCase):
+    def _service(self):
+        unit = (ROOT / "deploy/agent-everywhere.service").read_text()
+        return _parse_systemd_unit(unit).get("Service", {})
+
+    def test_bridge_unit_sets_explicit_session_directory(self):
+        service = self._service()
+        self.assertEqual(
+            service.get("WorkingDirectory"),
+            ["/home/pi/code/agent-everywhere"],
+        )
+        environment = {}
+        for entry in service.get("Environment", []):
+            for assignment in shlex.split(entry):
+                name, value = assignment.split("=", 1)
+                environment[name] = value
+        self.assertEqual(
+            environment.get("AGENT_EVERYWHERE_SESSION_DIRECTORY"),
+            "/home/pi/code",
+        )
+
+    def test_bridge_session_directory_works_from_unit_environment(self):
+        environment = {}
+        for entry in self._service().get("Environment", []):
+            for assignment in shlex.split(entry):
+                name, value = assignment.split("=", 1)
+                environment[name] = value
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.dict(os.environ, environment):
+                bridge = _load_bridge(Path(tmp))
+            seen = []
+
+            def run(cmd, **kwargs):
+                seen.append(cmd)
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "ses_deploy"}}), "")
+
+            with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+                status, _ = bridge.create_session("probe")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": environment["AGENT_EVERYWHERE_SESSION_DIRECTORY"]},
+        )
 
 
 class KnowledgeSearchTest(unittest.TestCase):

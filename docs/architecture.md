@@ -56,7 +56,9 @@ further decisions return 404.
 ## Waiting
 
 Measured on the Pi: a short answer without tools 3.3 seconds, an answer with two looks at
-the knowledge base about 30 seconds. So the channel does not stay silent, it accompanies:
+the knowledge base about 30 seconds. The bridge submits the prompt and returns a pending
+turn once the initial grace has passed, so a long model turn is polled rather than held
+open until an HTTP timeout. So the channel does not stay silent, it accompanies:
 
 1. Receipt: "I am looking into it."
 2. After about ten seconds, an interim update.

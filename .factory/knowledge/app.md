@@ -51,13 +51,18 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `HttpURLConnection` and `org.json` (dependency `org.json:json:20240303`), the
   `Dispatchers.IO` actual, and from #53 the shared Compose UI source set under
   `shared/ui/`; `androidUnitTest` and `desktopTest` also declare `org.json`.
-  timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
+  timeout 5 s connect / 30 s read (including `say`, which the bridge answers promptly),
   calls `GET /sessions?limit=N`, `POST /sessions` with `{"title", "agent"}` plus non-null
   `channel` and `device`, `GET /sessions/<id>/history?limit=N`,
   `POST /sessions/<id>/say` with `{"text": text}` unchanged, `GET /sessions/<id>/card` and
   `POST /sessions/<id>/decision`. `createSession` parses `id`; invalid JSON and a missing or
   blank id throw `BridgeResponseException`, and all non-2xx responses including 404 keep the
-  bridge `error` text. `say` parses `answer`, `time` and `user`; a non-2xx
+  bridge `error` text. `say` parses `answer`, `time` and `user`; when the bridge returns
+  202 `pending` with a `turn` id it polls `GET /sessions/<id>/turn?turn=<id>` every 1 s
+  until the done response, so short and multi-minute turns share the same `Reply` path
+  and `ChatState`/notification-reply callers are unchanged. A transport `IOException`
+  during a poll is retried up to 10 times at 1 s intervals so a brief tailnet drop or
+  bridge restart resumes the same turn; a non-2xx response still ends the wait at once. A non-2xx
   `error` field becomes the `BridgeResponseException` message (with its HTTP `status`); a 404
   from card or decision returns `null` (closed/missing card), other non-2xx throws
   `BridgeResponseException`; transport failures stay `IOException`. `isBridgeUnreachable()`
@@ -144,8 +149,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   states and `chatCallback` pass-through.
 - Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message,
   time)`) is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient`
-  parses `answer`, `time` and `user`, uses a 130 s read timeout (bridge waits up to 120 s)
-  and turns a non-2xx `error` field into the `IOException` message.
+  parses `answer`, `time` and `user`, polls `/sessions/<id>/turn?turn=<id>` on a 202
+  `pending` reply, uses the 30 s read timeout and turns a non-2xx `error` field into the
+  `IOException` message.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`).
   `buildSessionListTemplate` takes sessions, `loading`, an optional error text, `status`,
@@ -264,8 +270,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   test tag `sessions_list` so that test can scroll to the last preview row; without the
   scroll a ten-row list does not compose its last row on shorter screens.
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
-  `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
-  `client.sessionsWithMessages(limit = 10, historyLimit = 5)` like the car; with an empty
+  `session_id` extra is present, otherwise the decision page. `PhoneApp` uses
+  `SessionsFlow`: it loads `client.sessions(limit = 10)` first and publishes the rows, then
+  fetches each session's `client.history(id, limit = 5)` in parallel and fills the preview
+  through `PhoneSessionsState.messagesLoaded` (a failed history leaves the row empty, no
+  load error; a reload invalidates earlier history results by generation). With an empty
   list it immediately calls `client.createSession(title = "", channel = "phone")` (no
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
@@ -427,11 +436,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
   `desktop` passes `vpnConnected = true`. The shared screens use the shared design
   tokens, session/status vector icons and chat/decision state.
-- Shared flows in `commonMain`: `SessionsFlow` owns load (including the queued-reload
+- Shared flows in `commonMain`: `SessionsFlow` owns load (sessions first, then parallel
+  histories with the load generation discarding stale responses, plus the queued-reload
   stale-response loop), create (empty-list direct create with channel/device) and
   delete confirmation for both phone and desktop; `DecisionPageFlow` owns card load,
   selection and send, including reachability and failed-send recovery.
-  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths.
+  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths,
+  including sessions visible before gated histories finish and failed histories.
 - The desktop app has the session list (new session, preview, kind icon, reload,
   delete confirmation, empty-list direct create), chat (history, send, waiting spinner,
   errors, ready to retry a failed send), decision page (questions, options, hints,
@@ -471,11 +482,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   `sessions_list`, session rows and delete, delete confirmation (`delete_dialog`,
   `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back
-  and decision options/buttons. Eleven tests cover list/chat/reply, composer short and
+  and decision options/buttons. Twelve tests cover list/chat/reply, composer short and
   long multi-line paste with cursor placement, markdown preview/chat, waiting and failed
   send, decision selection/end, delete cancel/confirm, the delete dialog at 1.5x
   accessibility font scale, empty-list creation, list error/retry, notification/deep-link
-  intents and the legacy/aggregate load timing comparison. The dialog checks assert
+  intents, a gated history that keeps the header and rows visible before previews arrive,
+  and the legacy/aggregate load timing comparison. The dialog checks assert
   the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding, `Space4` inset,
   `Space3` button gap) and `aeShapes().extraLarge` directly, measure title/body/action
   bounds against the tagged Surface using values derived from `DesignTokens`, and check the text
@@ -494,8 +506,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
   MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
   safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
-  system bars. Still open in issues #69-#71: slow initial load,
-  dominant row Delete action and overlapping reload indicator.
+  system bars. Still open in issue #71: overlapping reload indicator.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.

@@ -298,6 +298,131 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sayPollsPendingTurnUntilAnswer() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val seen = mutableListOf<String>()
+        server.createContext("/") { exchange ->
+            exchange.requestBody.bufferedReader().use { it.readText() }
+            seen += "${exchange.requestMethod} ${exchange.requestURI}"
+            val (status, body) = if (exchange.requestMethod == "POST") {
+                202 to """{"accepted":true,"pending":true,"turn":"t1",
+                    "user":{"text":"hello","time":1}}"""
+            } else {
+                200 to """{"accepted":true,"answer":"Long done","time":3,
+                    "user":{"text":"hello","time":1}}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val reply = HttpBridgeClient("http://127.0.0.1:${server.address.port}")
+                .say("ses_one", "hello")
+
+            assertEquals("Long done", reply.answer)
+            assertEquals(3L, reply.time)
+            assertEquals("hello", reply.user.text)
+            assertEquals(1L, reply.user.time)
+            assertEquals("POST /sessions/ses_one/say", seen[0])
+            assertEquals("GET /sessions/ses_one/turn?turn=t1", seen[1])
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun sayPollRetriesTransientTransportFailures() {
+        val server = ServerSocket(0)
+        val seen = mutableListOf<String>()
+        val responder = Thread {
+            for (index in 0 until 3) {
+                server.accept().use { socket ->
+                    val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+                    val requestLine = reader.readLine() ?: return@use
+                    seen += requestLine
+                    var contentLength = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                            contentLength = line.substringAfter(':').trim().toInt()
+                        }
+                    }
+                    repeat(contentLength) { reader.read() }
+                    // Drop the first poll connection before sending any response.
+                    if (index == 1) return@use
+                    val (status, body) = if (index == 0) {
+                        "202 Accepted" to """{"accepted":true,"pending":true,"turn":"t1",
+                            "user":{"text":"hello","time":1}}"""
+                    } else {
+                        "200 OK" to """{"accepted":true,"answer":"Resumed","time":5,
+                            "user":{"text":"hello","time":1}}"""
+                    }
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    val output = socket.getOutputStream()
+                    output.write(("HTTP/1.1 $status\r\nContent-Type: application/json\r\n" +
+                        "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                        .toByteArray(Charsets.UTF_8))
+                    output.write(bytes)
+                    output.flush()
+                }
+            }
+        }
+        responder.start()
+        try {
+            val reply = HttpBridgeClient("http://127.0.0.1:${server.localPort}")
+                .say("ses_one", "hello")
+
+            assertEquals("Resumed", reply.answer)
+            assertEquals(
+                listOf(
+                    "POST /sessions/ses_one/say HTTP/1.1",
+                    "GET /sessions/ses_one/turn?turn=t1 HTTP/1.1",
+                    "GET /sessions/ses_one/turn?turn=t1 HTTP/1.1",
+                ),
+                seen,
+            )
+        } finally {
+            server.close()
+            responder.join(2_000)
+        }
+    }
+
+    @Test
+    fun sayPollEndsOnNon2xxResponse() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        var gets = 0
+        server.createContext("/") { exchange ->
+            exchange.requestBody.bufferedReader().use { it.readText() }
+            val (status, body) = if (exchange.requestMethod == "POST") {
+                202 to """{"accepted":true,"pending":true,"turn":"t1",
+                    "user":{"text":"hello","time":1}}"""
+            } else {
+                gets++
+                502 to """{"accepted":false,"error":"turn failed"}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val error = assertFailsWith<BridgeResponseException> {
+                HttpBridgeClient("http://127.0.0.1:${server.address.port}")
+                    .say("ses_one", "hello")
+            }
+
+            assertEquals(502, error.status)
+            assertEquals(1, gets)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun deleteSessionKeepsTransportFailuresAsIoException() {
         val socket = ServerSocket(0)
         val port = socket.localPort

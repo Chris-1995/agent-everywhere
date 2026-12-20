@@ -8,7 +8,7 @@ The command `opencode api` brings the login along and is the way the bridge uses
 | Call | Effect | Measured |
 |---|---|---|
 | `GET /api/session` | all sessions with title, agent, time | 0.47 s |
-| `POST /api/session` | create a session, `{"title","agent"}` | 0.5 s |
+| `POST /api/session` | create a session, `{"title","agent","location":{"directory"}}`; `location` defaults to the server's working directory | 0.5 s |
 | `GET /api/session/<id>` | one session with state (`time.busy`) | 0.4 s |
 | `GET /api/session/<id>/message` | history of the session | 0.4 s |
 | `POST /api/session/<id>/prompt` | put a sentence into the session, `{"text"}` | 0.45 s |
@@ -21,6 +21,13 @@ The full description is available at any time with `opencode api GET /openapi.js
 the truth, not this file.
 
 ## Pitfalls
+
+**`POST /api/session` inherits the server's working directory unless told otherwise.**
+A session created without `location` lands in the project of whatever directory the
+`opencode` process runs in, which may be a different project than the one the owner
+views. Pass `"location": {"directory": "<absolute path>"}` to create it in the intended
+project. `GET /api/session` lists sessions across all projects unless filtered by
+`project` or `directory`.
 
 **`prompt` starts the turn but returns no answer.** The call stores the sentence and starts
 the agent; what comes back is the user message. The answer is read from the history: an
@@ -35,7 +42,9 @@ assistant message carries `content[]`, and the answer is the part with `type: "t
 agent goes idle: 0.44 s on an idle session, 1.13 s for a short turn, 8.50 s on a turn with a
 `sleep 5` tool call. The fallback is the `idle` message in the history with its `outcome`,
 and `time.idle` on the session. One turn holds several assistant messages and exactly one
-`idle` message; `finish: "stop"` is per step, not per turn.
+`idle` message; `finish: "stop"` is per step, not per turn. The bridge runs this call in a
+background thread and retries it when its 120 s subprocess timeout expires, so a multi-minute
+turn is never reported as a 504.
 
 **`time.busy` is not a flag.** It is an epoch-ms timestamp for the start of the last run and
 is never cleared: 11 of 12 measured sessions were idle while `busy` was still set.
