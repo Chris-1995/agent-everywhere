@@ -254,7 +254,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Creation errors stay in the list state with a Retry action. After creating, the new
   session is added to the list state and opening the chat focuses its input; going back
   reloads the list so the title comes from opencode. The list reloads on return and by
-  pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
+  pull-to-refresh (`PullToRefreshBox`). Since #81 `PhoneApp` keeps a local
+  `pullRefreshing` flag set only by the pull gesture and cleared when the load ends:
+  `isRefreshing` uses that flag, not `state.loading`, so the initial and automatic
+  loads show only the centered spinner (`sessions_loading`) while the header and status
+  stay visible; the default indicator is tagged `pull_refresh_indicator` only while
+  pulling. A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
   An empty list that failed to reload shows `loadError` with Retry for the load, and a
@@ -402,9 +407,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Seven tests cover list/chat/reply, waiting and failed send, decision
-  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
-  notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  options/buttons. Eight tests cover list/chat/reply, initial load spinner (with a
+  `sessionListGate` on `FakeBridgeServer` delaying `GET /sessions`), waiting and failed
+  send, decision selection/end, delete cancel/confirm, empty-list creation, list
+  error/retry and notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Workflow job `emulator-e2e`
   depends on `debug`,

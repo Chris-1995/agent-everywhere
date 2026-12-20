@@ -15,7 +15,8 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
   language: `new_session`, `session_row_<id>`, `session_delete_<id>`,
-  `delete_cancel`, `delete_confirm`, `chat_back`, `chat_input`, `chat_send`,
+  `delete_cancel`, `delete_confirm`, `sessions_loading`, `pull_refresh_indicator`,
+  `chat_back`, `chat_input`, `chat_send`,
   `decision_back`, `decision_option_<question>_<option>`, `decision_send`,
   `decision_send_end`.
 - Every test saves a full-screen PNG through `UiAutomation.executeShellCommand` and
@@ -33,6 +34,7 @@ Cases in `PhoneE2ETest`:
 | Test | Flow |
 |---|---|
 | `sessionList_opensChat_andSendsReply` | Session list with kind icon and preview, open chat, send a reply, assert the bridge receives the exact text and shows the answer |
+| `initialLoad_showsOneSpinner_andKeepsHeader` | Delayed first list response shows exactly the content spinner, no pull-to-refresh indicator, and keeps the `Sessions` header visible |
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `delete_asksFirst_andRemovesOnlyConfirmedSession` | Cancel keeps the row and sends no DELETE; confirm removes only that session and sends DELETE |

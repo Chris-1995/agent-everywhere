@@ -138,6 +138,13 @@ recognition, no cached answers.
   goes straight to the create flow, and an unreachable bridge stays a `Bridge offline`
   status without an error row.
 
+- Phone initial load (#81, 2026-12-19): `PullToRefreshBox` is driven by a local
+  `pullRefreshing` flag set only by the pull gesture and cleared when `state.loading`
+  ends, instead of by `state.loading` itself; initial and automatic loads show only the
+  centered content spinner, and the header with connection status stays visible. The
+  `pull_refresh_indicator` tag exists only while a user pull is refreshing, checked by
+  the `initialLoad_showsOneSpinner_andKeepsHeader` E2E test.
+
 - Phone messaging notifications (#52, 2026-12-19): the phone reuses the car
   `MessagingStyle` notification helpers and `NotificationReplyService` through the
   `app` module's `car` dependency; channel `messages` is ensured by

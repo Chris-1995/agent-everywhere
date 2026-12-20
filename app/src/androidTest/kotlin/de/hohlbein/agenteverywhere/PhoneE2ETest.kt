@@ -53,6 +53,7 @@ class PhoneE2ETest {
     @After
     fun tearDown() {
         server.sayGate?.countDown()
+        server.sessionListGate?.countDown()
         scenario?.close()
         scenario = null
         server.stop()
@@ -96,6 +97,25 @@ class PhoneE2ETest {
         val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
         assertEquals("Hello bridge", JSONObject(say.body).getString("text"))
         screenshot("03-chat-answer")
+    }
+
+    @Test
+    fun initialLoad_showsOneSpinner_andKeepsHeader() {
+        server.addSession(FakeSession(id = "load-1", title = "Loaded session"))
+        server.sessionListGate = CountDownLatch(1)
+        launchActivity()
+
+        waitForTag("sessions_loading")
+        assertEquals(1, compose.onAllNodesWithTag("sessions_loading").fetchSemanticsNodes().size)
+        onNodeWithTag("sessions_loading").assertIsDisplayed()
+        onNodeWithText("Sessions").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithTag("pull_refresh_indicator").fetchSemanticsNodes().isEmpty())
+        screenshot("00-initial-load")
+
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_load-1")
+        assertTrue(compose.onAllNodesWithTag("sessions_loading").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithTag("pull_refresh_indicator").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
