@@ -370,7 +370,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `BridgeResponseException` and transport failures to `IOException`.
 - Phone: `PhoneSessionsState` holds `pendingDeleteId` / `deletingSessionId` / `deleteError`
   (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
-  has a `Delete` button; tapping asks in an `AlertDialog` before the call. After success the
+  has an overflow icon button (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that
+  opens a `DropdownMenu` with the red `Delete` item (test tag `session_delete_<id>`); tapping it
+  asks in an `AlertDialog` before the call (#70). After success the
   row is removed and the list reloads, so deleting the only session triggers the existing
   empty-list create rule. A reload requested while a load is in flight is queued and the
   in-flight response is discarded as stale, so a deleted row cannot come back; both

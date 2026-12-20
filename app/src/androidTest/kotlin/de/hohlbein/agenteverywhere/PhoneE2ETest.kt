@@ -271,6 +271,9 @@ class PhoneE2ETest {
         waitForTag("session_row_delete-me")
         waitForTag("session_row_keep-me")
 
+        onNodeWithTag("session_menu_delete-me").performClick()
+        waitForTag("session_delete_delete-me")
+        screenshot("09-session-menu")
         onNodeWithTag("session_delete_delete-me").performClick()
         waitForText("Delete session?")
         onNodeWithText("\"Temporary session\" and its history will be deleted.")
@@ -281,6 +284,8 @@ class PhoneE2ETest {
         assertTrue(server.hasSession("delete-me"))
         assertFalse(server.requests.any { it.method == "DELETE" })
 
+        onNodeWithTag("session_menu_delete-me").performClick()
+        waitForTag("session_delete_delete-me")
         onNodeWithTag("session_delete_delete-me").performClick()
         waitForTag("delete_confirm")
         onNodeWithTag("delete_confirm").performClick()

@@ -19,11 +19,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -275,6 +282,7 @@ private fun AeSessionRow(
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -319,12 +327,38 @@ private fun AeSessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("session_delete_${session.id}"),
-                enabled = !deleting,
-            ) {
-                Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.testTag("session_menu_${session.id}"),
+                    enabled = !deleting,
+                ) {
+                    Icon(
+                        imageVector = AeIcons.Overflow,
+                        contentDescription = "More actions",
+                        modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                        tint = AeTheme.colors.inkMuted,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "Delete",
+                                style = AeTheme.type.label,
+                                color = AeTheme.colors.danger,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                        modifier = Modifier.testTag("session_delete_${session.id}"),
+                    )
+                }
             }
         }
     }
