@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.shared
 
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONArray
@@ -7,6 +8,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 private const val TURN_POLL_MS = 1_000L
+private const val TURN_POLL_RETRIES = 10
 
 class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
@@ -78,8 +80,22 @@ class HttpBridgeClient(
         }
         while (true) {
             Thread.sleep(TURN_POLL_MS)
-            val polled = JSONObject(request("GET", path))
+            val polled = JSONObject(pollTurn(path))
             if (!polled.optBoolean("pending", false)) return parseReply(polled, text)
+        }
+    }
+
+    // A brief tailnet drop or bridge restart must resume the same turn, not fail the send.
+    private fun pollTurn(path: String): String {
+        var retries = 0
+        while (true) {
+            try {
+                return request("GET", path)
+            } catch (e: IOException) {
+                if (retries >= TURN_POLL_RETRIES) throw e
+                retries++
+                Thread.sleep(TURN_POLL_MS)
+            }
         }
     }
 

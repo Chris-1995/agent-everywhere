@@ -60,7 +60,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   bridge `error` text. `say` parses `answer`, `time` and `user`; when the bridge returns
   202 `pending` with a `turn` id it polls `GET /sessions/<id>/turn?turn=<id>` every 1 s
   until the done response, so short and multi-minute turns share the same `Reply` path
-  and `ChatState`/notification-reply callers are unchanged. A non-2xx
+  and `ChatState`/notification-reply callers are unchanged. A transport `IOException`
+  during a poll is retried up to 10 times at 1 s intervals so a brief tailnet drop or
+  bridge restart resumes the same turn; a non-2xx response still ends the wait at once. A non-2xx
   `error` field becomes the `BridgeResponseException` message (with its HTTP `status`); a 404
   from card or decision returns `null` (closed/missing card), other non-2xx throws
   `BridgeResponseException`; transport failures stay `IOException`. `isBridgeUnreachable()`
