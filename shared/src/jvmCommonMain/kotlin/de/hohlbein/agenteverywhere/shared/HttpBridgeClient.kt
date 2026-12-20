@@ -24,7 +24,7 @@ class HttpBridgeClient(
             } else {
                 Session(
                     id = id,
-                    title = item.optString("title", "(untitled)"),
+                    title = item.optString("title", ""),
                     kind = SessionKind.fromWire(optionalString(item, "kind")),
                     page = optionalString(item, "page"),
                 )

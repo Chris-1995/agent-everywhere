@@ -637,6 +637,70 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(seen[-1][-1]).get("title"), "Treadmill question")
 
+    def test_sessions_keeps_blank_title_empty(self):
+        sessions = {"data": [
+            {"id": "ses_blank", "title": "", "agent": "general",
+             "time": {"updated": 100}},
+        ]}
+        messages = {"data": []}
+
+        def run(cmd, **kwargs):
+            payload = messages if "/message" in cmd[-1] else sessions
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        title = body["sessions"][0]["title"]
+        self.assertEqual(title, "")
+        self.assertNotEqual(title, "(untitled)")
+        self.assertNotEqual(title, "Voice session")
+
+    def test_sessions_derives_title_from_content_when_opencode_leaves_it_blank(self):
+        sessions = {"data": [
+            {"id": "ses_blank", "title": "", "agent": "general",
+             "time": {"updated": 100}},
+        ]}
+        messages = {"data": [
+            {"type": "user", "text": "[context card channel: phone]\n\nPlan the garden",
+             "time": {"created": 100}},
+        ]}
+
+        def run(cmd, **kwargs):
+            payload = messages if "/message" in cmd[-1] else sessions
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["sessions"][0]["title"], "Plan the garden")
+
+    def test_sessions_treats_stored_generic_titles_as_blank(self):
+        sessions = {"data": [
+            {"id": "ses_voice", "title": "Voice session", "agent": "general",
+             "time": {"updated": 200}},
+            {"id": "ses_chat", "title": "  voice chat ", "agent": "general",
+             "time": {"updated": 100}},
+        ]}
+        messages = {"data": [
+            {"type": "user", "text": "Plan the garden", "time": {"created": 100}},
+        ]}
+
+        def run(cmd, **kwargs):
+            payload = messages if "/message" in cmd[-1] else sessions
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [s["title"] for s in body["sessions"]],
+            ["Plan the garden", "Plan the garden"],
+        )
+
     def test_sessions_returns_kind_for_each_session(self):
         self.bridge.set_card("ses_dec", {"title": "Card", "questions": []})
         sessions = {"data": [
