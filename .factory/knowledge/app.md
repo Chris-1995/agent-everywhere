@@ -256,8 +256,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
 ## Phone (Compose Multiplatform)
 
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
-  `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
-  `client.sessionsWithMessages(limit = 10, historyLimit = 5)` like the car; with an empty
+  `session_id` extra is present, otherwise the decision page. `PhoneApp` uses
+  `SessionsFlow`: it loads `client.sessions(limit = 10)` first and publishes the rows, then
+  fetches each session's `client.history(id, limit = 5)` in parallel and fills the preview
+  through `PhoneSessionsState.messagesLoaded` (a failed history leaves the row empty, no
+  load error; a reload invalidates earlier history results by generation). With an empty
   list it immediately calls `client.createSession(title = "", channel = "phone")` (no
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
@@ -419,11 +422,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
   `desktop` passes `vpnConnected = true`. The shared screens use the shared design
   tokens, session/status vector icons and chat/decision state.
-- Shared flows in `commonMain`: `SessionsFlow` owns load (including the queued-reload
+- Shared flows in `commonMain`: `SessionsFlow` owns load (sessions first, then parallel
+  histories with the load generation discarding stale responses, plus the queued-reload
   stale-response loop), create (empty-list direct create with channel/device) and
   delete confirmation for both phone and desktop; `DecisionPageFlow` owns card load,
   selection and send, including reachability and failed-send recovery.
-  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths.
+  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths,
+  including sessions visible before gated histories finish and failed histories.
 - The desktop app has the session list (new session, preview, kind icon, reload,
   delete confirmation, empty-list direct create), chat (history, send, waiting spinner,
   errors, ready to retry a failed send), decision page (questions, options, hints,
@@ -463,17 +468,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
   `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
-  options/buttons. Ten tests cover
-  list/chat/reply, composer short and long multi-line paste with cursor placement,
-  markdown preview/chat, waiting and failed send, decision selection/end, delete
-  cancel/confirm, the delete dialog at 1.5x accessibility font scale, empty-list
-  creation, list error/retry and notification/deep-link intents. The dialog checks assert
-  the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding, `Space4` inset,
-  `Space3` button gap) and `aeShapes().extraLarge` directly, measure title/body/action
-  bounds against the tagged Surface using values derived from `DesignTokens`, and check the text
-  layout contains every character inside its node with no visual overflow; the
-  large-font test sets `settings put system font_scale 1.5` through shell, reads the value
-  back to confirm the write, and reports a failed restore as a test failure. Tests launch
+  options/buttons. Eleven tests cover list/chat/reply, composer short and long multi-line
+  paste with cursor placement, markdown preview/chat, waiting and failed send, decision
+  selection/end, delete cancel/confirm, the delete dialog at 1.5x accessibility font
+  scale, empty-list creation, list error/retry, notification/deep-link intents and a gated
+  history that keeps the header and rows visible before previews arrive. Tests launch
   the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
@@ -486,8 +485,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
   MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
   safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
-  system bars. Still open in issues #69-#71: slow initial load,
-  dominant row Delete action and overlapping reload indicator.
+  system bars. Still open in issue #71: overlapping reload indicator.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.
