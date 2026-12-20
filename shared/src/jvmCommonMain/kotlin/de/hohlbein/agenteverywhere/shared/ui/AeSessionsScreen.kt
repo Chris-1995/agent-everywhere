@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -25,7 +24,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,42 +58,10 @@ fun AeSessionsScreen(
 ) {
     val pendingDelete = state.find(state.pendingDeleteId)
     if (pendingDelete != null) {
-        AlertDialog(
-            onDismissRequest = onCancelDelete,
-            title = {
-                Text(
-                    "Delete session?",
-                    style = AeTheme.type.title,
-                    color = AeTheme.colors.ink,
-                )
-            },
-            text = {
-                Text(
-                    if (pendingDelete.title.isBlank()) {
-                        "This session and its history will be deleted."
-                    } else {
-                        "\"${pendingDelete.title}\" and its history will be deleted."
-                    },
-                    style = AeTheme.type.body,
-                    color = AeTheme.colors.inkMuted,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = onConfirmDelete,
-                    modifier = Modifier.testTag("delete_confirm"),
-                ) {
-                    Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = onCancelDelete,
-                    modifier = Modifier.testTag("delete_cancel"),
-                ) {
-                    Text("Cancel", style = AeTheme.type.label)
-                }
-            },
+        AeDeleteSessionDialog(
+            sessionTitle = pendingDelete.title,
+            onCancel = onCancelDelete,
+            onConfirm = onConfirmDelete,
         )
     }
     val status = ConnectionStatus.of(
