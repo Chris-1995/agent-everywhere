@@ -298,7 +298,8 @@ class PhoneE2ETest {
         launchActivity()
         waitForTag("chat_input")
         waitForText("No messages yet")
-        onNodeWithText("(untitled)").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
         screenshot("11-created-session-chat")
         val create = server.requests.single { it.method == "POST" && it.path == "/sessions" }
         val body = JSONObject(create.body)
@@ -306,6 +307,16 @@ class PhoneE2ETest {
         assertEquals("phone", body.getString("channel"))
         assertEquals("general", body.getString("agent"))
         assertFalse(body.has("device"))
+
+        onNodeWithTag("chat_input").performTextInput("Plan the garden")
+        onNodeWithTag("chat_send").performClick()
+        waitForText("Answer from bridge")
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_new-session-1")
+        waitForText("Plan the garden")
+        onNodeWithText("Plan the garden").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -387,6 +398,17 @@ class PhoneE2ETest {
             scenario?.close()
             scenario = ActivityScenario.launch(intent)
         }
+        waitForWindowFocus()
+    }
+
+    // Compose semantics clicks work before the activity window has focus, but clipboard
+    // and IME actions are refused until it does. Wait for the launch transition to settle.
+    private fun waitForWindowFocus() {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            var focused = false
+            scenario?.onActivity { activity -> focused = activity.hasWindowFocus() }
+            focused
+        }
     }
 
     private fun waitForTag(tag: String) {
@@ -404,15 +426,6 @@ class PhoneE2ETest {
         clipboard.setPrimaryClip(ClipData.newPlainText("chat composer paste", text))
         compose.onNodeWithTag("chat_input").performSemanticsAction(SemanticsActions.PasteText) { it() }
         compose.waitForIdle()
-    }
-
-    // Android 10+ denies clipboard reads until the app's window has input focus.
-    private fun waitForWindowFocus() {
-        compose.waitUntil(timeoutMillis = 15_000) {
-            var focused = false
-            scenario?.onActivity { focused = it.hasWindowFocus() }
-            focused
-        }
     }
 
     private fun waitForSelection(tag: String, expected: TextRange) {

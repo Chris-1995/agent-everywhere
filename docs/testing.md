@@ -43,7 +43,7 @@ Cases in `PhoneE2ETest`:
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `delete_asksFirst_andRemovesOnlyConfirmedSession` | Cancel keeps the row and sends no DELETE; confirm removes only that session and sends DELETE |
-| `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title and opens its chat |
+| `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title, opens its chat without a placeholder title, then shows the content title after the first message |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
 
