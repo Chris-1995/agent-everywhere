@@ -290,8 +290,15 @@ recognition, no cached answers.
   the hash check, calls `GET /sessions/<id>/history/hash`, skips `/history` when the hash
   matches, and otherwise merges the returned new tail (or reset window) without duplicates
   via `mergeChatMessages`; a failed refresh keeps the cached copy, corrupt files fall back
-  to the bridge, and a successful session delete removes the cache. Chat loads up to
-  `CHAT_HISTORY_LIMIT = 100` messages and shows all loaded messages (the car still caps
-  its preview at `CHAT_TURNS = 5`). The bridge hash is a SHA-256 chain over message ids
-  and times (fallback canonical JSON), so `/history?after=<hash>` can return only the
-  messages after the cached prefix.
+  to the bridge, and a successful session delete removes the cache. Without a cached hash
+  the first open skips the hash endpoint and uses one reset request (`after=`) that returns
+  the window and its hash; a successful send refreshes the stored hash before saving; a
+  reset with an empty window clears the cached tail. Messages match by role and time, not
+  text or agent, so edited text and bridge-added agent metadata replace the cached entry
+  instead of duplicating it, and `send` appends its turn directly. Chat loads up to
+  `CHAT_HISTORY_LIMIT = 100` messages and shows all loaded messages (`ChatState` takes a
+  `historyLimit`; the car passes `CHAT_TURNS = 5`). The bridge hash is a SHA-256 chain over
+  message ids and times (fallback canonical JSON) on a fixed 1000-message window, so
+  `/history?after=<hash>` can return only the messages after the cached prefix. Phone E2E
+  clears `filesDir/chat-cache` around each test and covers reopen-from-cache plus a
+  new-tail refresh without duplicates.

@@ -137,13 +137,16 @@ Existing routes:
 - Malformed requests return 400: non-object JSON bodies, invalid `Content-Length`,
   non-numeric `GET /sessions?limit=`, like the history route.
 - Chat history hash (#107): `GET /sessions/<id>/history/hash` returns
-  `{"hash": "<sha256>"}` over the latest history window (message ids and times, canonical
-  JSON fallback). `GET /sessions/<id>/history?after=<hash>&limit=N` returns
-  `{"changed": false, "hash", "messages": []}` when the prefix still matches,
+  `{"hash": "<sha256>"}` over the latest fixed history window (`HISTORY_HASH_LIMIT`,
+  1000 messages; message ids and times, canonical JSON fallback).
+  `GET /sessions/<id>/history?after=<hash>&limit=N` hashes the same fixed window and
+  returns `{"changed": false, "hash", "messages": []}` when the prefix still matches,
   `{"changed": true, "hash", "reset": false, "messages": [...]}` with only messages after
-  that prefix, or `reset: true` with the latest `N` messages when the hash is unknown.
-  Without `after` the route keeps the legacy `{"messages": [...]}` shape. The client uses
-  the hash to avoid any `/history` call when nothing changed.
+  that prefix (the tail is capped to the latest `N`), or `reset: true` with the latest
+  `N` messages when the hash is unknown. An explicit empty `after=` is the unknown-hash
+  reset request, so the client's first open without a cached hash gets the window and its
+  hash in one request. Without `after` the route keeps the legacy `{"messages": [...]}`
+  shape. The client uses the hash to avoid any `/history` call when nothing changed.
 - `tools/mcp` `read_knowledge` serves only `docs/**.md` and `.factory/knowledge/*.md`.
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via

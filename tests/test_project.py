@@ -512,6 +512,27 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertEqual(set(legacy.keys()), {"messages"})
             self.assertEqual(len(legacy["messages"]), 2)
 
+            code, first_load = self._get("/sessions/ses_x/history?limit=100&after=")
+            self.assertEqual(code, 200)
+            self.assertTrue(first_load["changed"])
+            self.assertTrue(first_load["reset"])
+            self.assertEqual(hash_two, first_load["hash"])
+            self.assertEqual(len(first_load["messages"]), 2)
+
+            messages.append({
+                "id": "msg_a2", "type": "assistant",
+                "content": [{"type": "text", "text": "Later answer"}],
+                "time": {"created": 3000},
+            })
+            code, limited = self._get(
+                f"/sessions/ses_x/history?limit=1&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertTrue(limited["changed"])
+            self.assertFalse(limited["reset"])
+            self.assertEqual(limited["messages"], [
+                {"role": "assistant", "text": "Later answer", "time": 3000},
+            ])
+
     def test_history_hash_unknown_session_returns_non_200(self):
         def run(cmd, **kwargs):
             return subprocess.CompletedProcess(

@@ -66,11 +66,26 @@ class ChatCacheTest {
     }
 
     @Test
-    fun messageIdentityChangesWhenAnyFieldChanges() {
+    fun messageIdentityIsRoleAndTimeSoIncomingTextAndAgentReplaceTheCache() {
         val base = Message("assistant", "Text", 2, "general")
-        assertTrue(messageKey(base) != messageKey(base.copy(text = "Other")))
+        assertEquals(messageKey(base), messageKey(base.copy(text = "Other")))
+        assertEquals(messageKey(base), messageKey(base.copy(agent = "work")))
         assertTrue(messageKey(base) != messageKey(base.copy(time = 3)))
-        assertTrue(messageKey(base) != messageKey(base.copy(agent = "work")))
+        assertTrue(messageKey(base) != messageKey(base.copy(role = "user")))
+    }
+
+    @Test
+    fun mergeDoesNotDuplicateAnAnswerWhenOnlyTheBridgeAgentDiffers() {
+        val cached = listOf(
+            Message("user", "Question", 2),
+            Message("assistant", "Answer", 3),
+        )
+        val incoming = listOf(
+            Message("user", "Question", 2),
+            Message("assistant", "Answer", 3, "general"),
+        )
+
+        assertEquals(incoming, mergeChatMessages(cached, incoming))
     }
 
     @Test

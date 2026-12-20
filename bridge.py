@@ -857,35 +857,41 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"hash": history_hash(raw)})
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
-            query = parse_qs(path.query)
+            query = parse_qs(path.query, keep_blank_values=True)
             try:
                 limit = int((query.get("limit") or ["50"])[0])
             except ValueError:
                 return self._send(400, {"error": "limit must be a number"})
             if limit < 0:
                 limit = 0
-            after = (query.get("after") or [None])[0]
-            if after:
-                status, response, raw = history_window(parts[1], max(limit, HISTORY_HASH_LIMIT))
+            if "after" in query:
+                after = (query.get("after") or [""])[0]
+                # The hash window is fixed so /history/hash and after-hash hashes agree.
+                status, response, raw = history_window(parts[1])
                 if status != 200:
                     return self._send(status, response)
                 current = history_hash(raw)
-                if after == current:
+                if after and after == current:
                     return self._send(200, {
                         "changed": False,
                         "hash": current,
                         "messages": [],
                     })
-                index = next((
-                    i for i, digest in enumerate(_history_prefix_hashes(raw))
-                    if digest == after
-                ), None)
+                index = None
+                if after:
+                    index = next((
+                        i for i, digest in enumerate(_history_prefix_hashes(raw))
+                        if digest == after
+                    ), None)
                 if index is not None:
+                    tail = raw[index + 1:]
+                    if limit > 0:
+                        tail = tail[-limit:]
                     return self._send(200, {
                         "changed": True,
                         "hash": current,
                         "reset": False,
-                        "messages": chat_turns(raw[index + 1:]),
+                        "messages": chat_turns(tail),
                     })
                 window = raw[-limit:] if limit > 0 else []
                 return self._send(200, {

@@ -507,4 +507,19 @@ class HttpBridgeClientTest {
         assertNull(HttpBridgeClient(stub.url).historyUpdate("ses_one", "h1", limit = 100))
     }
 
+    @Test
+    fun historyUpdateWithoutCachedHashAsksTheBridgeForAResetWindow() = withStub(
+        body = """{"changed":true,"hash":"h1","reset":true,"messages":[
+            {"role":"user","text":"Hello","time":10}
+        ]}""",
+    ) { stub ->
+        val update = HttpBridgeClient(stub.url).historyUpdate("ses_one", null, limit = 100)
+
+        assertEquals(
+            HistoryUpdate(true, "h1", listOf(Message("user", "Hello", 10)), true),
+            update,
+        )
+        assertEquals("limit=100&after=", stub.requests.single().query)
+    }
+
 }

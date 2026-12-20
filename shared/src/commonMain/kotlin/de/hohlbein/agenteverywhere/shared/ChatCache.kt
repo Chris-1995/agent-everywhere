@@ -22,23 +22,21 @@ interface ChatCacheStore {
     fun remove(sessionId: String)
 }
 
-/** Identity used to merge cached messages with a fresh bridge window without duplicates. */
-fun messageKey(message: Message): String =
-    "${message.role}|${message.time}|${message.agent.orEmpty()}|${message.text}"
+/**
+ * Identity used to match a cached message with its bridge counterpart.
+ * Role and time stay stable when text or agent metadata changes.
+ */
+fun messageKey(message: Message): String = "${message.role}|${message.time}"
 
-/** Cached older pages plus incoming messages; incoming messages win for the same key. */
+/** Cached older pages plus incoming messages; the overlapping tail is authoritative. */
 fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Message> {
     if (incoming.isEmpty()) return cached
-    val incomingKeys = incoming.map(::messageKey).toSet()
-    val merged = LinkedHashMap<String, Message>()
-    for (message in cached) {
-        if (messageKey(message) in incomingKeys) continue
-        merged[messageKey(message)] = message
+    val maxOverlap = minOf(cached.size, incoming.size)
+    for (overlap in maxOverlap downTo 1) {
+        val matches = (0 until overlap).all { index ->
+            messageKey(cached[cached.size - overlap + index]) == messageKey(incoming[index])
+        }
+        if (matches) return cached.dropLast(overlap) + incoming
     }
-    for (message in incoming) {
-        val key = messageKey(message)
-        merged.remove(key)
-        merged[key] = message
-    }
-    return merged.values.toList()
+    return cached + incoming
 }

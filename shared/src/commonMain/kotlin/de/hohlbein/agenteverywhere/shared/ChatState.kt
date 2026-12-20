@@ -13,6 +13,7 @@ class ChatState(
     private val client: BridgeClient,
     private val sessionId: String,
     private val cache: ChatCacheStore? = null,
+    private val historyLimit: Int = CHAT_HISTORY_LIMIT,
 ) {
     var messages: List<Message>? = null
         private set
@@ -50,13 +51,12 @@ class ChatState(
             runCatching { fetchUpdate() }
         }
         result.onSuccess { update ->
-            if (update.changed) {
-                messages = mergeChatMessages(messages.orEmpty(), update.messages)
-                update.hash?.let { historyHash = it }
-            } else {
-                if (messages == null) messages = emptyList()
-                update.hash?.let { historyHash = it }
+            messages = when {
+                update.reset && update.messages.isEmpty() -> emptyList()
+                update.changed -> mergeChatMessages(messages.orEmpty(), update.messages)
+                else -> messages ?: emptyList()
             }
+            update.hash?.let { historyHash = it }
             error = null
             unreachable = false
             loaded = true
@@ -72,21 +72,30 @@ class ChatState(
     }
 
     private fun fetchUpdate(): HistoryUpdate {
-        val remoteHash = runCatching { client.historyHash(sessionId) }.getOrNull()
         val cachedHash = historyHash
-        if (remoteHash != null && cachedHash != null) {
-            if (remoteHash == cachedHash) {
-                return HistoryUpdate(changed = false, hash = remoteHash)
-            }
+        if (cachedHash == null) {
+            // One reset request returns the window and its hash; no separate hash call.
             val update = runCatching {
-                client.historyUpdate(sessionId, cachedHash, CHAT_HISTORY_LIMIT)
+                client.historyUpdate(sessionId, null, historyLimit)
             }.getOrNull()
-            if (update != null) return update.copy(hash = update.hash ?: remoteHash)
+            if (update != null) {
+                return update.copy(changed = true, reset = true)
+            }
+        } else {
+            val remoteHash = runCatching { client.historyHash(sessionId) }.getOrNull()
+            if (remoteHash != null) {
+                if (remoteHash == cachedHash) {
+                    return HistoryUpdate(changed = false, hash = remoteHash)
+                }
+                val update = runCatching {
+                    client.historyUpdate(sessionId, cachedHash, historyLimit)
+                }.getOrNull()
+                if (update != null) return update.copy(hash = update.hash ?: remoteHash)
+            }
         }
-        val full = client.history(sessionId, limit = CHAT_HISTORY_LIMIT)
+        val full = client.history(sessionId, limit = historyLimit)
         return HistoryUpdate(
             changed = true,
-            hash = remoteHash,
             messages = full,
             reset = cachedHash == null,
         )
@@ -102,10 +111,10 @@ class ChatState(
         }
         if (result.isSuccess) {
             val reply = result.getOrThrow()
-            messages = mergeChatMessages(
-                messages.orEmpty(),
-                listOf(reply.user, Message("assistant", reply.answer, reply.time)),
-            )
+            // A sent turn is always newer than the cached list; append it even when
+            // the bridge reuses timestamps for several turns.
+            messages = messages.orEmpty() +
+                listOf(reply.user, Message("assistant", reply.answer, reply.time))
             unreachable = false
         } else {
             val failure = result.exceptionOrNull()!!
@@ -115,7 +124,10 @@ class ChatState(
         waiting = false
         onChanged()
         if (result.isSuccess) {
-            withContext(ioDispatcher) { saveCache() }
+            withContext(ioDispatcher) {
+                runCatching { client.historyHash(sessionId) }.getOrNull()?.let { historyHash = it }
+                saveCache()
+            }
         }
         return true
     }

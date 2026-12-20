@@ -33,11 +33,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   sets `createDirectly`, `hasNewSessionRow` marks existing-list entries, `startCreate` /
   `createFailed` / `created` / `openedSessionHandled` cover retry, adding the created
   session and opening its chat; `commonTest/PhoneSessionsStateTest.kt` covers it.
-  `ChatState` (`ChatState.kt`, `CHAT_TURNS = 5`) and `DecisionState` (`DecisionState.kt`)
-  hold the conversation and decision state shared by phone and car renderers: load,
-  waiting/sending, errors, bounded message list, decision answers, and the
-  `unreachable`/`loaded` flags; `ChatState.send` ignores blanks and a second send
-  while waiting. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  `ChatState` (`ChatState.kt`; `historyLimit` defaults to `CHAT_HISTORY_LIMIT = 100`,
+  the car passes `CHAT_TURNS = 5`, optional `ChatCacheStore`) and `DecisionState`
+  (`DecisionState.kt`) hold the conversation and decision state shared by phone and car
+  renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
+  decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
+  and a second send while waiting. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain

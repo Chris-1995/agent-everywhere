@@ -45,6 +45,7 @@ import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
 import de.hohlbein.agenteverywhere.shared.ui.aeShapes
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import kotlin.math.abs
 import org.json.JSONObject
@@ -71,6 +72,7 @@ class PhoneE2ETest {
 
     @Before
     fun setUp() {
+        clearChatCache()
         server = FakeBridgeServer().start()
     }
 
@@ -85,6 +87,12 @@ class PhoneE2ETest {
         scenario?.close()
         scenario = null
         server.stop()
+        clearChatCache()
+    }
+
+    private fun clearChatCache() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        runCatching { File(context.filesDir, "chat-cache").deleteRecursively() }
     }
 
     @Test
@@ -827,6 +835,61 @@ class PhoneE2ETest {
         assertStatusIconsVisible()
         assertSameStatusBounds(decisionConnectedBounds, statusBounds())
         screenshot("26-status-decision-offline")
+    }
+
+    @Test
+    fun chatReopensFromCache_andFetchesOnlyNewTailAfterHashCheck() {
+        val messages = mutableListOf(
+            FakeMessage("user", "Old question", 1_000L),
+            FakeMessage("assistant", "Old answer", 2_000L),
+        )
+        server.addSession(
+            FakeSession(id = "cache-1", title = "Cached chat", messages = messages),
+        )
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = File(context.filesDir, "chat-cache")
+
+        launchActivity()
+        waitForTag("session_row_cache-1")
+        onNodeWithTag("session_row_cache-1").performClick()
+        waitForTag("chat_input")
+        waitForText("Old answer")
+        waitUntil { cacheDir.listFiles()?.isNotEmpty() == true }
+
+        scenario?.close()
+        scenario = null
+        server.requests.clear()
+
+        launchActivity(sessionId = "cache-1", title = "Cached chat", kind = "general")
+        waitForTag("chat_input")
+        waitForText("Old answer")
+        waitUntil {
+            server.requests.any { it.path == "/sessions/cache-1/history/hash" }
+        }
+        waitUntil { !hasText("Bridge checking") }
+        assertFalse(
+            server.requests.any { it.method == "GET" && it.path == "/sessions/cache-1/history" },
+        )
+        assertEquals(1, compose.onAllNodesWithText("Old answer").fetchSemanticsNodes().size)
+
+        scenario?.close()
+        scenario = null
+        messages.add(FakeMessage("assistant", "New answer", 3_000L))
+        server.requests.clear()
+
+        launchActivity(sessionId = "cache-1", title = "Cached chat", kind = "general")
+        waitForTag("chat_input")
+        waitForText("Old answer")
+        waitForText("New answer")
+        waitUntil {
+            server.requests.any {
+                it.method == "GET" &&
+                    it.path == "/sessions/cache-1/history" &&
+                    it.query.contains("after=")
+            }
+        }
+        assertEquals(1, compose.onAllNodesWithText("Old answer").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("New answer").fetchSemanticsNodes().size)
     }
 
     @Test

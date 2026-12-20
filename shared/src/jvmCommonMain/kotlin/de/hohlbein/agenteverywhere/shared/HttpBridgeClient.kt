@@ -97,10 +97,8 @@ class HttpBridgeClient(
     }
 
     override fun historyUpdate(sessionId: String, after: String?, limit: Int): HistoryUpdate? {
-        val query = buildString {
-            append("limit=$limit")
-            if (after != null) append("&after=$after")
-        }
+        // An empty `after` asks a newer bridge for a reset window plus its hash.
+        val query = "limit=$limit&after=${after.orEmpty()}"
         val raw = requestOrNull("GET", "/sessions/$sessionId/history?$query") ?: return null
         val obj = parseObject(raw)
         // An older bridge ignores `after` and returns only the legacy messages object.
