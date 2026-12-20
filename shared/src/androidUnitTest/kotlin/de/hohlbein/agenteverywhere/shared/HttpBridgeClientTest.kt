@@ -220,6 +220,41 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sayPollsPendingTurnUntilAnswer() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val seen = mutableListOf<String>()
+        server.createContext("/") { exchange ->
+            exchange.requestBody.bufferedReader().use { it.readText() }
+            seen += "${exchange.requestMethod} ${exchange.requestURI}"
+            val (status, body) = if (exchange.requestMethod == "POST") {
+                202 to """{"accepted":true,"pending":true,"turn":"t1",
+                    "user":{"text":"hello","time":1}}"""
+            } else {
+                200 to """{"accepted":true,"answer":"Long done","time":3,
+                    "user":{"text":"hello","time":1}}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val reply = HttpBridgeClient("http://127.0.0.1:${server.address.port}")
+                .say("ses_one", "hello")
+
+            assertEquals("Long done", reply.answer)
+            assertEquals(3L, reply.time)
+            assertEquals("hello", reply.user.text)
+            assertEquals(1L, reply.user.time)
+            assertEquals("POST /sessions/ses_one/say", seen[0])
+            assertEquals("GET /sessions/ses_one/turn?turn=t1", seen[1])
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun deleteSessionKeepsTransportFailuresAsIoException() {
         val socket = ServerSocket(0)
         val port = socket.localPort

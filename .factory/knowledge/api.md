@@ -49,13 +49,20 @@ Existing routes:
   only when `channel` is set.
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
-  `/api/session/<id>/prompt`, then waits with `/api/experimental/session/<id>/wait`
-  (subprocess timeout 120 s) and reads `/api/session/<id>/message?order=asc&limit=50`.
-  Returns `{"accepted": true, "answer": "...", "time": <assistant message time>, "user":
+  `/api/session/<id>/prompt`, then waits in a background thread with
+  `/api/experimental/session/<id>/wait` (subprocess timeout 120 s, retried while it times
+  out) and reads `/api/session/<id>/message?order=asc&limit=50`. The turn is saved under
+  `turns/<id>.json` in the state directory. When it finishes within `TURN_GRACE` (1 s) it
+  returns `{"accepted": true, "answer": "...", "time": <assistant message time>, "user":
   {"text", "time"}}` with the assistant text parts after the user message joined in order,
   reasoning dropped. `time` is the last positive integer `_message_time` among assistant
-  messages, or 0 when none exists. Failed, timed-out or interrupted turns return non-200
-  with an `error` text.
+  messages, or 0 when none exists. Otherwise it returns 202 `{"accepted": true, "pending":
+  true, "turn": "<id>", "user": {"text", "time"}}`; `GET /sessions/<id>/turn?turn=<id>`
+  (or `/sessions/<id>/turn/<id>`) returns 202 while pending and the same 200 answer object
+  once done, and restarts the monitor for a pending turn saved before a bridge restart.
+  Failed or interrupted turns return 502 with an `error` text. Client disconnects during a
+  response are swallowed (`BrokenPipeError`, `ConnectionResetError`), and the server
+  `handle_error` ignores them instead of printing a traceback.
 - `DELETE /sessions/<id>`; removes the session and its channel and card files.
 - `GET /sessions/<id>/history?limit=N`; calls
   `/api/session/<id>/message?order=desc&limit=N` (default 50), reverses the newest N
