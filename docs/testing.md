@@ -33,12 +33,25 @@ Cases in `PhoneE2ETest`:
 | Test | Flow |
 |---|---|
 | `sessionList_opensChat_andSendsReply` | Session list with kind icon and preview, open chat, send a reply, assert the bridge receives the exact text and shows the answer |
+| `chat_composer_pastesShortAndLongMultilineText_atCursor` | Short and long multi-line text in the composer stays visible, keeps the cursor after the inserted text (including an insertion in the middle) and enables Send |
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `delete_asksFirst_andRemovesOnlyConfirmedSession` | Cancel keeps the row and sends no DELETE; confirm removes only that session and sends DELETE |
 | `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title and opens its chat |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
+
+The composer test sets the Android clipboard and triggers `SemanticsActions.PasteText`, then
+checks the text and `SemanticsProperties.TextSelectionRange`; the IME's own paste gesture is still
+checked on the emulator or a phone:
+
+1. Open a chat, copy a short word and paste it into the empty composer. The word is shown and the
+   cursor sits after it, with Send enabled.
+2. Select or clear the short word, copy a long multi-line text (more than four lines) and paste it
+   into the composer. The field grows to four lines, scrolls so the end of the pasted text and the
+   cursor after it are visible, and Send stays enabled.
+3. Move the cursor into the existing text and paste again. The text is inserted at the cursor and
+   the cursor ends after the inserted text.
 
 Run on a connected, unlocked phone or emulator with Android SDK and Gradle:
 

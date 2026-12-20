@@ -304,6 +304,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - First slice: the decision page rendered from the card, with "Send" and "Send and end".
   Option hints and the recommended option are shown; the button shows a spinner and is
   disabled while a request is in flight; a closed card (404) shows a short message.
+- Phone composer paste (#77, `AeChatScreen.kt`): the composer keeps a `TextFieldValue`
+  around the hoisted `String` input (`composerFieldValue` in `AeChatScreen.kt`): text
+  and selection from typing/paste are preserved while the hoisted string matches, and
+  external changes (send clearing, failed send restore, speech input) move the cursor to
+  the end. Unit-tested in `shared/src/desktopTest/.../ComposerFieldValueTest.kt`; the
+  instrumented `chat_composer_pastesShortAndLongMultilineText_atCursor` in
+  `PhoneE2ETest.kt` sets the clipboard, calls `SemanticsActions.PasteText` and checks
+  short/multi-line text, selection via `SemanticsProperties.TextSelectionRange` and
+  Send enabled. The IME's own paste gesture stays a manual emulator/phone check in
+  `docs/testing.md`.
 - Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
   shared car helper with the session kind; tapping it launches `MainActivity` with
   `session_id`, `session_title` and `session_kind`, which opens
