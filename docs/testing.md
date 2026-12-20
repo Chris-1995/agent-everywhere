@@ -147,11 +147,11 @@ are gone too. The instrumented E2E test
 app-observed paths through the real `HttpBridgeClient` and loopback HTTP fake bridge with
 a 470 ms per-history delay (legacy list plus ten serial history calls, aggregate cold and
 warm), then launches the real activity and records time to the first useful row and until
-all ten previews are visible. It writes the measurements to logcat tag `SessionLoadTiming`
-and `/data/local/tmp/agenteverywhere-e2e/session-load-timings.txt`, which CI uploads inside
-`phone-e2e-results/screenshots`. On a connected phone the same test runs with
-`gradle :app:connectedDebugAndroidTest --no-daemon` and `adb pull
-/data/local/tmp/agenteverywhere-e2e`. The list is a `LazyColumn`, so the test scrolls
+all ten previews are visible. It writes the measurements to logcat tag `SessionLoadTiming` (so they land in the
+`logcat.txt` of the `phone-e2e-results` artifact) and appends the line to
+`/data/local/tmp/agenteverywhere-e2e/session-load-timings.txt` for a manual `adb pull` on a
+connected phone. The same test runs on a phone with
+`gradle :app:connectedDebugAndroidTest --no-daemon`. The list is a `LazyColumn`, so the test scrolls
 `sessions_list` to the last preview row instead of expecting all ten rows in the viewport.
 
 App-client fixture on the Pi, 2026-12-20 (the real `HttpBridgeClient` against a loopback
@@ -171,3 +171,20 @@ first-row and all-preview numbers are what the instrumented test writes to
 Pi-only run records the client fixture numbers above rather than physical phone numbers.
 The E2E list tests also assert that the list load sends exactly the aggregate query and no
 per-session `/history` request before a chat is opened.
+
+Emulator measurements from CI, 2026-12-20 (Pixel 6, API 35, GitHub Actions run
+50628001417, 10 sessions, 470 ms per history, logcat tag `SessionLoadTiming`):
+
+| Path | Wall time |
+|---|---|
+| Legacy client path: `GET /sessions` + 10 serial `/history` calls | 5994 ms |
+| Aggregate: `GET /sessions?limit=10&history=5`, cold | 582 ms |
+| Aggregate: same request, warm | 17 ms |
+| UI cold: first useful row (aggregate path, real activity) | 1769 ms |
+| UI cold: all ten previews visible (aggregate path, real activity) | 1904 ms |
+
+The legacy path is measured at the client level by the instrumented test because the old
+UI code is not in this branch. Its UI equivalent is derived: the legacy path fetches all
+ten histories serially before it can show any row, so its time to the first useful row is
+at least the 5994 ms client time, against 1769 ms for the aggregate UI path (1904 ms until
+all previews). The manual phone pass measured about 13 s to the first useful rows.
