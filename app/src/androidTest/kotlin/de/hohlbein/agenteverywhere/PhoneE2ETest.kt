@@ -428,15 +428,6 @@ class PhoneE2ETest {
         compose.waitForIdle()
     }
 
-    // Android 10+ denies clipboard reads until the app's window has input focus.
-    private fun waitForWindowFocus() {
-        compose.waitUntil(timeoutMillis = 15_000) {
-            var focused = false
-            scenario?.onActivity { focused = it.hasWindowFocus() }
-            focused
-        }
-    }
-
     private fun waitForSelection(tag: String, expected: TextRange) {
         compose.waitUntil(timeoutMillis = 15_000) {
             val nodes = compose.onAllNodesWithTag(tag).fetchSemanticsNodes()
