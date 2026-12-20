@@ -36,6 +36,10 @@ class PlainTextTest {
             "One bold word, one italic word and one struck word.",
             markdownToPlainText("One **bold** word, one _italic_ word and one ~~struck~~ word."),
         )
+        assertEquals(
+            "Open __init__.py and Run [a](b) unchanged.",
+            markdownToPlainText("Open `__init__.py` and Run `[a](b)` unchanged."),
+        )
         val code = markdownToPlainText(
             "Run:\n```\nkubectl get pods -n prod\n```\nDone.",
         )

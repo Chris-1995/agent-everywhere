@@ -12,11 +12,23 @@ data class PhoneChatUi(
 )
 
 fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneChatUi =
+    phoneChatUi(phoneChatMessages(state), state, input, page)
+
+/** Converts the history once so callers can remember it across input changes. */
+fun phoneChatMessages(state: ChatState): List<Message> =
+    state.messages.orEmpty()
+        .map { it.copy(text = markdownToPlainText(it.text)) }
+        .filter { it.text.isNotBlank() }
+        .takeLast(CHAT_TURNS)
+
+fun phoneChatUi(
+    messages: List<Message>,
+    state: ChatState,
+    input: String,
+    page: String? = null,
+): PhoneChatUi =
     PhoneChatUi(
-        messages = state.messages.orEmpty()
-            .map { it.copy(text = markdownToPlainText(it.text)) }
-            .filter { it.text.isNotBlank() }
-            .takeLast(CHAT_TURNS),
+        messages = messages,
         loading = state.messages == null || state.reloading,
         waiting = state.waiting,
         // An unreachable bridge belongs in the status indicator, not an error row.

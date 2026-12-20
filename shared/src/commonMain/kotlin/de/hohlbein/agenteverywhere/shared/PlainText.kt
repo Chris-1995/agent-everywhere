@@ -5,6 +5,8 @@ private val inlineLink = Regex("""\[([^\]]*)]\(([^)]*)\)""")
 private val referenceLink = Regex("""\[([^\]]+)]\[[^\]]*]""")
 private val autoLink = Regex("""<((?:https?://|mailto:)[^>\s]+)>""")
 private val inlineBackticks = Regex("""`+""")
+private val inlineCode = Regex("""(`+)(.+?)\1""")
+private val codePlaceholder = Regex("""\u0000(\d+)\u0000""")
 private val boldStar = Regex("""\*\*([^*\n]+)\*\*""")
 private val boldUnderscore = Regex("""__([^_\n]+)__""")
 private val strike = Regex("""~~([^~\n]+)~~""")
@@ -48,7 +50,11 @@ fun markdownToPlainText(markdown: String): String {
 }
 
 private fun inlineMarkdown(text: String): String {
-    var result = text
+    val codeSpans = mutableListOf<String>()
+    var result = inlineCode.replace(text) { match ->
+        codeSpans += match.groupValues[2]
+        "\u0000${codeSpans.lastIndex}\u0000"
+    }
     result = imageLink.replace(result) { match ->
         match.groupValues[1].trim().ifEmpty { linkTarget(match.groupValues[2]) }
     }
@@ -63,6 +69,7 @@ private fun inlineMarkdown(text: String): String {
     result = strike.replace(result, "$1")
     result = italicStar.replace(result, "$1")
     result = italicUnderscore.replace(result, "$1")
+    result = codePlaceholder.replace(result) { codeSpans[it.groupValues[1].toInt()] }
     return result
 }
 

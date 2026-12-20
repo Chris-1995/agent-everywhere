@@ -53,6 +53,7 @@ import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
 import kotlinx.coroutines.launch
@@ -104,8 +105,9 @@ fun AeChatScreen(
         unreachable = state.unreachable,
     ) { load() }
 
-    val ui = remember(revision, loadInFlight, input, page) {
-        phoneChatUi(state, input, page)
+    val messages = remember(state, state.messages) { phoneChatMessages(state) }
+    val ui = remember(state, messages, revision, loadInFlight, input, page) {
+        phoneChatUi(messages, state, input, page)
     }
     val status = ConnectionStatus.of(
         bridgeStatus(
