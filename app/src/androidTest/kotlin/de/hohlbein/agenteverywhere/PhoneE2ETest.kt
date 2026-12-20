@@ -169,7 +169,12 @@ class PhoneE2ETest {
         server.addSession(FakeSession(id = "pull-1", title = "Pull session"))
         launchActivity()
         waitForTag("session_row_pull-1")
-        assertEquals(1, server.requests.count { it.method == "GET" && it.path == "/sessions" })
+        assertEquals(
+            1,
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions" && it.query == "limit=10"
+            },
+        )
         assertEquals(0, indeterminateProgressIndicatorCount())
         assertFalse(hasTag("sessions_reloading"))
 
@@ -178,7 +183,9 @@ class PhoneE2ETest {
             swipeDown(startY = centerY, endY = centerY + 800f, durationMillis = 500)
         }
         waitUntil {
-            server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions" && it.query == "limit=10"
+            } >= 2
         }
         waitForTag("sessions_reloading")
         onNodeWithTag("sessions_reloading").assertIsDisplayed()
