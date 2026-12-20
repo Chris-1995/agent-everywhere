@@ -38,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -64,7 +63,6 @@ import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
@@ -138,11 +136,10 @@ fun AeChatScreen(
         else -> null
     }
     LaunchedEffect(session.id, ui.loading, ui.messages, ui.waiting, lastItemIndex) {
-        val target = lastItemIndex
-        if (!ui.loading && target != null) {
-            // Wait until the LazyColumn has measured the new items before scrolling.
-            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > target }
-            listState.scrollToItem(target)
+        if (!ui.loading && lastItemIndex != null) {
+            // The reversed LazyColumn keeps the newest message at the bottom; index 0
+            // is the newest item, including when the IME changes the viewport height.
+            listState.scrollToItem(0)
         }
     }
     val status = ConnectionStatus.of(
@@ -231,6 +228,7 @@ fun AeChatScreen(
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         state = listState,
+                        reverseLayout = true,
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                     ) {
                         if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {
@@ -242,10 +240,10 @@ fun AeChatScreen(
                                 )
                             }
                         }
-                        items(ui.messages) { message -> AeMessageRow(message, session.kind) }
                         if (ui.waiting) {
                             item { AeWaitingRow() }
                         }
+                        items(ui.messages.asReversed()) { message -> AeMessageRow(message, session.kind) }
                     }
                 }
                 ui.error?.let { message ->
