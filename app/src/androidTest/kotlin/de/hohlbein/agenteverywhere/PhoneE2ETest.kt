@@ -244,8 +244,10 @@ class PhoneE2ETest {
         waitForText("Answer from bridge")
         onNodeWithTag("chat_back").performClick()
         waitForTag("session_row_new-session-1")
+        waitForText("Plan the garden")
         onNodeWithText("Plan the garden").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
     }
 
     @Test

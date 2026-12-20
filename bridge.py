@@ -124,9 +124,12 @@ def content_title(turns: list[dict]) -> str:
     return ""
 
 
+GENERIC_TITLES = {"voice session", "voice chat"}
+
+
 def session_title(sid: str, session: dict) -> str:
     title = (session.get("title") or "").strip()
-    if title:
+    if title and title.lower() not in GENERIC_TITLES:
         return title
     if not sid:
         return ""

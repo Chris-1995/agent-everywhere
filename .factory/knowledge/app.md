@@ -147,8 +147,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `creating`, `createError`, `onCreate` and `onSelected`: it shows the loading template
   while loading or creating, offline status rows, an error row for a failed load, a
   creation-error row, the `New session` row, then one `ConversationItem` per session.
-  A blank title displays as `(untitled)` (as in chat); previews take up to five non-blank
-  messages, otherwise one `No messages yet`. Unit test
+  A blank title stays empty (also in the chat header and notifications, no `(untitled)`
+  placeholder); previews take up to five non-blank messages, otherwise one `No messages
+  yet`. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (direct create only after an empty successful load, fixed car create values, error
   rows, retry, created-session dedupe, clearing `unreachable` after a successful create)

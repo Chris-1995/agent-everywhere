@@ -98,11 +98,11 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun blankCreatedTitleShowsAsUntitled() {
+    fun blankCreatedTitleStaysBlank() {
         val template = buildSessionListTemplate(listOf(Session("ses_new", "")))
         val item = template.singleList!!.items.filterIsInstance<ConversationItem>().single()
 
-        assertEquals("(untitled)", item.title.toString())
+        assertEquals("", item.title.toString())
     }
 
     @Test
