@@ -462,9 +462,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   markdown preview/chat, waiting and failed send, decision selection/end, delete
   cancel/confirm, the delete dialog at 1.5x accessibility font scale, empty-list
   creation, list error/retry and notification/deep-link intents. The dialog checks assert
-  the `AeDeleteDialogStyle` shape tokens and `aeShapes().extraLarge` directly, measure
-  title/body/action bounds against the tagged Surface with `Space6` padding and `Space3`
-  button gap, and check the text layout contains every character inside its node; the
+  the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding, `Space4` inset,
+  `Space3` button gap) and `aeShapes().extraLarge` directly, measure title/body/action
+  bounds against the tagged Surface using values derived from `DesignTokens`, and check the text
+  layout contains every character inside its node with no visual overflow; the
   large-font test sets `settings put system font_scale 1.5` through shell, reads the value
   back to confirm the write, and reports a failed restore as a test failure. Tests launch
   the real activity with `ActivityScenario`,

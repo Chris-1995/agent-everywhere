@@ -49,10 +49,11 @@ Cases in `PhoneE2ETest`:
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
 
-The delete dialog checks assert the shape tokens from the design system
-(`AeDeleteDialogStyle.shape` and the Material3 `extraLarge` shape) directly, measure title,
-body and action bounds against the dialog Surface (not the outer window padding), and check
-that the text layout contains every character within its node without ellipsis or clipping.
+The delete dialog checks assert the shape and spacing tokens from the design system
+(`AeDeleteDialogStyle.shape`, `aeShapes().extraLarge`, and the dialog's `Space6` padding,
+`Space4` inset and `Space3` button gap) directly, measure title, body and action bounds
+against the dialog Surface (not the outer window padding), and check that the text layout
+contains every character within its node without ellipsis, clipping or visual overflow.
 The large-font test writes `settings put system font_scale 1.5`, reads it back to confirm the
 write, and reports a failed restore instead of swallowing it.
 

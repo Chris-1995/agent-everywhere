@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -521,6 +522,9 @@ class PhoneE2ETest {
             RoundedCornerShape(DesignTokens.Radius.Large.dp),
             aeShapes().extraLarge,
         )
+        assertEquals(DesignTokens.Spacing.Space6.dp, AeDeleteDialogStyle.padding)
+        assertEquals(DesignTokens.Spacing.Space4.dp, AeDeleteDialogStyle.horizontalInset)
+        assertEquals(DesignTokens.Spacing.Space3.dp, AeDeleteDialogStyle.buttonSpacing)
         assertEquals(480f, AeDeleteDialogStyle.maxWidth.value, 0.01f)
     }
 
@@ -529,8 +533,8 @@ class PhoneE2ETest {
         assertTextFullyLaidOut("delete_body", body)
         val density = ApplicationProvider.getApplicationContext<Context>()
             .resources.displayMetrics.density
-        val padding = AeDeleteDialogStyle.padding.value * density
-        val gap = AeDeleteDialogStyle.buttonSpacing.value * density
+        val padding = DesignTokens.Spacing.Space6.dp.value * density
+        val gap = DesignTokens.Spacing.Space3.dp.value * density
         val tolerance = 1.5f
 
         val dialog = deleteDialogNode("delete_dialog").fetchSemanticsNode().boundsInRoot
@@ -601,6 +605,7 @@ class PhoneE2ETest {
         )
         assertTrue("$tag fits its layout width", layout.size.width <= node.size.width + 1)
         assertTrue("$tag fits its layout height", layout.size.height <= node.size.height + 1)
+        assertFalse("$tag has no visual overflow", layout.hasVisualOverflow)
     }
 
     private fun waitForTag(tag: String) {
