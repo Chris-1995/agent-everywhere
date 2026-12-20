@@ -40,6 +40,9 @@ Existing routes:
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
   `channel`. `kind` is `decision` when an open card exists, else the opencode `agent`
   name when it is one of `general`, `decision`, `work`, `factory`, else `general`.
+  A blank opencode title stays empty (no `(untitled)` or `Voice session` placeholder);
+  if opencode still leaves it blank after the first user message, the bridge derives the
+  title from the first non-empty user line (context card stripped, at most 60 chars).
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored

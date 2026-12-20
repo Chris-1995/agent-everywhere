@@ -162,3 +162,12 @@ recognition, no cached answers.
   host) and fall back to the default; the channel is passed on `createSession` and set
   on resume through the shared client, and `bridge.py` preserves a stored device/feature
   when a channel update omits them; no desktop speech pipeline yet.
+
+- Phone session titles (#75, 2026-12-20): phone session rows and the chat header show no
+  title at all while the title is blank, and shared dialogs/notifications never substitute
+  `(untitled)` or `Voice session`; `HttpBridgeClient` parses a missing title as blank.
+  The bridge keeps an empty title from opencode and, only when that stays blank after a
+  user message, derives a fallback from the first non-empty user line (context card
+  stripped, 60 chars max); a named opencode title always wins. The phone E2E fake keeps a
+  blank created title and derives its title on the first message like opencode, covering
+  the blank-before, real-title-after flow.

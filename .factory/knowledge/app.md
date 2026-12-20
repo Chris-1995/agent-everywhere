@@ -249,11 +249,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
-  the title, the kind icon from `SessionKind.iconRes()` and `latestMessagePreview`
+  the title only when it is non-blank (no `(untitled)` placeholder; blank stays an empty
+  title, also in the chat header and the shared delete dialog), the kind icon from
+  `SessionKind.iconRes()` and `latestMessagePreview`
   (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
   Creation errors stay in the list state with a Retry action. After creating, the new
-  session is added to the list state and opening the chat focuses its input; going back
-  reloads the list so the title comes from opencode. The list reloads on return and by
+  session is added to the list state with a blank title and opening the chat focuses its
+  input; going back reloads the list so the content title comes from opencode (or the
+  bridge's first-message fallback). Phone notifications pass the session title through
+  without a placeholder. The list reloads on return and by
   pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.

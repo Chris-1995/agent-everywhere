@@ -229,7 +229,8 @@ class PhoneE2ETest {
         launchActivity()
         waitForTag("chat_input")
         waitForText("No messages yet")
-        onNodeWithText("(untitled)").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
         screenshot("11-created-session-chat")
         val create = server.requests.single { it.method == "POST" && it.path == "/sessions" }
         val body = JSONObject(create.body)
@@ -237,6 +238,14 @@ class PhoneE2ETest {
         assertEquals("phone", body.getString("channel"))
         assertEquals("general", body.getString("agent"))
         assertFalse(body.has("device"))
+
+        onNodeWithTag("chat_input").performTextInput("Plan the garden")
+        onNodeWithTag("chat_send").performClick()
+        waitForText("Answer from bridge")
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_new-session-1")
+        onNodeWithText("Plan the garden").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
