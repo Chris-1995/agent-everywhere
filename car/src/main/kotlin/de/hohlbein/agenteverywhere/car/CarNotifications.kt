@@ -153,3 +153,48 @@ fun postAnswerNotification(
         buildAnswerNotification(context, sessionId, title, answer, kind),
     )
 }
+
+fun buildReplyFailureNotification(
+    context: Context,
+    sessionId: String,
+    title: String,
+    error: String,
+    replyText: String,
+    kind: SessionKind? = null,
+): Notification {
+    ensureMessageChannel(context)
+    val timestamp = System.currentTimeMillis()
+    val style = NotificationCompat.MessagingStyle(selfPerson)
+        .setConversationTitle(title)
+    if (replyText.isNotBlank()) {
+        style.addMessage(replyText, timestamp, selfPerson)
+    }
+    style.addMessage("Not sent: $error", timestamp, agentPerson)
+    val builder = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setStyle(style)
+        .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+        .addAction(replyAction(context, sessionId, title, kind))
+        .addAction(markReadAction(context, sessionId))
+        .setAutoCancel(true)
+    if (kind != null) {
+        openSessionPendingIntent(context, sessionId, title, kind)?.let { builder.setContentIntent(it) }
+    }
+    return builder.build()
+}
+
+fun postReplyFailureNotification(
+    context: Context,
+    sessionId: String,
+    title: String,
+    error: String,
+    replyText: String,
+    kind: SessionKind? = null,
+) {
+    val manager = NotificationManagerCompat.from(context)
+    if (!manager.areNotificationsEnabled()) return
+    manager.notify(
+        notificationId(sessionId),
+        buildReplyFailureNotification(context, sessionId, title, error, replyText, kind),
+    )
+}

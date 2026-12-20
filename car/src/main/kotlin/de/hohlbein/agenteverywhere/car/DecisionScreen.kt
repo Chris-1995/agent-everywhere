@@ -12,6 +12,7 @@ import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.DecisionState
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
+import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import kotlinx.coroutines.CoroutineScope
@@ -23,7 +24,7 @@ import kotlinx.coroutines.launch
 class DecisionScreen(
     carContext: CarContext,
     private val session: BridgeSession,
-    client: BridgeClient = HttpBridgeClient(),
+    private val client: BridgeClient = HttpBridgeClient(),
     private val onClosed: () -> Unit = {},
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -53,6 +54,7 @@ class DecisionScreen(
         })
         vpn.start()
         scope.launch {
+            client.syncChannel(session.id, "car")
             load()
             if (state.closed) close() else invalidate()
         }

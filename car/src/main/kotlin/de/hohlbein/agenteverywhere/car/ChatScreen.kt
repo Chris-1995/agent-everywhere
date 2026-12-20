@@ -12,6 +12,7 @@ import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
+import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import kotlinx.coroutines.CoroutineScope
@@ -23,7 +24,7 @@ import kotlinx.coroutines.launch
 class ChatScreen(
     carContext: CarContext,
     private val session: BridgeSession,
-    client: BridgeClient = HttpBridgeClient(),
+    private val client: BridgeClient = HttpBridgeClient(),
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val state = ChatState(client, session.id)
@@ -46,6 +47,7 @@ class ChatScreen(
         })
         vpn.start()
         scope.launch {
+            client.syncChannel(session.id, "car")
             load()
             invalidate()
         }

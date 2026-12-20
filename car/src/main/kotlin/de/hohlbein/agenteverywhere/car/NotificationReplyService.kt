@@ -6,6 +6,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.SessionKind
@@ -18,8 +19,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class NotificationReplyService : Service() {
+    companion object {
+        // MainActivity points this at the debug fake bridge; release keeps the default.
+        @Volatile
+        var bridgeUrl: String = DEFAULT_BRIDGE_URL
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val client: BridgeClient by lazy { HttpBridgeClient() }
+    private val client: BridgeClient by lazy { HttpBridgeClient(bridgeUrl) }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -57,6 +64,16 @@ class NotificationReplyService : Service() {
                             id,
                             title,
                             Message("assistant", reply.answer, reply.time),
+                            kind,
+                        )
+                    },
+                    onFailure = { replyText, error ->
+                        postReplyFailureNotification(
+                            this@NotificationReplyService,
+                            sessionId.orEmpty(),
+                            title,
+                            error,
+                            replyText,
                             kind,
                         )
                     },
