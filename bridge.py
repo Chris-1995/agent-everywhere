@@ -29,7 +29,7 @@ STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/shar
 META = STATE / "meta"
 CARDS = STATE / "cards"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
-SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "/home/pi/code")
+SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "").strip() or "/home/pi/code"
 
 # Software-factory worktrees live under this root; sessions run there come from
 # `opencode run` with no agent set on the session.
@@ -150,9 +150,7 @@ def list_sessions(limit: int = 20) -> list[dict]:
 
 
 def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
-    body = {"title": title, "agent": agent}
-    if SESSION_DIRECTORY:
-        body["location"] = {"directory": SESSION_DIRECTORY}
+    body = {"title": title, "agent": agent, "location": {"directory": SESSION_DIRECTORY}}
     return _api("POST", "/api/session", body=body)
 
 
