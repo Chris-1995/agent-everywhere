@@ -284,6 +284,18 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ic_mic.xml` is the mic drawable. Screen
   colours, type, spacing and radii come only from `AeTheme` / `DesignTokens`. The bridge
   does not emit a session `page` yet, so the overlay is ready for that field.
+- Phone Markdown rendering (#68): `shared/PlainText.kt` (`markdownToPlainText`,
+  `singleLinePreview`) converts links to their label, strips inline-code backticks and
+  emphasis markers, removes heading/quote/bullet markers (bullet becomes `• `), drops
+  fenced-code fence lines while keeping code content, and collapses whitespace for the
+  one-line preview. `latestMessagePreview` applies `singleLinePreview` so previews stay
+  one line (row still uses `maxLines = 1` + ellipsis); `phoneChatUi` maps every chat
+  message through `markdownToPlainText` before the shared `AeChatScreen` renders it, so
+  phone and desktop both show plain text. The car templates and notifications stay on
+  raw message text. Covered by `commonTest/PlainTextTest.kt`,
+  `PhoneSessionsStateTest.previewRendersMarkdownAsOnePlainLine`,
+  `PhoneChatUiTest.chatMessagesRenderMarkdownAsPlainText` and the phone E2E test
+  `markdown_rendersAsPlainText_inPreviewAndChat`.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions and chat) and
   once in `DecisionPage`; updates arrive from the network callback without a tap.

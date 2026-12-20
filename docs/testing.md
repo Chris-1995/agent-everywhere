@@ -33,6 +33,7 @@ Cases in `PhoneE2ETest`:
 | Test | Flow |
 |---|---|
 | `sessionList_opensChat_andSendsReply` | Session list with kind icon and preview, open chat, send a reply, assert the bridge receives the exact text and shows the answer |
+| `markdown_rendersAsPlainText_inPreviewAndChat` | Markdown links, code spans and long text render as plain text in the list preview and chat bubble without raw markers |
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `delete_asksFirst_andRemovesOnlyConfirmedSession` | Cancel keeps the row and sends no DELETE; confirm removes only that session and sends DELETE |
@@ -90,13 +91,14 @@ Findings from that pass:
 | P1 | High | Fixed on this branch | The app drew under the status bar (`Sessions` at y=56, `Bridge checking` pill at y=70, decision `Back` at y=84; upper taps hit the status bar). `enableEdgeToEdge` plus `WindowInsets.safeDrawing` on the list, chat and decision screens now reserve the status/nav bars. |
 | P1 | High | Fixed on this branch | Opening a chat auto-focused the composer and the keyboard panned the window: header and history moved off-screen (semantics bounds `[0,0][0,0]`) and left a blank area. The activity now uses `adjustResize`, the chat applies `safeDrawing` including IME insets, and the emulator test asserts a sent message stays visible while the keyboard is open. |
 | P2 | Medium | Fixed on this branch | In the dark theme the navigation bar stayed light grey with a dark gesture pill. `enableEdgeToEdge` uses transparent system bars with icon appearance derived from the system dark-mode setting; the screens draw their surface behind the bars. |
-| P2 | Medium | Open, [#68](https://github.com/Chris-1995/agent-everywhere/issues/68) | Session previews and chat messages show raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. Either render Markdown or produce a plain-text preview/body for the phone. |
+| P2 | Medium | Fixed on this branch | Session previews and chat messages showed raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. The shared phone renderer now converts Markdown to plain text in previews and chat messages, keeping previews on one line for ellipsis. |
 | P2 | Medium | Open, [#69](https://github.com/Chris-1995/agent-everywhere/issues/69) | Cold list loading on the phone shows only a full-screen spinner, with no header or status. In the manual pass it took about 13 seconds. `sessionsWithMessages` fetches ten sessions and their last five messages before anything is shown; consider showing the shell/list first or parallelising and caching. |
 | P2 | Medium | Open, [#70](https://github.com/Chris-1995/agent-everywhere/issues/70) | Every session row carries a red `Delete` button. It consumes horizontal space and dominates the list, truncating titles and previews; a row overflow/menu or swipe action should carry the destructive action. |
 | P3 | Low | Open, [#71](https://github.com/Chris-1995/agent-everywhere/issues/71) | The pull-to-refresh indicator overlaps the top of the `+ New Session` row while reloading, and the `Bridge checking` status pill is easy to confuse with the reload spinner. Keep one clear loading indicator in the content area. |
 
-The three fixed layout findings are verified by the emulator screenshots and the
-keyboard-open chat test; the remaining findings are intentionally not encoded as expected
-behavior. The physical Poco run was stopped after MIUI blocked background activity starts;
-the CI emulator is the primary target. After the remaining findings are fixed, add
-assertions for plain-text previews and the single loading indicator.
+The fixed layout findings are verified by the emulator screenshots and the keyboard-open
+chat test; plain-text Markdown rendering is covered by `markdown_rendersAsPlainText_inPreviewAndChat`.
+The remaining findings are intentionally not encoded as expected behavior. The physical
+Poco run was stopped after MIUI blocked background activity starts; the CI emulator is the
+primary target. After the remaining findings are fixed, add assertions for the single
+loading indicator.

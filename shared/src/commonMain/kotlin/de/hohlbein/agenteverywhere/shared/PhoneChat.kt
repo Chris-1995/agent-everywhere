@@ -14,6 +14,7 @@ data class PhoneChatUi(
 fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneChatUi =
     PhoneChatUi(
         messages = state.messages.orEmpty()
+            .map { it.copy(text = markdownToPlainText(it.text)) }
             .filter { it.text.isNotBlank() }
             .takeLast(CHAT_TURNS),
         loading = state.messages == null || state.reloading,

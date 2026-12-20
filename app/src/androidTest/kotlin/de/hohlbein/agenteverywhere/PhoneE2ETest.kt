@@ -99,6 +99,41 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun markdown_rendersAsPlainText_inPreviewAndChat() {
+        val plain = "Merged PR #65 into main, changed app/src/main/MainActivity.kt and kept build.gradle.kts."
+        server.addSession(
+            FakeSession(
+                id = "markdown-1",
+                title = "Markdown preview",
+                messages = mutableListOf(
+                    FakeMessage(
+                        "assistant",
+                        "Merged [PR #65](https://github.com/Chris-1995/agent-everywhere/pull/65) " +
+                            "into `main`, changed `app/src/main/MainActivity.kt` and kept `build.gradle.kts`.",
+                    ),
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_markdown-1")
+        onNodeWithText(plain).assertIsDisplayed()
+        assertTrue(
+            compose.onAllNodesWithText("](", substring = true).fetchSemanticsNodes().isEmpty(),
+        )
+        screenshot("15-markdown-preview")
+
+        onNodeWithTag("session_row_markdown-1").performClick()
+        waitForTag("chat_input")
+        waitForText(plain)
+        onNodeWithText(plain).assertIsDisplayed()
+        assertTrue(
+            compose.onAllNodesWithText("`", substring = true).fetchSemanticsNodes().isEmpty(),
+        )
+        screenshot("16-markdown-chat")
+    }
+
+    @Test
     fun chat_showsWaiting_andSendFailureKeepsText() {
         server.addSession(FakeSession(id = "chat-1", title = "Treadmill question"))
         server.sayGate = CountDownLatch(1)
