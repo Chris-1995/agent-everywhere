@@ -517,6 +517,73 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(seen[-1][-1]).get("title"), "Treadmill question")
 
+    def test_create_session_sends_configured_location(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_new"}}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions", {"channel": "phone"})
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"id": "ses_new"})
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": "/home/pi/code"},
+        )
+
+    def test_create_session_location_comes_from_environment(self):
+        with unittest.mock.patch.dict(
+            os.environ, {"AGENT_EVERYWHERE_SESSION_DIRECTORY": "/tmp/project"}
+        ):
+            bridge = _load_bridge(Path(self.tmp.name))
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_env"}}), "")
+
+        with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+            status, body = bridge.create_session("probe")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["id"], "ses_env")
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": "/tmp/project"},
+        )
+
+    def test_sessions_lists_sessions_from_multiple_projects(self):
+        sessions = {"data": [
+            {"id": "ses_code", "title": "Code", "agent": "general",
+             "projectID": "3f8b974c38c5baeef5dbd45311e29fa472d1b115",
+             "location": {"directory": "/home/pi/code"},
+             "time": {"updated": 300}},
+            {"id": "ses_other", "title": "Other", "agent": "work",
+             "projectID": "7053eaf980919d1f735f0afdc94257b3a36c2498",
+             "location": {"directory": "/home/pi"},
+             "time": {"updated": 200}},
+        ]}
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [s["id"] for s in body["sessions"]],
+            ["ses_code", "ses_other"],
+        )
+        self.assertEqual(seen[-1][3], "/api/session")
+
     def test_sessions_returns_kind_for_each_session(self):
         self.bridge.set_card("ses_dec", {"title": "Card", "questions": []})
         sessions = {"data": [
@@ -772,6 +839,14 @@ class DesignSystemTest(unittest.TestCase):
         for logo in ("ae_mark", "ae_mark_dark", "ae_wordmark", "ae_lockup"):
             self.assertTrue(
                 (ROOT / f"app/src/main/res/drawable/{logo}.xml").exists(), logo)
+
+
+class DeploymentConfigTest(unittest.TestCase):
+    def test_bridge_unit_sets_explicit_session_directory(self):
+        unit = (ROOT / "deploy/agent-everywhere.service").read_text()
+        self.assertIn("WorkingDirectory=/home/pi/code/agent-everywhere", unit)
+        self.assertIn(
+            "Environment=AGENT_EVERYWHERE_SESSION_DIRECTORY=/home/pi/code", unit)
 
 
 class KnowledgeSearchTest(unittest.TestCase):

@@ -162,3 +162,12 @@ recognition, no cached answers.
   host) and fall back to the default; the channel is passed on `createSession` and set
   on resume through the shared client, and `bridge.py` preserves a stored device/feature
   when a channel update omits them; no desktop speech pipeline yet.
+
+- Session creation target (#79, 2026-12-20): the bridge creates sessions in an explicit
+  OpenCode project directory (`AGENT_EVERYWHERE_SESSION_DIRECTORY`, default `/home/pi/code`,
+  set in the systemd unit) and sends it as `location.directory` on `POST /api/session`
+  instead of inheriting the bridge process's working directory. A phone session therefore
+  lands in the project the owner opens in OpenCode with the same session ID and appears in
+  the app without a restart; `GET /api/session` stays global so sessions from other
+  projects remain listable and openable. Covered by Python tests for the create payload,
+  the environment override, cross-project listing and the service unit config.

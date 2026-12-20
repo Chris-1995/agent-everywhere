@@ -29,6 +29,7 @@ STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/shar
 META = STATE / "meta"
 CARDS = STATE / "cards"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
+SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "/home/pi/code")
 TIMEOUT = 30
 WAIT_TIMEOUT = 120
 
@@ -129,8 +130,13 @@ def list_sessions(limit: int = 20) -> list[dict]:
     return result
 
 
-def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
-    return _api("POST", "/api/session", body={"title": title, "agent": agent})
+def create_session(title: str, agent: str = "general",
+                   directory: str | None = None) -> tuple[int, dict]:
+    body = {"title": title, "agent": agent}
+    target = SESSION_DIRECTORY if directory is None else directory
+    if target:
+        body["location"] = {"directory": target}
+    return _api("POST", "/api/session", body=body)
 
 
 def send_sentence(sid: str, text: str) -> tuple[int, dict]:
