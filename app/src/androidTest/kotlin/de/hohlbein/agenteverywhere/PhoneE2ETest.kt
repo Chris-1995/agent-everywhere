@@ -125,8 +125,8 @@ class PhoneE2ETest {
         val multiline = (1..8).joinToString("\n") { "Zeile $it mit Text" }
         onNodeWithTag("chat_input").performTextInputSelection(TextRange(0, 4))
         paste(multiline)
-        onNodeWithTag("chat_input").assertTextContains("Zeile 1 mit Text")
-        onNodeWithTag("chat_input").assertTextContains("Zeile 8 mit Text")
+        onNodeWithTag("chat_input").assertTextContains("Zeile 1 mit Text", substring = true)
+        onNodeWithTag("chat_input").assertTextContains("Zeile 8 mit Text", substring = true)
         onNodeWithTag("chat_input").assertIsDisplayed()
         waitForSelection("chat_input", TextRange(multiline.length))
         onNodeWithTag("chat_send").assertIsEnabled()
@@ -134,7 +134,7 @@ class PhoneE2ETest {
 
         onNodeWithTag("chat_input").performTextInputSelection(TextRange(6))
         paste("short ")
-        onNodeWithTag("chat_input").assertTextContains("Zeile short 1 mit Text")
+        onNodeWithTag("chat_input").assertTextContains("Zeile short 1 mit Text", substring = true)
         waitForSelection("chat_input", TextRange(6 + "short ".length))
         onNodeWithTag("chat_send").assertIsEnabled()
         screenshot("16-chat-composer-inserted")
