@@ -89,6 +89,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DesignTokens` spacing/radii); launcher icon is the adaptive icon in
   `mipmap-anydpi-v26` built from the adaptive SVGs, logos are vector drawables under
   `app/src/main/res/drawable/` (wordmark text outlined for VectorDrawable).
+  Material3 `extraLarge` maps to `Radius.Large` (24dp), not `Radius.Full`; full is
+  only for status pills and round icon buttons, so Material3 dialog sheets do not
+  become stadium shapes that clip inset text.
 - `car/CarTheme.kt` converts token colours to day/night `CarColor` and builds
   `CarIcon` from `SessionKind.iconRes()`; session list and chat set the icon. Car
   templates only colour icons/actions, the rest stays with the host.
@@ -147,8 +150,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `creating`, `createError`, `onCreate` and `onSelected`: it shows the loading template
   while loading or creating, offline status rows, an error row for a failed load, a
   creation-error row, the `New session` row, then one `ConversationItem` per session.
-  A blank title displays as `(untitled)` (as in chat); previews take up to five non-blank
-  messages, otherwise one `No messages yet`. Unit test
+  A blank title stays empty (also in the chat header and notifications, no `(untitled)`
+  placeholder); previews take up to five non-blank messages, otherwise one `No messages
+  yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
+  its title and sets `Action.BACK` as start header action, and the delete confirmation
+  skips the session title row; `ChatTemplateTest` covers blank headers for loading and
+  loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (direct create only after an empty successful load, fixed car create values, error
   rows, retry, created-session dedupe, clearing `unreachable` after a successful create)
@@ -252,15 +259,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
-  the title, the kind icon from `SessionKind.iconRes()` and `latestMessagePreview`
+  the title only when it is non-blank (no `(untitled)` placeholder; blank stays an empty
+  title, also in the chat header and the shared delete dialog), the kind icon from
+  `SessionKind.iconRes()` and `latestMessagePreview`
   (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
   Chat history entries carry the assistant `agent` (`Message.agent`) when opencode
   provides it; `messageSenderLabel` labels assistant turns from the session kind
   (`Factory`, `Work`, `Decision`) then the message agent then `Agent`, and the shared
   `AeChatScreen` header shows the session kind icon next to the title.
   Creation errors stay in the list state with a Retry action. After creating, the new
-  session is added to the list state and opening the chat focuses its input; going back
-  reloads the list so the title comes from opencode. The list reloads on return and by
+  session is added to the list state with a blank title and opening the chat focuses its
+  input; going back reloads the list so the content title comes from opencode (or the
+  bridge's first-message fallback). Phone notifications pass the session title through
+  without a placeholder. The list reloads on return and by
   pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
@@ -365,7 +376,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `BridgeResponseException` and transport failures to `IOException`.
 - Phone: `PhoneSessionsState` holds `pendingDeleteId` / `deletingSessionId` / `deleteError`
   (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
-  has a `Delete` button; tapping asks in an `AlertDialog` before the call. After success the
+  has an overflow icon button (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that
+  opens a `DropdownMenu` with the red `Delete` item (test tag `session_delete_<id>`); tapping it
+  opens `AeDeleteSessionDialog` in `AeDeleteDialog.kt` (test tag `delete_dialog`) before
+  the call (#70, #82). It is a `BasicAlertDialog` around its own `Surface`, styled from
+  `AeDeleteDialogStyle`: `Radius.Large` shape, `surfaceRaised` container, no tonal
+  elevation, `Space4` horizontal window inset and `widthIn(max = 480.dp)`, `Space6`
+  content padding, title/body in the title/body type styles and `ink`/`inkMuted`, and
+  one full-width action row with `OutlinedButton` Cancel (test tag `delete_cancel`) and
+  a `dangerSoft`/`danger` Button Delete (test tag `delete_confirm`) at `Space3` gap.
+  Title and body carry tags `delete_title` and `delete_body`. That replaces the default
+  Material3 full-radius dialog that clipped the leading title letter. After success the
   row is removed and the list reloads, so deleting the only session triggers the existing
   empty-list create rule. A reload requested while a load is in flight is queued and the
   in-flight response is discarded as stale, so a deleted row cannot come back; both
@@ -387,8 +408,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   bridge client through `jvmCommonMain`.
 - Shared Compose source set (`shared/src/jvmCommonMain/kotlin/de/hohlbein/agenteverywhere/
   shared/ui/`, Compose deps only in `jvmCommonMain`) holds the neutral screens both
-  renderers call: `AgentEverywhereTheme` / `AeTheme`, `AeIcons`, `AeStatusIndicators`,
-  `AeSessionsScreen`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
+  renderers call: `AgentEverywhereTheme` / `AeTheme` / `aeShapes`, `AeIcons`,
+  `AeStatusIndicators`, `AeSessionsScreen`, `AeDeleteSessionDialog` /
+  `AeDeleteDialogStyle`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
   `AeCenteredMessage`, `AeErrorRow`, `rememberReconnect` and `formatTime`. `app` and
   `desktop` keep only platform wrappers: Android speech/mic, WebView page overlay,
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
@@ -438,12 +460,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Ten tests cover list/chat/reply, composer short and long multi-line
+  session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
+  `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
+  options/buttons. Eleven tests cover list/chat/reply, composer short and long multi-line
   paste with cursor placement, markdown preview/chat, waiting and failed send, decision
-  selection/end, delete cancel/confirm, empty-list creation, list error/retry,
-  notification/deep-link intents and a gated history that keeps the header/rows visible
-  before previews arrive. Tests launch the real activity with `ActivityScenario`,
+  selection/end, delete cancel/confirm, the delete dialog at 1.5x accessibility font
+  scale, empty-list creation, list error/retry, notification/deep-link intents and a gated
+  history that keeps the header and rows visible before previews arrive. Tests launch
+  the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
@@ -455,8 +479,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
   MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
   safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
-  system bars. Still open in issues #69-#71: slow initial load,
-  dominant row Delete action and overlapping reload indicator.
+  system bars. Still open in issue #71: overlapping reload indicator.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.

@@ -14,7 +14,8 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   release builds ignore it. `app/src/debug/AndroidManifest.xml` allows cleartext traffic
   for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
-  language: `new_session`, `session_row_<id>`, `session_delete_<id>`,
+  language: `new_session`, `session_row_<id>`, `session_menu_<id>`,
+  `session_delete_<id>`, `delete_dialog`, `delete_title`, `delete_body`,
   `delete_cancel`, `delete_confirm`, `chat_back`, `chat_input`, `chat_send`,
   `decision_back`, `decision_option_<question>_<option>`, `decision_send`,
   `decision_send_end`.
@@ -42,11 +43,20 @@ Cases in `PhoneE2ETest`:
 | `markdown_rendersAsPlainText_inPreviewAndChat` | Markdown links, code spans and long text render as plain text in the list preview and chat bubble without raw markers |
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
-| `delete_asksFirst_andRemovesOnlyConfirmedSession` | Cancel keeps the row and sends no DELETE; confirm removes only that session and sends DELETE |
-| `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title and opens its chat |
+| `delete_asksFirst_andRemovesOnlyConfirmedSession` | Open the delete dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only that session, sends DELETE) |
+| `deleteDialog_fitsLargerAccessibilityFontScale` | Delete dialog at a 1.5x system font scale: title and body wrap inside the surface padding, both actions stay visible, and the previous scale is restored and verified |
+| `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title, opens its chat without a placeholder title, then shows the content title after the first message |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
 | `slowHistory_showsHeaderAndRowsBeforePreviews` | With history requests blocked the header and rows show `No messages yet`, then the preview fills in when history returns |
+
+The delete dialog checks assert the shape and spacing tokens from the design system
+(`AeDeleteDialogStyle.shape`, `aeShapes().extraLarge`, and the dialog's `Space6` padding,
+`Space4` inset and `Space3` button gap) directly, measure title, body and action bounds
+against the dialog Surface (not the outer window padding), and check that the text layout
+contains every character within its node without ellipsis, clipping or visual overflow.
+The large-font test writes `settings put system font_scale 1.5`, reads it back to confirm the
+write, and reports a failed restore instead of swallowing it.
 
 The composer test sets the Android clipboard and triggers `SemanticsActions.PasteText`, then
 checks the text and `SemanticsProperties.TextSelectionRange`; it waits for the activity window
@@ -115,7 +125,7 @@ Findings from that pass:
 | P2 | Medium | Fixed on this branch | In the dark theme the navigation bar stayed light grey with a dark gesture pill. `enableEdgeToEdge` uses transparent system bars with icon appearance derived from the system dark-mode setting; the screens draw their surface behind the bars. |
 | P2 | Medium | Fixed on this branch | Session previews and chat messages showed raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. The shared phone renderer now converts Markdown to plain text in previews and chat messages, keeping previews on one line for ellipsis. |
 | P2 | Medium | Fixed on this branch, [#69](https://github.com/Chris-1995/agent-everywhere/issues/69) | Cold list loading on the phone showed only a full-screen spinner, with no header or status, for about 13 seconds. `sessionsWithMessages` fetched ten sessions and their last five messages before anything was shown. `SessionsFlow` now loads the session list first and fetches each history in parallel, so the list appears after one request and previews fill in as they arrive. |
-| P2 | Medium | Open, [#70](https://github.com/Chris-1995/agent-everywhere/issues/70) | Every session row carries a red `Delete` button. It consumes horizontal space and dominates the list, truncating titles and previews; a row overflow/menu or swipe action should carry the destructive action. |
+| P2 | Medium | Fixed on this branch, [#70](https://github.com/Chris-1995/agent-everywhere/issues/70) | Every session row carried a red `Delete` button that consumed horizontal space and dominated the list, truncating titles and previews. The destructive action now sits in a row overflow menu behind a muted icon; the confirmation dialog is unchanged. |
 | P3 | Low | Open, [#71](https://github.com/Chris-1995/agent-everywhere/issues/71) | The pull-to-refresh indicator overlaps the top of the `+ New Session` row while reloading, and the `Bridge checking` status pill is easy to confuse with the reload spinner. Keep one clear loading indicator in the content area. |
 
 The fixed layout findings are verified by the emulator screenshots and the keyboard-open

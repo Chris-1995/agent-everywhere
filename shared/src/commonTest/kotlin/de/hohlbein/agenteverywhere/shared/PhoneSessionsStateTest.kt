@@ -199,11 +199,18 @@ class PhoneSessionsStateTest {
     }
 
     @Test
-    fun loadedListKeepsTheOpencodeTitle() {
-        val state = PhoneSessionsState().loaded(listOf(Session("ses_one", "Treadmill question")))
+    fun loadedListKeepsTheOpencodeTitleAndBlankTitleStaysEmpty() {
+        val state = PhoneSessionsState().loaded(
+            listOf(
+                Session("ses_one", "Treadmill question"),
+                Session("ses_blank", ""),
+            ),
+        )
 
         assertEquals("Treadmill question", state.find("ses_one")!!.title)
+        assertEquals("", state.find("ses_blank")!!.title)
         assertFalse(state.sessions!!.any { it.title == "Voice session" })
+        assertFalse(state.sessions!!.any { it.title == "(untitled)" })
     }
 
     @Test
