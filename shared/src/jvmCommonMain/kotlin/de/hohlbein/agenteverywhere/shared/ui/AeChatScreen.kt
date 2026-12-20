@@ -180,14 +180,18 @@ fun AeChatScreen(
                         modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
                         tint = AeTheme.colors.inkMuted,
                     )
-                    Text(
-                        session.title.ifBlank { "(untitled)" },
-                        modifier = Modifier.weight(1f),
-                        style = AeTheme.type.headline,
-                        color = AeTheme.colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (session.title.isNotBlank()) {
+                        Text(
+                            session.title,
+                            modifier = Modifier.weight(1f),
+                            style = AeTheme.type.headline,
+                            color = AeTheme.colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                     AeStatusIndicators(status)
                 }
                 if (onPageClick != null) {

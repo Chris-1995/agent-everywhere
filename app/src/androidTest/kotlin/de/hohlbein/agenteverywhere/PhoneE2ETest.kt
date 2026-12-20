@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -60,6 +61,7 @@ class PhoneE2ETest {
     @After
     fun tearDown() {
         server.sayGate?.countDown()
+        server.sessionListGate?.countDown()
         scenario?.close()
         scenario = null
         server.stop()
@@ -298,7 +300,8 @@ class PhoneE2ETest {
         launchActivity()
         waitForTag("chat_input")
         waitForText("No messages yet")
-        onNodeWithText("(untitled)").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
         screenshot("11-created-session-chat")
         val create = server.requests.single { it.method == "POST" && it.path == "/sessions" }
         val body = JSONObject(create.body)
@@ -306,6 +309,16 @@ class PhoneE2ETest {
         assertEquals("phone", body.getString("channel"))
         assertEquals("general", body.getString("agent"))
         assertFalse(body.has("device"))
+
+        onNodeWithTag("chat_input").performTextInput("Plan the garden")
+        onNodeWithTag("chat_send").performClick()
+        waitForText("Answer from bridge")
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_new-session-1")
+        waitForText("Plan the garden")
+        onNodeWithText("Plan the garden").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -345,6 +358,15 @@ class PhoneE2ETest {
         val newSession = compose.onNodeWithTag("new_session").fetchSemanticsNode().boundsInRoot
         assertTrue(header.bottom <= indicator.top)
         assertTrue(indicator.bottom <= newSession.top)
+        val progress = compose.onAllNodes(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+        ).fetchSemanticsNodes()
+        assertEquals(1, progress.size)
+        val progressBounds = progress.single().boundsInRoot
+        assertTrue(header.bottom <= progressBounds.top)
+        assertTrue(progressBounds.bottom <= newSession.top)
+        assertTrue(progress.none { it.boundsInRoot.overlaps(header) })
+        assertTrue(progress.none { it.boundsInRoot.overlaps(newSession) })
         screenshot("17-sessions-reloading")
 
         server.sessionListGate?.countDown()
@@ -431,6 +453,17 @@ class PhoneE2ETest {
             scenario?.close()
             scenario = ActivityScenario.launch(intent)
         }
+        waitForWindowFocus()
+    }
+
+    // Compose semantics clicks work before the activity window has focus, but clipboard
+    // and IME actions are refused until it does. Wait for the launch transition to settle.
+    private fun waitForWindowFocus() {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            var focused = false
+            scenario?.onActivity { activity -> focused = activity.hasWindowFocus() }
+            focused
+        }
     }
 
     private fun waitForTag(tag: String) {
@@ -448,15 +481,6 @@ class PhoneE2ETest {
         clipboard.setPrimaryClip(ClipData.newPlainText("chat composer paste", text))
         compose.onNodeWithTag("chat_input").performSemanticsAction(SemanticsActions.PasteText) { it() }
         compose.waitForIdle()
-    }
-
-    // Android 10+ denies clipboard reads until the app's window has input focus.
-    private fun waitForWindowFocus() {
-        compose.waitUntil(timeoutMillis = 15_000) {
-            var focused = false
-            scenario?.onActivity { focused = it.hasWindowFocus() }
-            focused
-        }
     }
 
     private fun waitForSelection(tag: String, expected: TextRange) {

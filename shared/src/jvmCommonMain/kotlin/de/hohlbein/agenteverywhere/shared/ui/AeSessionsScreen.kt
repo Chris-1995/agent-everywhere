@@ -64,7 +64,11 @@ fun AeSessionsScreen(
             },
             text = {
                 Text(
-                    "\"${pendingDelete.title.ifBlank { "(untitled)" }}\" and its history will be deleted.",
+                    if (pendingDelete.title.isBlank()) {
+                        "This session and its history will be deleted."
+                    } else {
+                        "\"${pendingDelete.title}\" and its history will be deleted."
+                    },
                     style = AeTheme.type.body,
                     color = AeTheme.colors.inkMuted,
                 )
@@ -321,13 +325,15 @@ private fun AeSessionRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
             ) {
-                Text(
-                    session.title.ifBlank { "(untitled)" },
-                    style = AeTheme.type.label,
-                    color = AeTheme.colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (session.title.isNotBlank()) {
+                    Text(
+                        session.title,
+                        style = AeTheme.type.label,
+                        color = AeTheme.colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     latestMessagePreview(session.messages) ?: NO_MESSAGES_PREVIEW,
                     style = AeTheme.type.caption,

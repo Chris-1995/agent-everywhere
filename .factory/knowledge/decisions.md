@@ -172,6 +172,22 @@ recognition, no cached answers.
   stays icon-only) so reconnecting, reloading and `Bridge offline` are distinguishable.
   Debug builds accept a `vpn_connected` intent extra for the E2E status-pill screenshots.
 
+- Phone session titles (#75, 2026-12-20): phone session rows and the chat header show no
+  title at all while the title is blank, and shared dialogs/notifications never substitute
+  `(untitled)` or `Voice session`; `HttpBridgeClient` parses a missing title as blank.
+  The bridge keeps an empty title from opencode and, only when that stays blank after a
+  user message, derives a fallback from the first non-empty user line (context card
+  stripped, 60 chars max); a named opencode title always wins, except the old generic
+  placeholders `Voice session` / `Voice chat` (trimmed, case-insensitive), which count as
+  blank. Car templates also leave a blank title blank: blank headers omit the title and
+  use `Action.BACK` as start header action, and the delete-confirmation row is skipped,
+  because AndroidX Car App `Header`/`Row` builders reject empty titles. The phone E2E
+  fake keeps a
+  blank created title and derives its title on the first message like opencode, covering
+  the blank-before, real-title-after flow. The phone E2E `launchActivity` waits for the
+  activity window to gain focus before interacting, because Android refuses clipboard
+  (paste) and IME actions until the launch transition has settled.
+
 - Session kinds and factory runners (#76, 2026-12-20): real software-factory sessions run
   `opencode run` without a session agent, so the bridge classifies any session whose
   `location.directory` lies under the software-factory workspace

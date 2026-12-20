@@ -147,8 +147,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `creating`, `createError`, `onCreate` and `onSelected`: it shows the loading template
   while loading or creating, offline status rows, an error row for a failed load, a
   creation-error row, the `New session` row, then one `ConversationItem` per session.
-  A blank title displays as `(untitled)` (as in chat); previews take up to five non-blank
-  messages, otherwise one `No messages yet`. Unit test
+  A blank title stays empty (also in the chat header and notifications, no `(untitled)`
+  placeholder); previews take up to five non-blank messages, otherwise one `No messages
+  yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
+  its title and sets `Action.BACK` as start header action, and the delete confirmation
+  skips the session title row; `ChatTemplateTest` covers blank headers for loading and
+  loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (direct create only after an empty successful load, fixed car create values, error
   rows, retry, created-session dedupe, clearing `unreachable` after a successful create)
@@ -249,15 +253,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
-  the title, the kind icon from `SessionKind.iconRes()` and `latestMessagePreview`
+  the title only when it is non-blank (no `(untitled)` placeholder; blank stays an empty
+  title, also in the chat header and the shared delete dialog), the kind icon from
+  `SessionKind.iconRes()` and `latestMessagePreview`
   (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
   Chat history entries carry the assistant `agent` (`Message.agent`) when opencode
   provides it; `messageSenderLabel` labels assistant turns from the session kind
   (`Factory`, `Work`, `Decision`) then the message agent then `Agent`, and the shared
   `AeChatScreen` header shows the session kind icon next to the title.
   Creation errors stay in the list state with a Retry action. After creating, the new
-  session is added to the list state and opening the chat focuses its input; going back
-  reloads the list so the title comes from opencode. The list reloads on return and by
+  session is added to the list state with a blank title and opening the chat focuses its
+  input; going back reloads the list so the content title comes from opencode (or the
+  bridge's first-message fallback). Phone notifications pass the session title through
+  without a placeholder. The list reloads on return and by
   pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
@@ -444,7 +452,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   options/buttons. Eleven tests cover list/chat/reply, composer short and long multi-line
   paste with cursor placement, markdown preview/chat, waiting and failed send, decision
   selection/end, delete cancel/confirm, empty-list creation, list error/retry, reload
-  indicator bounds and status-pill separation, bridge offline without a reload indicator,
+  indicator bounds and status-pill separation (exactly one progress node between header
+  and `+ New Session`), bridge offline without a reload indicator,
   and notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
@@ -457,8 +466,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
   MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
   safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
-  system bars. Still open in issues #69-#71: slow initial load,
-  dominant row Delete action and overlapping reload indicator.
+  system bars. Still open in issues #69-#70: slow initial load and dominant row Delete
+  action.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.
