@@ -27,6 +27,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -69,6 +71,8 @@ class PhoneE2ETest {
     @After
     fun tearDown() {
         server.sayGate?.countDown()
+        server.deleteGate?.countDown()
+        server.sessionListGate?.countDown()
         server.sessionListGate?.countDown()
         server.historyGate?.countDown()
         scenario?.close()
@@ -328,6 +332,94 @@ class PhoneE2ETest {
             server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" },
         )
         screenshot("10-deleted-session")
+    }
+
+    @Test
+    fun delete_showsDeletingRow_andReloadUsesTheContentRow() {
+        server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
+        server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
+        launchActivity()
+        waitForTag("session_row_delete-me")
+        waitForTag("session_row_keep-me")
+        assertFalse(hasTag("sessions_reloading"))
+
+        onNodeWithTag("session_menu_delete-me").performClick()
+        waitForTag("session_delete_delete-me")
+        onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("delete_confirm")
+        server.deleteGate = CountDownLatch(1)
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("delete_confirm").performClick()
+
+        compose.waitUntil(timeoutMillis = 15_000) { hasText("Deleting…") }
+        onNodeWithText("Deleting…").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+        screenshot("17-delete-in-progress")
+
+        server.deleteGate?.countDown()
+        waitUntil {
+            server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" } &&
+                server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
+        }
+        waitForTag("sessions_reloading")
+        compose.waitUntil(timeoutMillis = 15_000) { !hasText("Deleting…") }
+        screenshot("18-delete-reload")
+
+        server.addSession(FakeSession(id = "reloaded-1", title = "Reloaded session"))
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_reloaded-1")
+        waitUntil { !hasTag("sessions_reloading") }
+        onNodeWithTag("session_row_keep-me").assertIsDisplayed()
+        assertFalse(hasTag("session_row_delete-me"))
+        screenshot("19-deleted-without-pull-refresh")
+
+        val getsBeforeReturn = server.requests.count {
+            it.method == "GET" && it.path == "/sessions"
+        }
+        onNodeWithTag("session_row_keep-me").performClick()
+        waitForTag("chat_input")
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("chat_back").performClick()
+        waitUntil {
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions"
+            } > getsBeforeReturn
+        }
+        waitForTag("sessions_reloading")
+        server.addSession(FakeSession(id = "returned-1", title = "Returned session"))
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_returned-1")
+        waitUntil { !hasTag("sessions_reloading") }
+    }
+
+    @Test
+    fun pullDown_refreshesAndShowsTheContentIndicator() {
+        server.addSession(FakeSession(id = "pull-1", title = "Pull session"))
+        launchActivity()
+        waitForTag("session_row_pull-1")
+        assertFalse(hasTag("sessions_reloading"))
+
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("sessions_list").performTouchInput { swipeDown() }
+        waitForTag("sessions_reloading")
+        screenshot("20-pull-refresh")
+
+        server.addSession(FakeSession(id = "pulled-1", title = "Pulled session"))
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_pulled-1")
+        waitUntil { !hasTag("sessions_reloading") }
+        onNodeWithTag("session_row_pull-1").assertIsDisplayed()
+
+        val getsBeforeFastPull = server.requests.count {
+            it.method == "GET" && it.path == "/sessions"
+        }
+        onNodeWithTag("sessions_list").performTouchInput { swipeDown() }
+        waitUntil {
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions"
+            } > getsBeforeFastPull
+        }
+        waitUntil { !hasTag("sessions_reloading") }
     }
 
     @Test
