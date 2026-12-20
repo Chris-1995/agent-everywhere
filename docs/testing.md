@@ -10,14 +10,15 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
 - `FakeBridgeServer` listens on `127.0.0.1` and implements the bridge calls used by the
   phone: sessions, history, create, say, card, decision and delete. It records every
   request so assertions can check method, path and JSON body.
-- Debug builds accept the intent extra `bridge_url` (`MainActivity.EXTRA_BRIDGE_URL`);
-  release builds ignore it. `app/src/debug/AndroidManifest.xml` allows cleartext traffic
-  for the local debug bridge only.
+- Debug builds accept the intent extras `bridge_url` (`MainActivity.EXTRA_BRIDGE_URL`)
+  and `vpn_connected` (`MainActivity.EXTRA_VPN_CONNECTED`, to pin the VPN/bridge status
+  in status-pill assertions); release builds ignore both. `app/src/debug/AndroidManifest.xml`
+  allows cleartext traffic for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
-  language: `new_session`, `session_row_<id>`, `session_menu_<id>`,
-  `session_delete_<id>`, `delete_dialog`, `delete_title`, `delete_body`,
-  `delete_cancel`, `delete_confirm`, `chat_back`, `chat_input`, `chat_send`,
-  `decision_back`, `decision_option_<question>_<option>`, `decision_send`,
+  language: `sessions_header`, `sessions_reloading`, `new_session`, `session_row_<id>`,
+  `session_menu_<id>`, `session_delete_<id>`, `delete_dialog`, `delete_title`,
+  `delete_body`, `delete_cancel`, `delete_confirm`, `chat_back`, `chat_input`,
+  `chat_send`, `decision_back`, `decision_option_<question>_<option>`, `decision_send`,
   `decision_send_end`.
 - Every test saves a full-screen PNG through `UiAutomation.executeShellCommand` and
   `screencap` in `/data/local/tmp/agenteverywhere-e2e`. In CI the workflow pulls the
@@ -47,6 +48,8 @@ Cases in `PhoneE2ETest`:
 | `deleteDialog_fitsLargerAccessibilityFontScale` | Delete dialog at a 1.5x system font scale: title and body wrap inside the surface padding, both actions stay visible, and the previous scale is restored and verified |
 | `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title, opens its chat without a placeholder title, then shows the content title after the first message |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
+| `reload_usesContentIndicator_andKeepsStatusPillDistinct` | A held list reload shows the in-content `Reloading sessions` row below the header and above `+ New Session`; exactly one progress indicator sits between them and intersects neither, alongside the amber `Bridge checking` pill |
+| `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge shows the `Bridge offline` pill and Retry without any reload indicator |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
 | `slowHistory_showsHeaderAndRowsBeforePreviews` | With history requests blocked the header and rows show `No messages yet`, then the preview fills in when history returns |
 
@@ -126,11 +129,11 @@ Findings from that pass:
 | P2 | Medium | Fixed on this branch | Session previews and chat messages showed raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. The shared phone renderer now converts Markdown to plain text in previews and chat messages, keeping previews on one line for ellipsis. |
 | P2 | Medium | Fixed on this branch, [#69](https://github.com/Chris-1995/agent-everywhere/issues/69) | Cold list loading on the phone showed only a full-screen spinner, with no header or status, for about 13 seconds. `sessionsWithMessages` fetched ten sessions and their last five messages before anything was shown. `SessionsFlow` now loads the session list first and fetches each history in parallel, so the list appears after one request and previews fill in as they arrive. |
 | P2 | Medium | Fixed on this branch, [#70](https://github.com/Chris-1995/agent-everywhere/issues/70) | Every session row carried a red `Delete` button that consumed horizontal space and dominated the list, truncating titles and previews. The destructive action now sits in a row overflow menu behind a muted icon; the confirmation dialog is unchanged. |
-| P3 | Low | Open, [#71](https://github.com/Chris-1995/agent-everywhere/issues/71) | The pull-to-refresh indicator overlaps the top of the `+ New Session` row while reloading, and the `Bridge checking` status pill is easy to confuse with the reload spinner. Keep one clear loading indicator in the content area. |
+| P3 | Low | Fixed on this branch, [#71](https://github.com/Chris-1995/agent-everywhere/issues/71) | The pull-to-refresh overlay indicator overlapped the top of the `+ New Session` row while reloading, and the unlabelled `Bridge checking` status pill was easy to confuse with the reload spinner. The overlay is disabled; reloads show one `Reloading sessions` row in the content flow between the header and the list, and the checking pill carries its own `Bridge checking` label. `reload_usesContentIndicator_andKeepsStatusPillDistinct` asserts the bounds and takes reload/offline screenshots. |
 
 The fixed layout findings are verified by the emulator screenshots and the keyboard-open
-chat test; plain-text Markdown rendering is covered by `markdown_rendersAsPlainText_inPreviewAndChat`.
-The remaining findings are intentionally not encoded as expected behavior. The physical
-Poco run was stopped after MIUI blocked background activity starts; the CI emulator is the
-primary target. After the remaining findings are fixed, add assertions for the single
-loading indicator.
+chat test; plain-text Markdown rendering is covered by `markdown_rendersAsPlainText_inPreviewAndChat`;
+the single loading indicator and distinct status pills are covered by
+`reload_usesContentIndicator_andKeepsStatusPillDistinct` and
+`bridgeOffline_showsOfflinePillWithoutReloadIndicator`. The physical Poco run was stopped
+after MIUI blocked background activity starts; the CI emulator is the primary target.

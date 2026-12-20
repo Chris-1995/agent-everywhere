@@ -282,7 +282,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
   An empty list that failed to reload shows `loadError` with Retry for the load, and a
-  reload in progress shows a spinner instead of `Creating session`. `DecisionPage` takes an optional `onBack` for the
+  reload in progress shows a spinner instead of `Creating session`. A list reload with
+  existing rows disables the `PullToRefreshBox` overlay indicator and shows one
+  `Reloading sessions` row (`sessions_reloading`) in the content column between the
+  header (`sessions_header`) and the list, so it cannot cover `+ New Session`; the
+  `Bridge checking` pill renders its label (not only the pulsing icon) to stay distinct
+  from the reload spinner. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
@@ -465,15 +470,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `FakeBridgeServer` (sessions, history, create, say, card, decision, delete). Debug
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
+  Debug builds also accept `MainActivity.EXTRA_VPN_CONNECTED` (`vpn_connected`) to pin
+  the VPN status in E2E status-pill checks.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
   `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
-  options/buttons. Eleven tests cover list/chat/reply, composer short and long multi-line
+  options/buttons. Thirteen tests cover list/chat/reply, composer short and long multi-line
   paste with cursor placement, markdown preview/chat, waiting and failed send, decision
   selection/end, delete cancel/confirm, the delete dialog at 1.5x accessibility font
-  scale, empty-list creation, list error/retry, notification/deep-link intents and a gated
-  history that keeps the header and rows visible before previews arrive. Tests launch
-  the real activity with `ActivityScenario`,
+  scale, empty-list creation, list error/retry, reload indicator bounds and status-pill
+  separation (exactly one progress node between header and `+ New Session`), bridge
+  offline without a reload indicator, a gated history that keeps the header and rows
+  visible before previews arrive, and notification/deep-link intents. The dialog
+  checks assert the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding,
+  `Space4` inset, `Space3` button gap) and `aeShapes().extraLarge` directly, measure
+  title/body/action bounds against the tagged Surface using values derived from
+  `DesignTokens`, and check the text layout contains every character inside its node with
+  no visual overflow; the large-font test sets `settings put system font_scale 1.5`
+  through shell, reads the value back to confirm the write, and reports a failed restore
+  as a test failure. Tests launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
@@ -485,7 +500,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
   MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
   safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
-  system bars. Still open in issue #71: overlapping reload indicator.
+  system bars. The list findings from #69, #70 and #71 are fixed.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.

@@ -63,6 +63,7 @@ private fun AeStatusPill(kind: StatusKind, status: ConnectionStatus) {
         StatusKind.VPN -> status.vpnLabel
     }
     val checking = kind == StatusKind.BRIDGE && status.bridgePulses
+    val text = label ?: if (checking) "Bridge checking" else null
     val alpha = if (checking) {
         val transition = rememberInfiniteTransition(label = "bridge-checking")
         val pulse by transition.animateFloat(
@@ -93,14 +94,14 @@ private fun AeStatusPill(kind: StatusKind, status: ConnectionStatus) {
         ) {
             Icon(
                 imageVector = AeIcons.status(kind, status),
-                contentDescription = label ?: if (checking) "Bridge checking" else null,
+                contentDescription = text,
                 modifier = Modifier
                     .size(DesignTokens.Spacing.Space4.dp)
                     .graphicsLayer { this.alpha = alpha },
                 tint = color,
             )
-            if (label != null) {
-                Text(label, style = AeTheme.type.label, color = color)
+            if (text != null) {
+                Text(text, style = AeTheme.type.label, color = color)
             }
         }
     }
