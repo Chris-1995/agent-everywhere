@@ -149,10 +149,15 @@ opencode CLI latency fixed at 0.47 s per call, ten sessions, five messages each)
 | Old: `GET /sessions` + 10 serial `/history` calls | 5.25 s |
 | New: `GET /sessions?limit=10&history=5`, cold cache | 0.96 s |
 | New: same request, warm cache | 0.48 s |
+| Blank opencode titles (`--blank-titles`): legacy serial | 5.73 s |
+| Blank opencode titles: aggregate cold cache | 0.95 s |
+| Blank opencode titles: aggregate warm cache | 0.48 s |
 
 `tests/test_project.py` runs the same harness with a shorter delay and asserts the
-aggregate path stays at least twice as fast as the legacy serial path, so the numbers can
-be checked without opencode running.
+aggregate path stays at least twice as fast as the legacy serial path, for preset and
+blank titles, so the numbers can be checked without opencode running. Blank-title
+derivation is also covered by a barrier test that proves the title histories are fetched
+concurrently and reused on the next list load.
 
 The phone now makes the same single aggregate request, so the ten extra HTTPS round trips
 are gone too. The instrumented E2E test

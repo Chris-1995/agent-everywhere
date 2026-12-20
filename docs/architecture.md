@@ -77,8 +77,11 @@ software-factory workspace, otherwise the opencode agent name when it is one of
 With `GET /sessions?limit=10&history=5` the bridge includes each session's latest five
 messages in the same response. It fetches them concurrently (up to 16 opencode calls) and
 caches the preview by the session's opencode `updated` timestamp, so warm loads skip the
-history calls. Sending, answering a decision or deleting a session invalidates its entry;
-a late older response cannot overwrite a newer cache entry or refill an invalidated one.
+history calls. Blank or generic titles are derived from the first user line in the same
+concurrent pool and cached by `updated` too, so they add no serial calls to the list load.
+Sending, answering a decision or deleting a session invalidates both entries of that
+session; a late older response cannot overwrite a newer cache entry or refill an
+invalidated one.
 
 ## Building blocks
 

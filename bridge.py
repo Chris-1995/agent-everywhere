@@ -41,6 +41,8 @@ HISTORY_WORKERS = 16
 # Per-session message previews keyed by (session updated, limit). The updated
 # timestamp comes from opencode itself, so a new turn makes the key miss.
 _HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = {}
+# Derived titles for blank/generic opencode titles, keyed by session updated.
+_TITLE_CACHE: dict[str, tuple[int, str]] = {}
 # Bumped on every invalidation so an in-flight fetch cannot repopulate a
 # preview after a say, decision or delete landed.
 _HISTORY_CACHE_GEN: dict[str, int] = {}
@@ -156,17 +158,43 @@ def content_title(turns: list[dict]) -> str:
 GENERIC_TITLES = {"voice session", "voice chat"}
 
 
-def session_title(sid: str, session: dict) -> str:
+def _stored_title(session: dict) -> str:
     title = (session.get("title") or "").strip()
     if title and title.lower() not in GENERIC_TITLES:
         return title
-    if not sid:
-        return ""
+    return ""
+
+
+def _derive_title(sid: str, updated) -> str:
+    """Title from the first user line, cached by the session's updated timestamp."""
+    key = None
+    generation = 0
+    if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
+        key = updated
+        with _HISTORY_CACHE_LOCK:
+            generation = _HISTORY_CACHE_GEN.get(sid, 0)
+            cached = _TITLE_CACHE.get(sid)
+            if cached is not None and cached[0] == key:
+                return cached[1]
     status, response = session_history(sid, limit=5)
     if status != 200 or not isinstance(response, dict):
         return ""
     raw = response.get("data")
-    return content_title(chat_turns(raw if isinstance(raw, list) else []))
+    title = content_title(chat_turns(raw if isinstance(raw, list) else []))
+    if key is not None:
+        with _HISTORY_CACHE_LOCK:
+            if _HISTORY_CACHE_GEN.get(sid, 0) == generation:
+                cached = _TITLE_CACHE.get(sid)
+                if cached is None or cached[0] <= key:
+                    _TITLE_CACHE[sid] = (key, title)
+    return title
+
+
+def session_title(sid: str, session: dict) -> str:
+    title = _stored_title(session)
+    if title or not sid:
+        return title
+    return _derive_title(sid, (session.get("time") or {}).get("updated"))
 
 
 def list_sessions(limit: int = 20) -> list[dict]:
@@ -181,7 +209,7 @@ def list_sessions(limit: int = 20) -> list[dict]:
         sid = s.get("id") or ""
         result.append({
             "id": s.get("id"),
-            "title": session_title(sid, s),
+            "title": _stored_title(s),
             "agent": s.get("agent"),
             "kind": session_kind(sid, s),
             "updated": ts.get("updated"),
@@ -217,6 +245,7 @@ def _history_cache_set(
 def _history_cache_invalidate(sid: str) -> None:
     with _HISTORY_CACHE_LOCK:
         _HISTORY_CACHE.pop(sid, None)
+        _TITLE_CACHE.pop(sid, None)
         _HISTORY_CACHE_GEN[sid] = _HISTORY_CACHE_GEN.get(sid, 0) + 1
 
 
@@ -225,6 +254,9 @@ def _history_cache_prune(ids: set[str]) -> None:
         for sid in list(_HISTORY_CACHE):
             if sid not in ids:
                 del _HISTORY_CACHE[sid]
+        for sid in list(_TITLE_CACHE):
+            if sid not in ids:
+                del _TITLE_CACHE[sid]
 
 
 def session_messages(sid: str, updated, limit: int) -> list[dict]:
@@ -250,23 +282,33 @@ def session_messages(sid: str, updated, limit: int) -> list[dict]:
 
 
 def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
-    """Sessions, optionally with their latest messages fetched concurrently."""
+    """Sessions with derived titles, optionally latest messages, fetched concurrently."""
     sessions = list_sessions(limit)
-    if history_limit <= 0:
-        return sessions
     ids = {s["id"] for s in sessions if s.get("id")}
     _history_cache_prune(ids)
     if not sessions:
         return sessions
-    with ThreadPoolExecutor(max_workers=min(len(sessions), HISTORY_WORKERS)) as pool:
-        futures = {
-            s["id"]: pool.submit(session_messages, s["id"], s.get("updated"), history_limit)
-            for s in sessions
-            if s.get("id")
-        }
+    title_futures = {}
+    history_futures = {}
+    workers = len(sessions) * (2 if history_limit > 0 else 1)
+    with ThreadPoolExecutor(max_workers=min(workers, HISTORY_WORKERS)) as pool:
+        for s in sessions:
+            sid = s.get("id")
+            if not sid:
+                continue
+            if not s.get("title"):
+                title_futures[sid] = pool.submit(_derive_title, sid, s.get("updated"))
+            if history_limit > 0:
+                history_futures[sid] = pool.submit(
+                    session_messages, sid, s.get("updated"), history_limit)
     for s in sessions:
-        future = futures.get(s.get("id"))
-        s["messages"] = future.result() if future is not None else []
+        sid = s.get("id")
+        title_future = title_futures.get(sid)
+        if title_future is not None:
+            s["title"] = title_future.result()
+        if history_limit > 0:
+            history_future = history_futures.get(sid)
+            s["messages"] = history_future.result() if history_future is not None else []
     return sessions
 
 

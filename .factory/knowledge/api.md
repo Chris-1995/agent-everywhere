@@ -47,7 +47,9 @@ Existing routes:
   stored generic titles (`Voice session`, `Voice chat`, trimmed and case-insensitive) are
   treated as blank, and if opencode leaves the title blank after the first user message,
   the bridge derives the title from the first non-empty user line (context card stripped,
-  at most 60 chars).
+  at most 60 chars). Derived titles are fetched concurrently in `session_overview()`
+  alongside previews and cached in memory keyed by `updated`, with the same staleness,
+  invalidation and prune rules as the preview cache.
   Optional `history=K` (default 0, non-numeric returns 400) adds `messages` (latest K
   oldest-first) to every item. The bridge fetches those histories concurrently (up to 16
   workers) and caches each preview in memory keyed by the session's opencode `updated`
@@ -56,6 +58,7 @@ Existing routes:
   current list. Measured on the Pi with
   `python3 tools/session_load_timing.py` (mocked 0.47 s opencode call, 10 sessions):
   legacy serial list + 10 histories 5.25 s, aggregate cold 0.96 s, aggregate warm 0.48 s;
+  with `--blank-titles` legacy 5.73 s, aggregate cold 0.95 s, warm 0.48 s;
   `tests/test_project.py` runs the harness with a shorter delay as a regression check.
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no

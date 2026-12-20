@@ -363,6 +363,47 @@ class BridgeHttpTest(unittest.TestCase):
             ])
         self.assertEqual(len(seen), 1 + len(ids))
 
+    def test_blank_titles_are_derived_concurrently_and_cached(self):
+        ids = ["ses_0", "ses_1", "ses_2", "ses_3"]
+        barrier = threading.Barrier(len(ids), timeout=2.0)
+        calls = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            calls.append(path)
+            if path == "/api/session":
+                sessions = {"data": [
+                    {"id": sid, "title": "", "agent": "general",
+                     "time": {"updated": 1000 - index}}
+                    for index, sid in enumerate(ids)
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+            if path.startswith("/api/session/") and "/message?" in path:
+                sid = path.split("/")[3]
+                barrier.wait()
+                messages = {"data": [
+                    {"type": "user", "text": f"Plan {sid}", "time": {"created": 100}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(messages), "")
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions?limit=4")
+            self.assertEqual(code, 200)
+            self.assertEqual(
+                [s["title"] for s in body["sessions"]],
+                [f"Plan {sid}" for sid in ids],
+            )
+            calls.clear()
+            code, body = self._get("/sessions?limit=4")
+            self.assertEqual(code, 200)
+
+        self.assertEqual(calls, ["/api/session"])
+        self.assertEqual(
+            [s["title"] for s in body["sessions"]],
+            [f"Plan {sid}" for sid in ids],
+        )
+
     def test_sessions_history_cache_reuses_until_session_updated_changes(self):
         updated = [1000]
         history_calls = []
@@ -1102,6 +1143,13 @@ class SessionLoadTimingTest(unittest.TestCase):
 
     def test_aggregate_load_beats_legacy_serial_path(self):
         result = self._harness().benchmark(sessions=10, latency=0.03, messages=5)
+
+        self.assertLess(result["cold"] * 2, result["legacy"])
+        self.assertLess(result["warm"], result["cold"])
+
+    def test_blank_title_load_stays_bounded(self):
+        result = self._harness().benchmark(
+            sessions=10, latency=0.03, messages=5, blank_titles=True)
 
         self.assertLess(result["cold"] * 2, result["legacy"])
         self.assertLess(result["warm"], result["cold"])
