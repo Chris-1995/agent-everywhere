@@ -224,6 +224,19 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sessionsKeepsBlankTitleEmpty() = withStub(
+        body = """{"sessions":[
+            {"id":"ses_blank","title":""},
+            {"id":"ses_missing"}
+        ]}""",
+    ) { stub ->
+        val sessions = HttpBridgeClient(stub.url).sessions()
+
+        assertEquals("", sessions[0].title)
+        assertEquals("", sessions[1].title)
+    }
+
+    @Test
     fun historyParsesTheAssistantAgent() = withStub(
         body = """{"messages":[
             {"role":"user","text":"Hi","time":1},

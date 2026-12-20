@@ -43,6 +43,11 @@ Existing routes:
   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
   opencode `agent` name when it is one of `general`, `decision`, `work`, `factory`,
   else `general`.
+  A blank opencode title stays empty (no `(untitled)` or `Voice session` placeholder);
+  stored generic titles (`Voice session`, `Voice chat`, trimmed and case-insensitive) are
+  treated as blank, and if opencode leaves the title blank after the first user message,
+  the bridge derives the title from the first non-empty user line (context card stripped,
+  at most 60 chars).
   Optional `history=K` (default 0, non-numeric returns 400) adds `messages` (latest K
   oldest-first) to every item. The bridge fetches those histories concurrently (up to 16
   workers) and caches each preview in memory keyed by the session's opencode `updated`

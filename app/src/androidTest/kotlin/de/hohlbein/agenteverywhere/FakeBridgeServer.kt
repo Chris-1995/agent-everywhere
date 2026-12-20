@@ -35,7 +35,7 @@ internal data class FakeCard(
 
 internal data class FakeSession(
     val id: String,
-    val title: String,
+    var title: String,
     val kind: String = "general",
     val messages: MutableList<FakeMessage> = mutableListOf(),
 )
@@ -162,7 +162,7 @@ internal class FakeBridgeServer {
         if (method == "POST" && path == "/sessions") {
             val body = JSONObject(request.body)
             val id = "new-session-${nextSessionId.incrementAndGet()}"
-            val title = body.optString("title").ifBlank { "Created session" }
+            val title = body.optString("title")
             synchronized(this) {
                 sessions.add(FakeSession(id = id, title = title))
                 previewsWarmed = false
@@ -257,6 +257,9 @@ internal class FakeBridgeServer {
         val time = 1_700_000_000_000L
         val answer = answerText
         synchronized(this) {
+            if (session.title.isBlank()) {
+                session.title = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
+            }
             session.messages.add(FakeMessage("user", text, time))
             session.messages.add(FakeMessage("assistant", answer, time))
             previewsWarmed = false
