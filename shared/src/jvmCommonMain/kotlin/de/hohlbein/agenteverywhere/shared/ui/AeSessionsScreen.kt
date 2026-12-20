@@ -17,13 +17,18 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -53,38 +58,10 @@ fun AeSessionsScreen(
 ) {
     val pendingDelete = state.find(state.pendingDeleteId)
     if (pendingDelete != null) {
-        AlertDialog(
-            onDismissRequest = onCancelDelete,
-            title = {
-                Text(
-                    "Delete session?",
-                    style = AeTheme.type.title,
-                    color = AeTheme.colors.ink,
-                )
-            },
-            text = {
-                Text(
-                    "\"${pendingDelete.title.ifBlank { "(untitled)" }}\" and its history will be deleted.",
-                    style = AeTheme.type.body,
-                    color = AeTheme.colors.inkMuted,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = onConfirmDelete,
-                    modifier = Modifier.testTag("delete_confirm"),
-                ) {
-                    Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = onCancelDelete,
-                    modifier = Modifier.testTag("delete_cancel"),
-                ) {
-                    Text("Cancel", style = AeTheme.type.label)
-                }
-            },
+        AeDeleteSessionDialog(
+            sessionTitle = pendingDelete.title,
+            onCancel = onCancelDelete,
+            onConfirm = onConfirmDelete,
         )
     }
     val status = ConnectionStatus.of(
@@ -276,6 +253,7 @@ private fun AeSessionRow(
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -303,13 +281,15 @@ private fun AeSessionRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
             ) {
-                Text(
-                    session.title.ifBlank { "(untitled)" },
-                    style = AeTheme.type.label,
-                    color = AeTheme.colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (session.title.isNotBlank()) {
+                    Text(
+                        session.title,
+                        style = AeTheme.type.label,
+                        color = AeTheme.colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     latestMessagePreview(session.messages) ?: NO_MESSAGES_PREVIEW,
                     style = AeTheme.type.caption,
@@ -326,12 +306,37 @@ private fun AeSessionRow(
                     color = AeTheme.colors.inkMuted,
                 )
             } else {
-                TextButton(
-                    onClick = onDelete,
-                    modifier = Modifier.testTag("session_delete_${session.id}"),
-                    enabled = deleteEnabled,
-                ) {
-                    Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.testTag("session_menu_${session.id}"),
+                        enabled = deleteEnabled && !deleting,
+                    ) {
+                        Icon(
+                            imageVector = AeIcons.Overflow,
+                            contentDescription = "More actions",
+                            modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                            tint = AeTheme.colors.inkMuted,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Delete",
+                                    style = AeTheme.type.label,
+                                    color = AeTheme.colors.danger,
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                            modifier = Modifier.testTag("session_delete_${session.id}"),
+                        )
                 }
             }
         }
