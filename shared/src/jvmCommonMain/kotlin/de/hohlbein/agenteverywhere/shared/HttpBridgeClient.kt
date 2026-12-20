@@ -71,7 +71,7 @@ class HttpBridgeClient(
     override fun say(sessionId: String, text: String): Reply {
         val body = JSONObject().put("text", text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
-        val response = JSONObject(request("POST", "/sessions/$sessionId/say", body))
+        val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
         if (!response.optBoolean("pending", false)) return parseReply(response, text)
         val turn = response.optString("turn")
         val path = if (turn.isEmpty()) {
@@ -81,7 +81,7 @@ class HttpBridgeClient(
         }
         while (true) {
             Thread.sleep(TURN_POLL_MS)
-            val polled = JSONObject(pollTurn(path))
+            val polled = parseObject(pollTurn(path))
             if (!polled.optBoolean("pending", false)) return parseReply(polled, text)
         }
     }
