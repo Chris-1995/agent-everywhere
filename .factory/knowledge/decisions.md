@@ -159,7 +159,9 @@ recognition, no cached answers.
   Bridge-side harness is committed at `tools/session_load_timing.py`
   (`python3 tools/session_load_timing.py`: 5.25 s legacy serial vs 0.96 s cold / 0.48 s
   warm for 10 sessions with 0.47 s opencode latency; `SessionLoadTimingTest` checks it
-  with a shorter delay). The instrumented
+  with a shorter delay). The same 10-session/470 ms fixture through the real
+  `HttpBridgeClient` against a loopback fake bridge measured on the Pi 2026-12-20:
+  5.04-5.09 s legacy serial vs 476 ms aggregate cold and 7 ms warm. The instrumented
   `PhoneE2ETest.sessionLoadTiming_comparesLegacySerialWithAggregate` records legacy,
   aggregate cold/warm and UI first-row/all-preview timings on the emulator or phone and
   writes `session-load-timings.txt` into the E2E results artifact.

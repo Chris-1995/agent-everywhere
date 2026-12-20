@@ -14,7 +14,7 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   release builds ignore it. `app/src/debug/AndroidManifest.xml` allows cleartext traffic
   for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
-  language: `new_session`, `session_row_<id>`, `session_delete_<id>`,
+  language: `new_session`, `sessions_list`, `session_row_<id>`, `session_delete_<id>`,
   `delete_cancel`, `delete_confirm`, `chat_back`, `chat_input`, `chat_send`,
   `decision_back`, `decision_option_<question>_<option>`, `decision_send`,
   `decision_send_end`.
@@ -131,7 +131,23 @@ all ten previews are visible. It writes the measurements to logcat tag `SessionL
 and `/data/local/tmp/agenteverywhere-e2e/session-load-timings.txt`, which CI uploads inside
 `phone-e2e-results/screenshots`. On a connected phone the same test runs with
 `gradle :app:connectedDebugAndroidTest --no-daemon` and `adb pull
-/data/local/tmp/agenteverywhere-e2e`. No phone was attached to the Pi during this run, so
-the phone-hardware numbers are produced by that test on device/emulator rather than
-recorded here. The E2E list tests also assert that the list load sends exactly the
-aggregate query and no per-session `/history` request before a chat is opened.
+/data/local/tmp/agenteverywhere-e2e`. The list is a `LazyColumn`, so the test scrolls
+`sessions_list` to the last preview row instead of expecting all ten rows in the viewport.
+
+App-client fixture on the Pi, 2026-12-20 (the real `HttpBridgeClient` against a loopback
+fake bridge with the same 10 sessions and 470 ms per-history delay as the instrumented
+test; three runs):
+
+| Path | Wall time |
+|---|---|
+| Legacy: `GET /sessions` + 10 serial `/history` calls | 5.04-5.09 s |
+| Aggregate: `GET /sessions?limit=10&history=5`, cold | 476 ms |
+| Aggregate: same request, warm | 7 ms |
+
+Against the 2026-12-19 phone baseline of about 13 s, the aggregate path removes ten serial
+HTTPS round trips on the phone, not just the serial CLI calls measured here; the on-device
+first-row and all-preview numbers are what the instrumented test writes to
+`session-load-timings.txt`. No phone or Android emulator is attached to the Pi, so this
+Pi-only run records the client fixture numbers above rather than physical phone numbers.
+The E2E list tests also assert that the list load sends exactly the aggregate query and no
+per-session `/history` request before a chat is opened.

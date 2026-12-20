@@ -253,7 +253,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `sessionLoadTiming_comparesLegacySerialWithAggregate`, which measures legacy serial vs
   aggregate cold/warm through the real client and loopback fake bridge (470 ms per-history
   delay) plus UI cold time to first row and all previews, and writes
-  `session-load-timings.txt` to the E2E results directory.
+  `session-load-timings.txt` to the E2E results directory. The session `LazyColumn` carries
+  test tag `sessions_list` so that test can scroll to the last preview row; without the
+  scroll a ten-row list does not compose its last row on shorter screens.
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
   `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
   `client.sessionsWithMessages(limit = 10, historyLimit = 5)` like the car; with an empty
@@ -413,7 +415,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  session rows and delete, delete confirmation, chat input/send/back and decision
+  `sessions_list`, session rows and delete, delete confirmation, chat input/send/back and decision
   options/buttons. Eight tests cover list/chat/reply, waiting and failed send, decision
   selection/end, delete cancel/confirm, empty-list creation, list error/retry,
   notification/deep-link intents and the legacy/aggregate load timing comparison. Tests

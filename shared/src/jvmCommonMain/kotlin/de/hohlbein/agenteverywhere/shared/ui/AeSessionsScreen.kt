@@ -202,7 +202,10 @@ fun AeSessionsScreen(
                                 )
                             }
                             LazyColumn(
-                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .testTag("sessions_list"),
                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                             ) {
                                 item {
