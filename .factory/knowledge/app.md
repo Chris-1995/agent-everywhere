@@ -149,7 +149,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   creation-error row, the `New session` row, then one `ConversationItem` per session.
   A blank title stays empty (also in the chat header and notifications, no `(untitled)`
   placeholder); previews take up to five non-blank messages, otherwise one `No messages
-  yet`. Unit test
+  yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
+  its title and sets `Action.BACK` as start header action, and the delete confirmation
+  skips the session title row; `ChatTemplateTest` covers blank headers for loading and
+  loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (direct create only after an empty successful load, fixed car create values, error
   rows, retry, created-session dedupe, clearing `unreachable` after a successful create)

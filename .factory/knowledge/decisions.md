@@ -170,7 +170,10 @@ recognition, no cached answers.
   user message, derives a fallback from the first non-empty user line (context card
   stripped, 60 chars max); a named opencode title always wins, except the old generic
   placeholders `Voice session` / `Voice chat` (trimmed, case-insensitive), which count as
-  blank. Car templates also leave a blank title blank. The phone E2E fake keeps a
+  blank. Car templates also leave a blank title blank: blank headers omit the title and
+  use `Action.BACK` as start header action, and the delete-confirmation row is skipped,
+  because AndroidX Car App `Header`/`Row` builders reject empty titles. The phone E2E
+  fake keeps a
   blank created title and derives its title on the first message like opencode, covering
   the blank-before, real-title-after flow. The phone E2E `launchActivity` waits for the
   activity window to gain focus before interacting, because Android refuses clipboard

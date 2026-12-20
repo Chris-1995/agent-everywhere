@@ -74,6 +74,14 @@ class SessionListTemplateTest {
     }
 
     @Test
+    fun deleteConfirmationSkipsABlankSessionTitleRow() {
+        val template = buildDeleteConfirmationTemplate(Session("ses_new", ""))
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertEquals(listOf("Delete", "Cancel"), titles)
+    }
+
+    @Test
     fun deletingShowsTheLoadingState() {
         val template = buildDeleteConfirmationTemplate(
             session = Session("ses_one", "Nightly run"),
