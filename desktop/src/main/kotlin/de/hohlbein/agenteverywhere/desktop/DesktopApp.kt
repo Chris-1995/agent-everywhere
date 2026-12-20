@@ -27,24 +27,38 @@ fun DesktopApp() {
     val store = remember { DesktopSettingsStore() }
     var settings by remember(store) { mutableStateOf(store.load()) }
     var showSettings by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
 
     if (showSettings) {
         DesktopSettingsScreen(
             settings = settings,
+            saveError = saveError,
             onSave = { updated ->
                 val normalized = updated.normalized()
                 store.save(normalized)
-                settings = normalized
+                    .onSuccess {
+                        settings = normalized
+                        saveError = null
+                        showSettings = false
+                    }
+                    .onFailure {
+                        saveError = "Could not save settings: ${it.message ?: "unknown error"}"
+                    }
+            },
+            onCancel = {
+                saveError = null
                 showSettings = false
             },
-            onCancel = { showSettings = false },
         )
     } else {
         val client = remember(settings) { HttpBridgeClient(settings.bridgeUrl) }
         DesktopScreens(
             client = client,
             settings = settings,
-            onOpenSettings = { showSettings = true },
+            onOpenSettings = {
+                saveError = null
+                showSettings = true
+            },
         )
     }
 }

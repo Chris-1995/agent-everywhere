@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_ID
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_KIND
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_TITLE
+import de.hohlbein.agenteverywhere.car.NotificationReplyService
 import de.hohlbein.agenteverywhere.car.ensureMessageChannel
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
@@ -58,6 +59,7 @@ class MainActivity : ComponentActivity() {
         ensureMessageChannel(this)
         applyIntent(intent)
         val bridgeUrl = debugBridgeUrl(intent)
+        NotificationReplyService.bridgeUrl = bridgeUrl ?: DEFAULT_BRIDGE_URL
         val vpnConnected = debugVpnConnected(intent)
         setContent {
             AgentEverywhereTheme {
@@ -84,6 +86,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyIntent(intent)
+        debugBridgeUrl(intent)?.let { NotificationReplyService.bridgeUrl = it }
     }
 
     private fun debugBridgeUrl(intent: Intent): String? {

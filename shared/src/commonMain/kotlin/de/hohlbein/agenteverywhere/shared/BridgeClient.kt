@@ -1,5 +1,7 @@
 package de.hohlbein.agenteverywhere.shared
 
+import kotlinx.coroutines.withContext
+
 const val DEFAULT_BRIDGE_URL = "https://opencode-server.tail310833.ts.net:8445"
 
 /** The bridge answered with a non-2xx HTTP response, so it is reachable. */
@@ -41,3 +43,8 @@ interface BridgeClient {
 // One send path for the conversation reply and the notification reply.
 fun sendReply(client: BridgeClient, sessionId: String, text: String): Reply =
     client.say(sessionId, text)
+
+/** Updates the channel card when a screen opens a session; a failed update stays silent. */
+suspend fun BridgeClient.syncChannel(sessionId: String, channel: String) {
+    withContext(ioDispatcher) { runCatching { setChannel(sessionId, channel) } }
+}

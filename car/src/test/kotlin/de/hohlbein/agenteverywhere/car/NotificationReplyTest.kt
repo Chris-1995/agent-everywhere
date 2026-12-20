@@ -107,6 +107,21 @@ class NotificationReplyTest {
     }
 
     @Test
+    fun sendFailureReportsTheErrorMessageAndReplyText() = runBlocking {
+        val failures = mutableListOf<Pair<String, String>>()
+
+        val ok = receiveNotificationReply(
+            sessionId = "ses_one",
+            text = "Any failures?",
+            send = { _, _ -> throw IllegalStateException("bridge down") },
+            onFailure = { replyText, error -> failures += replyText to error },
+        )
+
+        assertFalse(ok)
+        assertEquals(listOf("Any failures?" to "bridge down"), failures)
+    }
+
+    @Test
     fun notificationFailureDoesNotEscapeEither() = runBlocking {
         val client = ReplyRecordingClient()
 

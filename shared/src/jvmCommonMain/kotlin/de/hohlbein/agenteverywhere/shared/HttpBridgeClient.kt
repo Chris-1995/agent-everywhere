@@ -14,7 +14,7 @@ class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
 ) : BridgeClient {
     override fun sessions(limit: Int): List<Session> {
-        val array = JSONObject(request("GET", "/sessions?limit=$limit"))
+        val array = parseObject(request("GET", "/sessions?limit=$limit"))
             .optJSONArray("sessions") ?: JSONArray()
         return (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
@@ -44,19 +44,19 @@ class HttpBridgeClient(
         if (channel != null) body.put("channel", channel)
         if (device != null) body.put("device", device)
         val raw = request("POST", "/sessions", body.toString(), nullOnNotFound = false)
-        val response = try {
-            JSONObject(raw)
-        } catch (e: JSONException) {
-            throw BridgeResponseException(200, "bridge returned invalid JSON")
-        }
+        val response = parseObject(raw)
         return optionalString(response, "id")
             ?: throw BridgeResponseException(200, "bridge response has no session id")
     }
 
     override fun history(sessionId: String, limit: Int): List<Message> {
-        val array = JSONObject(request("GET", "/sessions/$sessionId/history?limit=$limit"))
+        val array = parseObject(request("GET", "/sessions/$sessionId/history?limit=$limit"))
             .optJSONArray("messages") ?: JSONArray()
-        return (0 until array.length()).mapNotNull { index ->
+        return parseMessages(array)
+    }
+
+    private fun parseMessages(array: JSONArray): List<Message> =
+        (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             Message(
                 role = item.optString("role"),
@@ -65,12 +65,11 @@ class HttpBridgeClient(
                 agent = optionalString(item, "agent"),
             )
         }
-    }
 
     override fun say(sessionId: String, text: String): Reply {
         val body = JSONObject().put("text", text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
-        val response = JSONObject(request("POST", "/sessions/$sessionId/say", body))
+        val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
         if (!response.optBoolean("pending", false)) return parseReply(response, text)
         val turn = response.optString("turn")
         val path = if (turn.isEmpty()) {
@@ -80,7 +79,7 @@ class HttpBridgeClient(
         }
         while (true) {
             Thread.sleep(TURN_POLL_MS)
-            val polled = JSONObject(pollTurn(path))
+            val polled = parseObject(pollTurn(path))
             if (!polled.optBoolean("pending", false)) return parseReply(polled, text)
         }
     }
@@ -138,7 +137,7 @@ class HttpBridgeClient(
     }
 
     private fun parseCard(raw: String): DecisionCard {
-        val obj = JSONObject(raw)
+        val obj = parseObject(raw)
         val questionsJson = obj.optJSONArray("questions") ?: JSONArray()
         val questions = (0 until questionsJson.length()).mapNotNull { index ->
             val item = questionsJson.optJSONObject(index) ?: return@mapNotNull null
@@ -175,6 +174,12 @@ class HttpBridgeClient(
             answers = answers,
             closed = obj.optBoolean("closed", false),
         )
+    }
+
+    private fun parseObject(raw: String): JSONObject = try {
+        JSONObject(raw)
+    } catch (e: JSONException) {
+        throw BridgeResponseException(200, "bridge returned invalid JSON")
     }
 
     private fun optionalString(obj: JSONObject, key: String): String? =

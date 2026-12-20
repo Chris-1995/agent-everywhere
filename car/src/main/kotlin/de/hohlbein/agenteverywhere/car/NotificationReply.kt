@@ -18,9 +18,16 @@ suspend fun receiveNotificationReply(
     text: CharSequence?,
     send: suspend (String, String) -> Reply,
     onReply: suspend (String, Reply) -> Unit = { _, _ -> },
+    onFailure: suspend (String, String) -> Unit = { _, _ -> },
 ): Boolean =
     runCatching {
         handleNotificationReply(sessionId, text, send)?.let { reply ->
             if (reply.answer.isNotBlank()) onReply(sessionId.orEmpty(), reply)
         }
-    }.isSuccess
+    }.fold(
+        onSuccess = { true },
+        onFailure = { error ->
+            onFailure(text?.toString().orEmpty(), error.message ?: "Could not send the reply")
+            false
+        },
+    )
