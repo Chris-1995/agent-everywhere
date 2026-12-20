@@ -325,6 +325,48 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun reload_usesContentIndicator_andKeepsStatusPillDistinct() {
+        server.addSession(FakeSession(id = "reload-1", title = "Reload target"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_reload-1")
+        assertFalse(hasTag("sessions_reloading"))
+
+        onNodeWithTag("session_row_reload-1").performClick()
+        waitForTag("chat_input")
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("chat_back").performClick()
+
+        waitForTag("sessions_reloading")
+        waitForText("Bridge checking")
+        onNodeWithText("Reloading sessions").assertIsDisplayed()
+        onNodeWithText("Bridge checking").assertIsDisplayed()
+        val header = compose.onNodeWithTag("sessions_header").fetchSemanticsNode().boundsInRoot
+        val indicator = compose.onNodeWithTag("sessions_reloading").fetchSemanticsNode().boundsInRoot
+        val newSession = compose.onNodeWithTag("new_session").fetchSemanticsNode().boundsInRoot
+        assertTrue(header.bottom <= indicator.top)
+        assertTrue(indicator.bottom <= newSession.top)
+        screenshot("17-sessions-reloading")
+
+        server.sessionListGate?.countDown()
+        waitUntil { !hasTag("sessions_reloading") }
+        waitUntil { !hasText("Bridge checking") }
+        onNodeWithTag("new_session").assertIsDisplayed()
+        screenshot("18-sessions-reloaded")
+    }
+
+    @Test
+    fun bridgeOffline_showsOfflinePillWithoutReloadIndicator() {
+        server.addSession(FakeSession(id = "offline-1", title = "Offline session"))
+        server.stop()
+        launchActivity(vpnConnected = true)
+        waitForText("Bridge offline")
+        onNodeWithText("Bridge offline").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+        onNodeWithText("Retry").assertIsDisplayed()
+        screenshot("19-bridge-offline")
+    }
+
+    @Test
     fun notificationIntent_opensChat_andNewIntentSwitchesToDecision() {
         server.addSession(FakeSession(id = "chat-1", title = "Deep_linked_chat"))
         server.addSession(FakeSession(id = "decision-1", title = "Deep_linked_decision", kind = "decision"))
@@ -364,10 +406,12 @@ class PhoneE2ETest {
         title: String? = null,
         kind: String? = null,
         reuseTask: Boolean = false,
+        vpnConnected: Boolean? = null,
     ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val intent = Intent(context, MainActivity::class.java).apply {
             putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
+            if (vpnConnected != null) putExtra(MainActivity.EXTRA_VPN_CONNECTED, vpnConnected)
             if (sessionId != null) putExtra("session_id", sessionId)
             if (title != null) putExtra("session_title", title)
             if (kind != null) putExtra("session_kind", kind)

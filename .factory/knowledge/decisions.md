@@ -165,6 +165,13 @@ recognition, no cached answers.
   on resume through the shared client, and `bridge.py` preserves a stored device/feature
   when a channel update omits them; no desktop speech pipeline yet.
 
+- Phone reload indicator (#71, 2026-12-20): the phone session list shows one
+  `Reloading sessions` row in the content flow between the header and the list during a
+  reload and disables the `PullToRefreshBox` overlay indicator, so it never covers the
+  header or `+ New Session`. The phone status pill spells out `Bridge checking` (the car
+  stays icon-only) so reconnecting, reloading and `Bridge offline` are distinguishable.
+  Debug builds accept a `vpn_connected` intent extra for the E2E status-pill screenshots.
+
 - Session kinds and factory runners (#76, 2026-12-20): real software-factory sessions run
   `opencode run` without a session agent, so the bridge classifies any session whose
   `location.directory` lies under the software-factory workspace

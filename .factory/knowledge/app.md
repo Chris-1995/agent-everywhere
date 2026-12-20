@@ -262,7 +262,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
   An empty list that failed to reload shows `loadError` with Retry for the load, and a
-  reload in progress shows a spinner instead of `Creating session`. `DecisionPage` takes an optional `onBack` for the
+  reload in progress shows a spinner instead of `Creating session`. A list reload with
+  existing rows disables the `PullToRefreshBox` overlay indicator and shows one
+  `Reloading sessions` row (`sessions_reloading`) in the content column between the
+  header (`sessions_header`) and the list, so it cannot cover `+ New Session`; the
+  `Bridge checking` pill renders its label (not only the pulsing icon) to stay distinct
+  from the reload spinner. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
@@ -432,12 +437,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `FakeBridgeServer` (sessions, history, create, say, card, decision, delete). Debug
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
+  Debug builds also accept `MainActivity.EXTRA_VPN_CONNECTED` (`vpn_connected`) to pin
+  the VPN status in E2E status-pill checks.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Nine tests cover list/chat/reply, composer short and long multi-line
+  options/buttons. Eleven tests cover list/chat/reply, composer short and long multi-line
   paste with cursor placement, markdown preview/chat, waiting and failed send, decision
-  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
-  notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  selection/end, delete cancel/confirm, empty-list creation, list error/retry, reload
+  indicator bounds and status-pill separation, bridge offline without a reload indicator,
+  and notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
