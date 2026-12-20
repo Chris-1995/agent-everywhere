@@ -298,6 +298,21 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ic_mic.xml` is the mic drawable. Screen
   colours, type, spacing and radii come only from `AeTheme` / `DesignTokens`. The bridge
   does not emit a session `page` yet, so the overlay is ready for that field.
+- Phone Markdown rendering (#68): `shared/PlainText.kt` (`markdownToPlainText`,
+  `singleLinePreview`) converts links to their label, strips inline-code backticks and
+  emphasis markers, removes heading/quote/bullet markers (bullet becomes `• `), drops
+  fenced-code fence lines while keeping code content, and collapses whitespace for the
+  one-line preview. `latestMessagePreview` applies `singleLinePreview` so previews stay
+  one line (row still uses `maxLines = 1` + ellipsis); `phoneChatUi` maps every chat
+  message through `markdownToPlainText` before the shared `AeChatScreen` renders it, so
+  phone and desktop both show plain text; `AeChatScreen` remembers the converted
+  messages per history revision so typing in the composer does not re-parse them. The
+  failed-send restore reads a plain draft holder synced on every input change, not a
+  `rememberUpdatedState`, because a fast HTTP failure otherwise saw the sent text as the
+  draft and duplicated it. The car templates and notifications stay on raw message text. Covered by `commonTest/PlainTextTest.kt`,
+  `PhoneSessionsStateTest.previewRendersMarkdownAsOnePlainLine`,
+  `PhoneChatUiTest.chatMessagesRenderMarkdownAsPlainText` and the phone E2E test
+  `markdown_rendersAsPlainText_inPreviewAndChat`.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions and chat) and
   once in `DecisionPage`; updates arrive from the network callback without a tap.
@@ -318,6 +333,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - First slice: the decision page rendered from the card, with "Send" and "Send and end".
   Option hints and the recommended option are shown; the button shows a spinner and is
   disabled while a request is in flight; a closed card (404) shows a short message.
+- Phone composer paste (#77, `AeChatScreen.kt`): the composer keeps a `TextFieldValue`
+  around the hoisted `String` input (`composerFieldValue` in `AeChatScreen.kt`): text
+  and selection from typing/paste are preserved while the hoisted string matches, and
+  external changes (send clearing, failed send restore, speech input) move the cursor to
+  the end. Unit-tested in `shared/src/desktopTest/.../ComposerFieldValueTest.kt`; the
+  instrumented `chat_composer_pastesShortAndLongMultilineText_atCursor` in
+  `PhoneE2ETest.kt` sets the clipboard, calls `SemanticsActions.PasteText` and checks
+  short/multi-line text, selection via `SemanticsProperties.TextSelectionRange` and
+  Send enabled. The IME's own paste gesture stays a manual emulator/phone check in
+  `docs/testing.md`.
 - Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
   shared car helper with the session kind; tapping it launches `MainActivity` with
   `session_id`, `session_title` and `session_kind`, which opens
@@ -416,12 +441,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   `sessions_list`, session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Eight tests cover list/chat/reply, waiting and failed send, decision
+  options/buttons. Ten tests cover list/chat/reply, composer short and long multi-line paste
+  with cursor placement, markdown preview/chat, waiting and failed send, decision
   selection/end, delete cancel/confirm, empty-list creation, list error/retry,
   notification/deep-link intents and the legacy/aggregate load timing comparison. Tests
   launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
-  `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Workflow job `emulator-e2e`
+  `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
+  `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
+  `No compose hierarchies found` exception and retry until timeout. Workflow job `emulator-e2e`
   depends on `debug`,
   boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
   it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
@@ -429,7 +457,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
   MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
   safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
-  system bars. Still open in issues #68-#71: raw Markdown previews, slow initial load,
+  system bars. Still open in issues #69-#71: slow initial load,
   dominant row Delete action and overlapping reload indicator.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
