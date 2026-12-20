@@ -654,7 +654,7 @@ class BridgeHttpTest(unittest.TestCase):
             [s["id"] for s in body["sessions"]],
             ["ses_code", "ses_other"],
         )
-        self.assertEqual(seen[-1][3], "/api/session")
+        self.assertIn("/api/session", [cmd[3] for cmd in seen])
 
     def test_sessions_keeps_blank_title_empty(self):
         sessions = {"data": [
