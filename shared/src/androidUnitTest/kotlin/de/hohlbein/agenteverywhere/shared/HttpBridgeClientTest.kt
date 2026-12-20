@@ -237,6 +237,26 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun invalidJsonMapsToBridgeResponseInsteadOfUnreachable() {
+        withStub(body = "{not json") { stub ->
+            val client = HttpBridgeClient(stub.url)
+            val errors = listOf(
+                assertFailsWith<BridgeResponseException> { client.sessions() },
+                assertFailsWith<BridgeResponseException> { client.history("ses_one") },
+                assertFailsWith<BridgeResponseException> { client.say("ses_one", "hi") },
+                assertFailsWith<BridgeResponseException> { client.card("ses_one") },
+                assertFailsWith<BridgeResponseException> {
+                    client.decision("ses_one", "q1", "a", false)
+                },
+            )
+            for (error in errors) {
+                assertEquals(200, error.status)
+                assertFalse(error.isBridgeUnreachable())
+            }
+        }
+    }
+
+    @Test
     fun historyParsesTheAssistantAgent() = withStub(
         body = """{"messages":[
             {"role":"user","text":"Hi","time":1},

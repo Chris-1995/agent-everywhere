@@ -27,6 +27,7 @@ fun PhoneApp(
     client: BridgeClient,
     initialSession: Session? = null,
     openRequest: Int = 0,
+    vpnConnectedOverride: Boolean? = null,
 ) {
     var state by remember { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember { mutableStateOf(initialSession) }
@@ -41,7 +42,8 @@ fun PhoneApp(
         )
     }
 
-    val vpnConnected = rememberVpnConnection()
+    val detectedVpn = rememberVpnConnection()
+    val vpnConnected = vpnConnectedOverride ?: detectedVpn
     rememberReconnect(
         vpnConnected = vpnConnected,
         loaded = state.loaded,
@@ -85,6 +87,7 @@ fun PhoneApp(
             isRefreshing = state.loading,
             onRefresh = { flow.load() },
             modifier = Modifier.fillMaxSize(),
+            indicator = {},
         ) {
             AeSessionsScreen(
                 state = state,

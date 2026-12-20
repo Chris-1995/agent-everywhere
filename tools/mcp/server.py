@@ -39,7 +39,7 @@ TOOLS = [
     },
     {
         "name": "read_knowledge",
-        "description": "Returns one documentation file in full, for example docs/opencode-api.md.",
+        "description": "Returns one documentation file in full (docs/**.md or .factory/knowledge/*.md), for example docs/opencode-api.md.",
         "inputSchema": {
             "type": "object",
             "properties": {"path": {"type": "string", "description": "path relative to the repository"}},
@@ -120,8 +120,13 @@ def _call_tool(name: str, args: dict) -> dict:
     if name == "read_knowledge":
         path = (args.get("path") or "").strip().lstrip("/")
         target = (ROOT / path).resolve()
-        if ROOT not in target.parents and target != ROOT:
-            return {"content": [{"type": "text", "text": "path outside the repository"}], "isError": True}
+        knowledge = (ROOT / ".factory" / "knowledge").resolve()
+        docs = DOCS.resolve()
+        allowed = any(root in target.parents for root in (docs, knowledge))
+        if not allowed or target.suffix != ".md":
+            return {"content": [{"type": "text",
+                                 "text": "only docs/**.md and .factory/knowledge/*.md can be read"}],
+                    "isError": True}
         if not target.exists():
             return {"content": [{"type": "text", "text": f"{path} does not exist"}], "isError": True}
         return {"content": [{"type": "text", "text": target.read_text(encoding="utf-8", errors="replace")}],

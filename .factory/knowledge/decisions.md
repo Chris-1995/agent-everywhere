@@ -188,6 +188,13 @@ recognition, no cached answers.
   on resume through the shared client, and `bridge.py` preserves a stored device/feature
   when a channel update omits them; no desktop speech pipeline yet.
 
+- Phone reload indicator (#71, 2026-12-20): the phone session list shows one
+  `Reloading sessions` row in the content flow between the header and the list during a
+  reload and disables the `PullToRefreshBox` overlay indicator, so it never covers the
+  header or `+ New Session`. The phone status pill spells out `Bridge checking` (the car
+  stays icon-only) so reconnecting, reloading and `Bridge offline` are distinguishable.
+  Debug builds accept a `vpn_connected` intent extra for the E2E status-pill screenshots.
+
 - Session creation target (#79, 2026-12-20): the bridge creates sessions in an explicit
   OpenCode project directory (`AGENT_EVERYWHERE_SESSION_DIRECTORY`, default `/home/pi/code`,
   set in the systemd unit) and sends it as `location.directory` on `POST /api/session`

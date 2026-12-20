@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_ID
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_KIND
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_TITLE
+import de.hohlbein.agenteverywhere.car.NotificationReplyService
 import de.hohlbein.agenteverywhere.car.ensureMessageChannel
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         // Instrumentation tests point the real activity at a local fake bridge.
         const val EXTRA_BRIDGE_URL = "bridge_url"
+        const val EXTRA_VPN_CONNECTED = "vpn_connected"
     }
 
     private var openSession by mutableStateOf<Session?>(null)
@@ -57,6 +59,8 @@ class MainActivity : ComponentActivity() {
         ensureMessageChannel(this)
         applyIntent(intent)
         val bridgeUrl = debugBridgeUrl(intent)
+        NotificationReplyService.bridgeUrl = bridgeUrl ?: DEFAULT_BRIDGE_URL
+        val vpnConnected = debugVpnConnected(intent)
         setContent {
             AgentEverywhereTheme {
                 val client = remember { HttpBridgeClient(bridgeUrl ?: DEFAULT_BRIDGE_URL) }
@@ -71,6 +75,7 @@ class MainActivity : ComponentActivity() {
                         client = client,
                         initialSession = openSession,
                         openRequest = openRequest,
+                        vpnConnectedOverride = vpnConnected,
                     )
                 }
             }
@@ -81,11 +86,18 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyIntent(intent)
+        debugBridgeUrl(intent)?.let { NotificationReplyService.bridgeUrl = it }
     }
 
     private fun debugBridgeUrl(intent: Intent): String? {
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         return if (debuggable) intent.getStringExtra(EXTRA_BRIDGE_URL) else null
+    }
+
+    private fun debugVpnConnected(intent: Intent): Boolean? {
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (!debuggable || !intent.hasExtra(EXTRA_VPN_CONNECTED)) return null
+        return intent.getBooleanExtra(EXTRA_VPN_CONNECTED, false)
     }
 
     private fun applyIntent(intent: Intent) {

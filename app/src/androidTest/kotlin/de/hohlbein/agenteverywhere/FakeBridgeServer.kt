@@ -52,10 +52,12 @@ internal class FakeBridgeServer {
     private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     private val sessions = mutableListOf<FakeSession>()
     private val cards = mutableMapOf<String, FakeCard>()
+    private val channels = mutableMapOf<String, String>()
     private val nextSessionId = AtomicInteger(0)
 
     @Volatile private var running = true
     @Volatile var sayGate: CountDownLatch? = null
+    @Volatile var sessionListGate: CountDownLatch? = null
     @Volatile var historyGate: CountDownLatch? = null
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
@@ -148,6 +150,7 @@ internal class FakeBridgeServer {
         val method = request.method
         val path = request.path
         if (method == "GET" && path == "/sessions") {
+            sessionListGate?.await(15, TimeUnit.SECONDS)
             if (failNextSessionList) {
                 failNextSessionList = false
                 return status(503, "Bridge unavailable")
@@ -182,7 +185,7 @@ internal class FakeBridgeServer {
             }
             return if (removed) 200 to "{}" else status(404, "Unknown session")
         }
-        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say)$")
+        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel)$")
             .matchEntire(path) ?: return status(404, "Not found")
         val sessionId = match.groupValues[1]
         return when (match.groupValues[2]) {
@@ -190,6 +193,7 @@ internal class FakeBridgeServer {
             "card" -> card(sessionId)
             "decision" -> decision(sessionId, request.body)
             "say" -> say(sessionId, request.body)
+            "channel" -> channel(sessionId, request.body)
             else -> status(404, "Not found")
         }
     }
@@ -209,6 +213,12 @@ internal class FakeBridgeServer {
             if (skip) return
         }
         Thread.sleep(delay)
+    }
+
+    private fun channel(sessionId: String, rawBody: String): Pair<Int, String> {
+        val channel = JSONObject(rawBody).getString("channel")
+        synchronized(this) { channels[sessionId] = channel }
+        return 200 to JSONObject().put("channel", channel).toString()
     }
 
     private fun history(sessionId: String): Pair<Int, String> {
