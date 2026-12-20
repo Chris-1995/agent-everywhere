@@ -398,11 +398,21 @@ class PhoneE2ETest {
     }
 
     private fun paste(text: String) {
+        waitForWindowFocus()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("chat composer paste", text))
         compose.onNodeWithTag("chat_input").performSemanticsAction(SemanticsActions.PasteText) { it() }
         compose.waitForIdle()
+    }
+
+    // Android 10+ denies clipboard reads until the app's window has input focus.
+    private fun waitForWindowFocus() {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            var focused = false
+            scenario?.onActivity { focused = it.hasWindowFocus() }
+            focused
+        }
     }
 
     private fun waitForSelection(tag: String, expected: TextRange) {

@@ -48,8 +48,11 @@ Cases in `PhoneE2ETest`:
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
 
 The composer test sets the Android clipboard and triggers `SemanticsActions.PasteText`, then
-checks the text and `SemanticsProperties.TextSelectionRange`; the IME's own paste gesture is still
-checked on the emulator or a phone:
+checks the text and `SemanticsProperties.TextSelectionRange`; it waits for the activity window
+to have focus because Android 10+ denies clipboard reads without input focus, and
+`.github/scripts/emulator-e2e.sh` hides error dialogs and closes the boot-time launcher ANR
+dialog that would otherwise hold focus. The IME's own paste gesture is still checked on the
+emulator or a phone:
 
 1. Open a chat, copy a short word and paste it into the empty composer. The word is shown and the
    cursor sits after it, with Send enabled.
