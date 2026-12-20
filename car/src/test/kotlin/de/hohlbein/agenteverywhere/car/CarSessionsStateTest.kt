@@ -97,7 +97,7 @@ class CarSessionsStateTest {
 
         assertTrue(state.unreachable)
         assertNull(state.error)
-        assertEquals(emptyList<Session>(), state.sessions)
+        assertNull(state.sessions)
         assertFalse(state.createDirectly)
     }
 
@@ -119,8 +119,19 @@ class CarSessionsStateTest {
 
         assertFalse(state.unreachable)
         assertEquals("model unavailable", state.error)
-        assertEquals(emptyList<Session>(), state.sessions)
+        assertNull(state.sessions)
         assertFalse(state.createDirectly)
+    }
+
+    @Test
+    fun reloadFailureKeepsTheLoadedList() {
+        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .loadStarted()
+            .loadFailed("model unavailable", unreachable = false)
+
+        assertEquals(listOf("ses_one"), state.sessions!!.map { it.id })
+        assertEquals("model unavailable", state.error)
+        assertFalse(state.loading)
     }
 
     @Test

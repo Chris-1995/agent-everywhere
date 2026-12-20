@@ -172,6 +172,40 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sessionsParsesMessagesFromTheListResponse() = withStub(
+        body = """{"sessions":[{"id":"ses_one","title":"Plan","messages":[
+            {"role":"user","text":"Hi","time":1},
+            {"role":"assistant","text":"Hello","time":2,"agent":"work"}
+        ]}]}""",
+    ) { stub ->
+        val sessions = HttpBridgeClient(stub.url).sessions()
+
+        assertEquals(listOf("Hi", "Hello"), sessions[0].messages.map { it.text })
+        assertEquals("work", sessions[0].messages[1].agent)
+        assertEquals(1, stub.requests.size)
+    }
+
+    @Test
+    fun invalidJsonMapsToBridgeResponseInsteadOfUnreachable() {
+        withStub(body = "{not json") { stub ->
+            val client = HttpBridgeClient(stub.url)
+            val errors = listOf(
+                assertFailsWith<BridgeResponseException> { client.sessions() },
+                assertFailsWith<BridgeResponseException> { client.history("ses_one") },
+                assertFailsWith<BridgeResponseException> { client.say("ses_one", "hi") },
+                assertFailsWith<BridgeResponseException> { client.card("ses_one") },
+                assertFailsWith<BridgeResponseException> {
+                    client.decision("ses_one", "q1", "a", false)
+                },
+            )
+            for (error in errors) {
+                assertEquals(200, error.status)
+                assertFalse(error.isBridgeUnreachable())
+            }
+        }
+    }
+
+    @Test
     fun historyParsesTheAssistantAgent() = withStub(
         body = """{"messages":[
             {"role":"user","text":"Hi","time":1},

@@ -38,7 +38,8 @@ Existing routes:
 
 - `GET /health`
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
-  `channel`. `kind` is `decision` when an open card exists, `factory` when
+  `channel`, and `messages` (the latest five turns oldest first, context card stripped;
+  histories are fetched in parallel inside the bridge with up to 5 workers). `kind` is `decision` when an open card exists, `factory` when
   `location.directory` lies under the software-factory workspace
   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
   opencode `agent` name when it is one of `general`, `decision`, `work`, `factory`,
@@ -58,16 +59,19 @@ Existing routes:
   (subprocess timeout 120 s) and reads `/api/session/<id>/message?order=asc&limit=50`.
   Returns `{"accepted": true, "answer": "...", "time": <assistant message time>, "user":
   {"text", "time"}}` with the assistant text parts after the user message joined in order,
-  reasoning dropped. `time` is the last positive integer `_message_time` among assistant
+  reasoning dropped, and anchors the answer on the returned user message `id` (falling
+  back to the start time, never the whole history). `user.text` has the context card
+  prefix stripped. `time` is the last positive integer `_message_time` among assistant
   messages, or 0 when none exists. Failed, timed-out or interrupted turns return non-200
-  with an `error` text.
+  with an `error` text. A second `say` while a turn runs in the same session returns 409
+  with `{"accepted": false, "error": "a turn is already running in this session"}`.
 - `DELETE /sessions/<id>`; removes the session and its channel and card files.
 - `GET /sessions/<id>/history?limit=N`; calls
   `/api/session/<id>/message?order=desc&limit=N` (default 50), reverses the newest N
   messages and returns `{"messages": [{"role","text","time"}]}` oldest first; assistant
-  entries include `agent` when opencode provides it. Assistant text is the join of
-  `content[].text` for parts with `type == "text"`; other part types are dropped. Errors
-  from opencode keep their status.
+  entries include `agent` when opencode provides it. User text has the context card
+  prefix stripped. Assistant text is the join of `content[].text` for parts with
+  `type == "text"`; other part types are dropped. Errors from opencode keep their status.
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body
   must be a JSON object with a `questions` list, else 400. Returns the stored card.
 - `GET /sessions/<id>/card` returns the stored card as JSON, gzip-encoded with
@@ -80,7 +84,26 @@ Existing routes:
   context card in front of `Decision: <question label>: <option label>`. The same answer
   returns 200 without a prompt; a different option returns 409; both post nothing.
   `end: true` closes the card after the answer, so later `GET .../card` and decisions
-  return 404.
+  return 404. Card writes and answer updates are serialized by a per-session card lock
+  and written atomically (temp file plus `os.replace`). Malformed request bodies (not a
+  JSON object, bad `Content-Length`) and a non-numeric `limit` on `/sessions` or
+  `/history` return 400 instead of closing the connection.
+
+- `GET /sessions` also returns `messages` per session (latest five user/assistant
+  turns, oldest first, context card stripped) fetched in parallel inside the bridge, so
+  clients no longer call `history` once per session for the list.
+- User text returned by `say` and `history` has the internal `[context card ...]` prefix
+  stripped; opencode still stores the card in front of the prompt.
+- `say` turns are serialized per session with a non-blocking lock: a second `POST
+  /sessions/<id>/say` while a turn runs returns 409 `{"accepted": false, "error": ...}`.
+  The answer is anchored on the prompt response's user message id (falling back to the
+  start time, never the whole history).
+- Card writes and channel meta writes are atomic (temp file + `os.replace`); card read,
+  decision prompt and card write hold a per-session lock so concurrent answers to one card
+  are not lost. `POST /sessions`, decisions and `POST /sessions/<id>/card` share that lock.
+- Malformed requests return 400: non-object JSON bodies, invalid `Content-Length`,
+  non-numeric `GET /sessions?limit=`, like the history route.
+- `tools/mcp` `read_knowledge` serves only `docs/**.md` and `.factory/knowledge/*.md`.
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via
 `tailscale serve`; no extra login. Port 8443 belongs to the Bewerbungen downloads. The

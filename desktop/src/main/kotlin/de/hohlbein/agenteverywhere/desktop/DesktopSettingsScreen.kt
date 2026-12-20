@@ -39,6 +39,7 @@ fun DesktopSettingsScreen(
     settings: DesktopSettings,
     onSave: (DesktopSettings) -> Unit,
     onCancel: () -> Unit,
+    saveError: String? = null,
 ) {
     var bridgeUrl by remember(settings) { mutableStateOf(settings.bridgeUrl) }
     var channel by remember(settings) { mutableStateOf(settings.channel) }
@@ -153,6 +154,9 @@ fun DesktopSettingsScreen(
                         style = AeTheme.type.caption,
                         color = AeTheme.colors.inkMuted,
                     )
+                }
+                if (saveError != null) {
+                    Text(saveError, style = AeTheme.type.body, color = AeTheme.colors.danger)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

@@ -114,7 +114,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   is added to the list and its chat is pushed; returning to the list reloads it so the
   opencode title appears. A successful load of an empty list creates directly once, like
   the phone; a creation error shows as a row and keeps the `New session` row usable for a
-  retry.
+  retry. `CarSessionsState.loadFailed` keeps the loaded list; `buildSessionListTemplate`
+  shows the load error plus a clickable `Retry` row (reload) when the bridge is reachable.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
   `error`, `loading`, loads `history(session.id, limit = 5)` and trims it to the latest five
   messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
@@ -195,8 +196,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `NotificationReplyTest.kt` covers exact text pass-through, ignored empty replies,
   notification callback pass-through, and send/notification failures not escaping.
   `receiveReply` uses `receiveNotificationReply`, which wraps send plus notification
-  post in `runCatching`, and calls `stopSelf(startId)` in `finally`, so a bridge failure
-  neither crashes the process nor leaves the service started. `app` declares
+  post in `runCatching`, calls an `onFailure(replyText, error)` hook on failure and
+  `stopSelf(startId)` in `finally`. The service posts a failure notification
+  (`postReplyFailureNotification`, reply text plus `Not sent: <error>` and the reply
+  action) so a failed reply stays visible. `NotificationReplyService.bridgeUrl` is a
+  volatile holder; `MainActivity` sets it from the debug `bridge_url` extra (default
+  otherwise) so notification replies talk to the fake bridge in debug builds. `app` declares
   `POST_NOTIFICATIONS`; `MainActivity` requests it at runtime on API 33+ before showing
   the decision page; `car` depends on `androidx.core:core:1.15.0`.
 - Decisions: selecting a `SessionKind.DECISION` session pushes `DecisionScreen`; other
@@ -413,7 +418,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `$XDG_CONFIG_HOME/agent-everywhere/desktop.properties` (fallback
   `~/.config/agent-everywhere/desktop.properties`); blank URL, a URL without an
   `http`/`https` scheme and host (for example `https://`) and unknown channel fall
-  back to defaults. `createSession` gets the chosen channel and `device = "desktop"`,
+  back to defaults. `DesktopSettingsStore.save` returns `Result<Unit>`; the settings
+  screen shows `saveError` and stays open when saving fails. `createSession` gets the chosen channel and `device = "desktop"`,
   and opening a session calls `BridgeClient.setChannel` (`POST /sessions/<id>/channel`;
   default no-op for clients that do not need it). The bridge preserves a stored
   `device` and `feature` when a channel update omits those keys (`bridge.py`
@@ -490,3 +496,29 @@ Application ID: `de.hohlbein.agenteverywhere`.
   debugging, `adb forward tcp:5277 tcp:5277`, then
   `$ANDROID_SDK/extras/google/auto/desktop-head-unit`. On Linux add `libc++1`, `libc++abi1`
   and glibc 2.32 or later.
+
+## Bridge audit changes (#73)
+
+- `BridgeClient.sessionsWithMessages` now returns `sessions(limit)`; the bridge list
+  response carries `messages`, which `HttpBridgeClient.sessions()` parses. The phone E2E
+  `FakeBridgeServer` includes `messages` in the session list and accepts
+  `POST /sessions/<id>/channel`.
+- `HttpBridgeClient` wraps every JSON parse (`sessions`, `history`, `say`, `card`,
+  `decision`, `createSession`) in `BridgeResponseException(200, ...)`, so broken or
+  truncated JSON is a bad response rather than `Bridge offline`.
+- Phone chat/decision and car chat/decision call the shared suspend `syncChannel`
+  (`BridgeClient.kt`, ignores errors) on open: `"phone"` from app screens, `"car"` from
+  car screens. Desktop continues to call `setChannel` itself.
+- Car `CarSessionsState.loadFailed` keeps the previous list; `buildSessionListTemplate`
+  takes `onRetry` and renders an error row plus a clickable `Retry` row when a reload
+  fails (suppressed while the bridge status already shows offline).
+- Notification replies: `receiveNotificationReply` takes an `onFailure(replyText, error)`
+  callback; `NotificationReplyService` posts a `MessagingStyle` failure notification
+  (`buildReplyFailureNotification` / `postReplyFailureNotification`) showing the unsent
+  text and error with the reply action still available. `NotificationReplyService.bridgeUrl`
+  is a volatile companion holder that `MainActivity` sets from the debug `bridge_url`
+  extra; debug notification replies therefore hit the fake bridge.
+- `DesktopSettingsStore.save` returns `Result<Unit>`; `DesktopSettingsScreen` shows
+  `saveError` and `DesktopApp` keeps the settings screen open on failure.
+- README state table no longer lists car notifications, decision list and status as in
+  progress.

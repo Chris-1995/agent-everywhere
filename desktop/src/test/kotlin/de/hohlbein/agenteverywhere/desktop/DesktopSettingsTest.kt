@@ -4,6 +4,7 @@ import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class DesktopSettingsTest {
     private fun tempStore(): Pair<DesktopSettingsStore, java.nio.file.Path> {
@@ -50,6 +51,18 @@ class DesktopSettingsTest {
             val normalized = DesktopSettings(bridgeUrl = url).normalized()
             assertEquals(DEFAULT_BRIDGE_URL, normalized.bridgeUrl, url)
         }
+    }
+
+    @Test
+    fun saveReportsFailureWhenTheConfigCannotBeWritten() {
+        val dir = Files.createTempDirectory("ae-desktop-settings-fail")
+        val blocker = dir.resolve("blocker")
+        Files.writeString(blocker, "not a directory")
+        val store = DesktopSettingsStore(blocker.resolve("desktop.properties"))
+
+        val result = store.save(DesktopSettings(channel = "car"))
+
+        assertTrue(result.isFailure)
     }
 
     @Test

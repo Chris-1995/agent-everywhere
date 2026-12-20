@@ -195,11 +195,24 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun reachableHttpErrorKeepsAFailureRow() {
+    fun reachableHttpErrorKeepsAFailureRowAndOffersRetry() {
         val failed = buildSessionListTemplate(emptyList(), error = "model unavailable")
         val titles = failed.singleList!!.items.map { (it as Row).title.toString() }
 
-        assertEquals(listOf("model unavailable"), titles)
+        assertEquals(listOf("model unavailable", "Retry"), titles)
+    }
+
+    @Test
+    fun reloadErrorKeepsTheListAndAddsARetryRow() {
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            error = "model unavailable",
+        )
+        val items = template.singleList!!.items
+        val rowTitles = items.filterIsInstance<Row>().map { it.title.toString() }
+
+        assertEquals(listOf("model unavailable", "Retry", "New session"), rowTitles)
+        assertEquals(1, items.count { it is ConversationItem })
     }
 
     @Test

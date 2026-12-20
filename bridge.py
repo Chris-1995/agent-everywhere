@@ -20,7 +20,10 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -126,15 +129,27 @@ def session_kind(sid: str, session: dict) -> str:
     return "general"
 
 
+def strip_context_card(text: str) -> str:
+    """Remove the bridge's internal context card prefix from stored user text."""
+    if not isinstance(text, str) or not text.startswith("[context card "):
+        return text
+    end = text.find("]")
+    if end == -1:
+        return text
+    rest = text[end + 1:]
+    if rest.startswith("\n"):
+        rest = rest[1:]
+        if rest.startswith("\n"):
+            rest = rest[1:]
+    return rest
+
+
 def content_title(turns: list[dict]) -> str:
     """First non-empty user line, used when opencode left the session title blank."""
     for turn in turns:
         if turn.get("role") != "user":
             continue
-        text = (turn.get("text") or "").strip()
-        if text.startswith("[context card "):
-            _, _, text = text.partition("\n")
-            text = text.strip()
+        text = strip_context_card((turn.get("text") or "").strip()).strip()
         for line in text.splitlines():
             line = " ".join(line.split())
             if line:
@@ -158,14 +173,31 @@ def session_title(sid: str, session: dict) -> str:
     return content_title(chat_turns(raw if isinstance(raw, list) else []))
 
 
+def _session_messages(sid: str) -> list[dict]:
+    if not sid:
+        return []
+    status, response = session_history(sid, limit=5, latest=True)
+    if status != 200 or not isinstance(response, dict):
+        return []
+    raw = response.get("data")
+    return chat_turns(raw if isinstance(raw, list) else [])
+
+
 def list_sessions(limit: int = 20) -> list[dict]:
     status, data = _api("GET", "/api/session")
     if status != 200 or not isinstance(data, dict):
         return []
     raw = data.get("data") or []
     raw.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
+    chosen = raw[:limit]
+    sids = [s.get("id") or "" for s in chosen]
+    if sids:
+        with ThreadPoolExecutor(max_workers=min(5, len(sids))) as pool:
+            histories = list(pool.map(_session_messages, sids))
+    else:
+        histories = []
     result = []
-    for s in raw[:limit]:
+    for s, messages in zip(chosen, histories):
         ts = s.get("time") or {}
         sid = s.get("id") or ""
         result.append({
@@ -175,6 +207,7 @@ def list_sessions(limit: int = 20) -> list[dict]:
             "kind": session_kind(sid, s),
             "updated": ts.get("updated"),
             "channel": get_channel(sid).get("channel"),
+            "messages": messages,
         })
     return result
 
@@ -208,12 +241,30 @@ def _message_time(msg: dict):
     return ts.get("created") if isinstance(ts, dict) else ts
 
 
-def turn_answer(raw: list, since: int | None) -> tuple[str, str | None, int | None]:
-    """Answer text, failure message and assistant time for the turn starting at `since`."""
-    messages = [
-        msg for msg in raw
-        if isinstance(msg, dict) and (since is None or (_message_time(msg) or 0) >= since)
-    ]
+def turn_answer(raw: list, since: int | None = None,
+                user_id: str | None = None) -> tuple[str, str | None, int | None]:
+    """Answer text, failure message and assistant time for one turn.
+
+    Anchored on the returned user message id when present, otherwise on the start
+    time, and never on the whole history.
+    """
+    messages = [msg for msg in raw if isinstance(msg, dict)]
+    start = None
+    if user_id:
+        for index, msg in enumerate(messages):
+            if msg.get("id") == user_id:
+                start = index
+                break
+    if start is not None:
+        messages = messages[start:]
+    elif since is not None:
+        messages = [msg for msg in messages if (_message_time(msg) or 0) >= since]
+    else:
+        last_user = None
+        for index, msg in enumerate(messages):
+            if msg.get("type") == "user":
+                last_user = index
+        messages = messages[last_user:] if last_user is not None else []
     for msg in messages:
         if msg.get("type") == "idle" and msg.get("outcome") not in (None, "succeeded"):
             err = msg.get("error")
@@ -259,7 +310,11 @@ def chat_turns(raw: list) -> list[dict]:
             text = msg.get("text")
             if text is None:
                 text = (msg.get("payload") or {}).get("text") or ""
-            turns.append({"role": "user", "text": text, "time": _message_time(msg)})
+            turns.append({
+                "role": "user",
+                "text": strip_context_card(text),
+                "time": _message_time(msg),
+            })
         elif kind == "assistant":
             text = "".join(
                 part.get("text") or ""
@@ -276,8 +331,37 @@ def chat_turns(raw: list) -> list[dict]:
 
 # ------------------------------------------------------------ channel profile
 
+_LOCKS_GUARD = threading.Lock()
+_SESSION_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+
+
 def _safe_sid(sid: str) -> str:
     return "".join(c for c in sid if c.isalnum() or c in "_-")
+
+
+def _session_lock(sid: str, kind: str) -> threading.RLock:
+    key = (kind, _safe_sid(sid))
+    with _LOCKS_GUARD:
+        lock = _SESSION_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SESSION_LOCKS[key] = lock
+        return lock
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _meta_path(sid: str) -> Path:
@@ -299,29 +383,29 @@ def get_channel(sid: str) -> dict:
 
 
 def set_channel(sid: str, profile: dict) -> dict:
-    name = profile.get("channel") or "phone"
-    if name not in CHANNELS:
-        name = "phone"
-    preset = dict(CHANNELS[name])
-    inputs = profile.get("inputs")
-    if isinstance(inputs, list):
-        preset["inputs"] = [i for i in inputs if isinstance(i, str)]
-    existing = get_channel(sid)
-    device = profile["device"] if "device" in profile else existing.get("device")
-    feature = profile["feature"] if "feature" in profile else existing.get("feature")
-    data = {
-        "channel": name,
-        "label": preset["label"],
-        "inputs": preset["inputs"],
-        "outputs": preset["outputs"],
-        "rules": preset["rules"],
-        "device": device or "",
-        "feature": feature or "",
-        "changed": int(time.time()),
-    }
-    META.mkdir(parents=True, exist_ok=True)
-    _meta_path(sid).write_text(json.dumps(data, ensure_ascii=False, indent=2))
-    return data
+    with _session_lock(sid, "meta"):
+        name = profile.get("channel") or "phone"
+        if name not in CHANNELS:
+            name = "phone"
+        preset = dict(CHANNELS[name])
+        inputs = profile.get("inputs")
+        if isinstance(inputs, list):
+            preset["inputs"] = [i for i in inputs if isinstance(i, str)]
+        existing = get_channel(sid)
+        device = profile["device"] if "device" in profile else existing.get("device")
+        feature = profile["feature"] if "feature" in profile else existing.get("feature")
+        data = {
+            "channel": name,
+            "label": preset["label"],
+            "inputs": preset["inputs"],
+            "outputs": preset["outputs"],
+            "rules": preset["rules"],
+            "device": device or "",
+            "feature": feature or "",
+            "changed": int(time.time()),
+        }
+        _atomic_write(_meta_path(sid), json.dumps(data, ensure_ascii=False, indent=2))
+        return data
 
 
 def context_card(sid: str) -> str:
@@ -358,8 +442,7 @@ def get_card(sid: str) -> dict | None:
 
 
 def set_card(sid: str, card: dict) -> dict:
-    CARDS.mkdir(parents=True, exist_ok=True)
-    _card_path(sid).write_text(json.dumps(card, ensure_ascii=False, indent=2))
+    _atomic_write(_card_path(sid), json.dumps(card, ensure_ascii=False, indent=2))
     return card
 
 
@@ -382,13 +465,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _read(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("invalid Content-Length")
+        if length < 0:
+            raise ValueError("invalid Content-Length")
         if not length:
             return {}
         try:
-            return json.loads(self.rfile.read(length) or b"{}")
-        except json.JSONDecodeError:
-            return {}
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError("body must be JSON")
+        if not isinstance(data, dict):
+            raise ValueError("body must be a JSON object")
+        return data
 
     def log_message(self, fmt, *args):  # stay quiet
         sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
@@ -402,7 +493,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "state": str(STATE), "channels": list(CHANNELS)})
 
         if parts == ["sessions"]:
-            limit = int((parse_qs(path.query).get("limit") or ["20"])[0])
+            try:
+                limit = int((parse_qs(path.query).get("limit") or ["20"])[0])
+            except ValueError:
+                return self._send(400, {"error": "limit must be a number"})
             return self._send(200, {"sessions": list_sessions(limit)})
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
@@ -434,7 +528,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
-        data = self._read()
+        try:
+            data = self._read()
+        except ValueError as exc:
+            return self._send(400, {"error": str(exc)})
 
         if parts == ["sessions"]:
             # An empty title lets opencode name the session from the conversation.
@@ -451,43 +548,53 @@ class Handler(BaseHTTPRequestHandler):
             sid, text = parts[1], (data.get("text") or "").strip()
             if not text:
                 return self._send(400, {"error": "text missing"})
-            card = context_card(sid)
-            prompt = f"{card}\n\n{text}" if card else text
-            status, response = send_sentence(sid, prompt)
-            if status not in (200, 201):
-                return self._send(status, {
+            turn_lock = _session_lock(sid, "turn")
+            if not turn_lock.acquire(blocking=False):
+                return self._send(409, {
                     "accepted": False,
-                    "error": _error_text(response, "prompt failed"),
+                    "error": "a turn is already running in this session",
                 })
-            user = response.get("data") if isinstance(response, dict) else None
-            if not isinstance(user, dict):
-                user = {}
-            user_time = _message_time(user)
-            user_text = user.get("text")
-            if user_text is None:
-                user_text = (user.get("payload") or {}).get("text") or prompt
-            status, response = wait_for_turn(sid)
-            if status not in (200, 204):
-                return self._send(status if status >= 400 else 502, {
-                    "accepted": False,
-                    "error": _error_text(response, "turn timed out or failed"),
+            try:
+                card = context_card(sid)
+                prompt = f"{card}\n\n{text}" if card else text
+                status, response = send_sentence(sid, prompt)
+                if status not in (200, 201):
+                    return self._send(status, {
+                        "accepted": False,
+                        "error": _error_text(response, "prompt failed"),
+                    })
+                user = response.get("data") if isinstance(response, dict) else None
+                if not isinstance(user, dict):
+                    user = {}
+                user_time = _message_time(user)
+                user_id = user.get("id") if isinstance(user.get("id"), str) else None
+                user_text = user.get("text")
+                if user_text is None:
+                    user_text = (user.get("payload") or {}).get("text") or prompt
+                status, response = wait_for_turn(sid)
+                if status not in (200, 204):
+                    return self._send(status if status >= 400 else 502, {
+                        "accepted": False,
+                        "error": _error_text(response, "turn timed out or failed"),
+                    })
+                status, response = session_history(sid)
+                if status != 200:
+                    return self._send(status, {
+                        "accepted": False,
+                        "error": _error_text(response, "history failed"),
+                    })
+                raw = response.get("data") if isinstance(response, dict) else []
+                answer, failure, answer_time = turn_answer(raw or [], user_time, user_id)
+                if failure:
+                    return self._send(502, {"accepted": False, "error": failure})
+                return self._send(200, {
+                    "accepted": True,
+                    "answer": answer,
+                    "time": answer_time or 0,
+                    "user": {"text": strip_context_card(user_text), "time": user_time},
                 })
-            status, response = session_history(sid)
-            if status != 200:
-                return self._send(status, {
-                    "accepted": False,
-                    "error": _error_text(response, "history failed"),
-                })
-            raw = response.get("data") if isinstance(response, dict) else []
-            answer, failure, answer_time = turn_answer(raw or [], user_time)
-            if failure:
-                return self._send(502, {"accepted": False, "error": failure})
-            return self._send(200, {
-                "accepted": True,
-                "answer": answer,
-                "time": answer_time or 0,
-                "user": {"text": user_text, "time": user_time},
-            })
+            finally:
+                turn_lock.release()
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, set_channel(parts[1], data))
@@ -495,52 +602,55 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "card":
             if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
                 return self._send(400, {"error": "card must be an object with a questions list"})
-            return self._send(200, set_card(parts[1], data))
+            with _session_lock(parts[1], "card"):
+                card = set_card(parts[1], data)
+            return self._send(200, card)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "decision":
             sid = parts[1]
-            card = get_card(sid)
-            if card is None:
-                return self._send(404, {"error": "no card for session"})
-            data = data if isinstance(data, dict) else {}
-            question_id = data.get("question")
-            question = next((
-                q for q in card.get("questions") or []
-                if isinstance(q, dict) and q.get("id") == question_id
-            ), None)
-            if question is None:
-                return self._send(400, {"error": "unknown question"})
-            option_id = data.get("option")
-            option = next((
-                o for o in question.get("options") or []
-                if isinstance(o, dict) and o.get("id") == option_id
-            ), None)
-            if option is None:
-                return self._send(400, {"error": "unknown option"})
-            answers = card.get("answers")
-            if not isinstance(answers, dict):
-                answers = {}
-            if question_id in answers:
-                if answers[question_id] != option_id:
-                    return self._send(409, {"error": "question already answered"})
-            else:
-                sentence = (f"Decision: {question.get('label') or question_id}: "
-                            f"{option.get('label') or option_id}")
-                context = context_card(sid)
-                prompt = f"{context}\n\n{sentence}" if context else sentence
-                status, response = send_sentence(sid, prompt)
-                if status not in (200, 201):
-                    return self._send(status, {
-                        "accepted": False,
-                        "error": _error_text(response, "prompt failed"),
-                    })
-                answers[question_id] = option_id
-                card["answers"] = answers
-                set_card(sid, card)
-            if data.get("end"):
-                card["closed"] = True
-                set_card(sid, card)
-            return self._send(200, card)
+            with _session_lock(sid, "card"):
+                card = get_card(sid)
+                if card is None:
+                    return self._send(404, {"error": "no card for session"})
+                data = data if isinstance(data, dict) else {}
+                question_id = data.get("question")
+                question = next((
+                    q for q in card.get("questions") or []
+                    if isinstance(q, dict) and q.get("id") == question_id
+                ), None)
+                if question is None:
+                    return self._send(400, {"error": "unknown question"})
+                option_id = data.get("option")
+                option = next((
+                    o for o in question.get("options") or []
+                    if isinstance(o, dict) and o.get("id") == option_id
+                ), None)
+                if option is None:
+                    return self._send(400, {"error": "unknown option"})
+                answers = card.get("answers")
+                if not isinstance(answers, dict):
+                    answers = {}
+                if question_id in answers:
+                    if answers[question_id] != option_id:
+                        return self._send(409, {"error": "question already answered"})
+                else:
+                    sentence = (f"Decision: {question.get('label') or question_id}: "
+                                f"{option.get('label') or option_id}")
+                    context = context_card(sid)
+                    prompt = f"{context}\n\n{sentence}" if context else sentence
+                    status, response = send_sentence(sid, prompt)
+                    if status not in (200, 201):
+                        return self._send(status, {
+                            "accepted": False,
+                            "error": _error_text(response, "prompt failed"),
+                        })
+                    answers[question_id] = option_id
+                    card["answers"] = answers
+                    set_card(sid, card)
+                if data.get("end"):
+                    card["closed"] = True
+                    set_card(sid, card)
+                return self._send(200, card)
 
         return self._send(404, {"error": "unknown path"})
 

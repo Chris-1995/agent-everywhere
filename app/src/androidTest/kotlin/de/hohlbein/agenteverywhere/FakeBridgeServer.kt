@@ -241,11 +241,21 @@ internal class FakeBridgeServer {
                     session.kind == "decision" -> "general"
                     else -> session.kind
                 }
+                val messages = JSONArray()
+                session.messages.forEach { message ->
+                    messages.put(
+                        JSONObject()
+                            .put("role", message.role)
+                            .put("text", message.text)
+                            .put("time", message.time),
+                    )
+                }
                 array.put(
                     JSONObject()
                         .put("id", session.id)
                         .put("title", session.title)
-                        .put("kind", kind),
+                        .put("kind", kind)
+                        .put("messages", messages),
                 )
             }
         }
