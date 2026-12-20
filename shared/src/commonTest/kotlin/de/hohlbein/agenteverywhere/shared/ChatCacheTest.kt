@@ -104,6 +104,21 @@ class ChatCacheTest {
     }
 
     @Test
+    fun mergeKeepsThePreviousAnswerWhenTheNextAnswerStartsWithIt() {
+        val question = Message("user", "Question one", 1)
+        val answer = Message("assistant", "Done.", 2)
+        val nextQuestion = Message("user", "Question two", 3)
+        val nextAnswer = Message("assistant", "Done. Anything else?", 4)
+
+        val merged = mergeChatMessages(
+            listOf(question, answer),
+            listOf(nextQuestion, nextAnswer),
+        )
+
+        assertEquals(listOf(question, answer, nextQuestion, nextAnswer), merged)
+    }
+
+    @Test
     fun mergeInsertsOtherChannelMessagesBeforeALocallySentTurn() {
         val hello = Message("user", "Hello", 1)
         val reply = Message("assistant", "Hi", 2)

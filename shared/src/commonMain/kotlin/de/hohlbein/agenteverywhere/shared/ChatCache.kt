@@ -35,8 +35,21 @@ fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Mess
     for (overlap in maxOverlap downTo 1) {
         val cachedStart = cached.size - overlap
         for (incomingStart in 0..(incoming.size - overlap)) {
-            val matches = (0 until overlap).all { offset ->
-                messagesMatch(cached[cachedStart + offset], incoming[incomingStart + offset])
+            var matches = true
+            for (offset in 0 until overlap) {
+                // A continued partial answer may only extend the cached tail as a
+                // whole turn, or follow elements inside this overlap that matched.
+                val continuation = offset > 0 ||
+                    (cachedStart == cached.size - 1 && incomingStart == 0)
+                if (!messagesMatch(
+                        cached[cachedStart + offset],
+                        incoming[incomingStart + offset],
+                        continuation,
+                    )
+                ) {
+                    matches = false
+                    break
+                }
             }
             if (matches) return cached.take(cachedStart) + incoming
         }
@@ -45,9 +58,10 @@ fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Mess
 }
 
 /** Same turn; an assistant turn may also continue and replace its cached partial answer. */
-private fun messagesMatch(cached: Message, incoming: Message): Boolean =
+private fun messagesMatch(cached: Message, incoming: Message, continuation: Boolean): Boolean =
     messageKey(cached) == messageKey(incoming) ||
-        (cached.role == "assistant" &&
+        (continuation &&
+            cached.role == "assistant" &&
             incoming.role == "assistant" &&
             cached.text.isNotBlank() &&
             cached.time <= incoming.time &&

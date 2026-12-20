@@ -309,17 +309,23 @@ recognition, no cached answers.
   the window and its hash; a reset with an empty window clears the cached tail. Messages
   match by role and time, not text or agent, so edited text and bridge-added agent metadata
   replace the cached entry instead of duplicating it; a continued assistant turn (same
-  role, later time, text extending the cached partial) also replaces it instead of
-  duplicating. `send` appends its turn directly and saves the cache while keeping the old
-  hash, so the next open fetches and merges the tail (including other channels' messages
-  around the turn); without a cache `send` makes no hash or history request, keeping the
-  answer/notification path free of an extra round trip. Chat loads up to
+  role, later time, text extending the cached partial) only replaces the cached entry as
+  the single trailing turn (`incomingStart == 0` with `cachedStart == cached.size - 1`) or
+  after earlier overlap elements already matched, so a later turn whose answer happens to
+  start with the previous answer keeps the previous answer. `send` appends its turn
+  directly and saves the cache while keeping the old hash, so the next open fetches and
+  merges the tail (including other channels' messages around the turn); without a cache
+  `send` makes no hash or history request, keeping the answer/notification path free of an
+  extra round trip. Chat loads up to
   `CHAT_HISTORY_LIMIT = 100` messages and shows all loaded non-blank messages (`ChatState`
   takes a `historyLimit`; the car passes `CHAT_TURNS = 10`). The bridge hash is a SHA-256
   chain over the canonical full message JSON (id, full time including completed/streamed
   and content) on a fixed 1000-message window, so in-place assistant text/time updates
-  change the hash; `/history?after=<hash>` returns only messages after the cached prefix
-  and follows the #105 visible rules (joined assistant turns, leading fragment dropped on
-  a reset window, an assistant run included whole when the prefix ends mid-answer, empty
-  messages for `limit=0`). Phone E2E clears `filesDir/chat-cache` around each test and
-  covers reopen-from-cache plus a new-tail refresh without duplicates.
+  change the hash; `/history?after=<hash>` fetches up to 2000 raw messages and matches the
+  cached hash against canonical windows ending at each newer boundary, so long sessions
+  whose window slid still get only the new tail, and returns the whole matched tail rather
+  than cutting it to `limit`; it follows the #105 visible rules (joined assistant turns,
+  leading fragment dropped on a reset window, an assistant run included whole when the
+  prefix ends mid-answer, empty messages for `limit=0`). Phone E2E clears
+  `filesDir/chat-cache` around each test and covers reopen-from-cache plus a new-tail
+  refresh without duplicates.

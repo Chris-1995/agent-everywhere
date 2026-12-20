@@ -45,6 +45,10 @@ WAIT_TIMEOUT = 120
 HISTORY_WORKERS = 16
 # Window used for history hashes and after-hash tail detection.
 HISTORY_HASH_LIMIT = 1000
+# Extra raw messages fetched on after-hash requests so the previous fixed
+# window can still be matched after new messages pushed it back.
+HISTORY_HASH_LOOKBACK = 1000
+HISTORY_HASH_FETCH = HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK
 
 # Per-session message previews keyed by (session updated, limit). The updated
 # timestamp comes from opencode itself, so a new turn makes the key miss.
@@ -420,22 +424,45 @@ def _history_fingerprint(msg) -> str:
     return json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
-def _history_prefix_hashes(raw: list) -> list[str]:
-    hashes = []
+def _history_fingerprints(raw: list) -> list[bytes]:
+    return [_history_fingerprint(msg).encode("utf-8") for msg in raw]
+
+
+def _history_hash_range(fingerprints: list[bytes], start: int, end: int) -> str:
     digest = hashlib.sha256()
-    for msg in raw:
-        digest.update(_history_fingerprint(msg).encode("utf-8"))
+    for index in range(start, end):
+        digest.update(fingerprints[index])
         digest.update(b"\n")
-        hashes.append(digest.copy().hexdigest())
-    return hashes
+    return digest.hexdigest()
 
 
 def history_hash(raw: list) -> str:
-    digest = hashlib.sha256()
-    for msg in raw:
-        digest.update(_history_fingerprint(msg).encode("utf-8"))
-        digest.update(b"\n")
-    return digest.hexdigest()
+    fingerprints = _history_fingerprints(raw)
+    return _history_hash_range(fingerprints, 0, len(fingerprints))
+
+
+def history_window_hash(raw: list) -> str:
+    """Hash of the canonical latest window, shared by /history/hash and ?after."""
+    return history_hash(raw[-HISTORY_HASH_LIMIT:])
+
+
+def _find_history_end(raw: list, after: str, truncated: bool) -> int | None:
+    """Index just past the cached history window that matches `after`.
+
+    The canonical window slides once a session has more than HISTORY_HASH_LIMIT
+    raw messages, so the cached hash is matched against windows ending at each
+    newer boundary instead of only as a prefix from the fetched window start.
+    """
+    fingerprints = _history_fingerprints(raw)
+    max_back = min(len(raw) - 1, HISTORY_HASH_LOOKBACK)
+    for back in range(1, max_back + 1):
+        end = len(raw) - back
+        if truncated and end < HISTORY_HASH_LIMIT:
+            break
+        start = max(0, end - HISTORY_HASH_LIMIT)
+        if _history_hash_range(fingerprints, start, end) == after:
+            return end
+    return None
 
 
 def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
@@ -915,7 +942,7 @@ class Handler(BaseHTTPRequestHandler):
             status, response, raw = history_window(parts[1])
             if status != 200:
                 return self._send(status, response)
-            return self._send(200, {"hash": history_hash(raw)})
+            return self._send(200, {"hash": history_window_hash(raw)})
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
             query = parse_qs(path.query, keep_blank_values=True)
@@ -927,33 +954,31 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 0
             if "after" in query:
                 after = (query.get("after") or [""])[0]
-                # The hash window is fixed so /history/hash and after-hash hashes agree.
-                status, response, raw = history_window(parts[1])
+                fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
+                status, response, raw = history_window(parts[1], fetch_limit)
                 if status != 200:
                     return self._send(status, response)
-                current = history_hash(raw)
+                current = history_window_hash(raw)
                 if after and after == current:
                     return self._send(200, {
                         "changed": False,
                         "hash": current,
                         "messages": [],
                     })
-                index = None
+                end = None
                 if after:
-                    index = next((
-                        i for i, digest in enumerate(_history_prefix_hashes(raw))
-                        if digest == after
-                    ), None)
-                if index is not None:
-                    start = index + 1
+                    end = _find_history_end(
+                        raw, after, truncated=len(raw) >= fetch_limit)
+                if end is not None:
+                    start = end
                     # Keep a joined assistant answer whole when the cached hash ends mid-answer.
                     if (start < len(raw) and _is_assistant(raw[start])
-                            and _is_assistant(raw[index])):
+                            and _is_assistant(raw[end - 1])):
                         while start > 0 and _is_assistant(raw[start - 1]):
                             start -= 1
+                    # Return the whole tail: cutting it would skip messages between
+                    # the cached prefix and the limit while advancing the hash.
                     tail = chat_turns(raw[start:]) if limit > 0 else []
-                    if len(tail) > limit:
-                        tail = tail[-limit:]
                     return self._send(200, {
                         "changed": True,
                         "hash": current,
@@ -961,7 +986,7 @@ class Handler(BaseHTTPRequestHandler):
                         "messages": tail,
                     })
                 window = _visible_history(
-                    raw, limit, truncated=len(raw) >= HISTORY_HASH_LIMIT)
+                    raw, limit, truncated=len(raw) >= fetch_limit)
                 return self._send(200, {
                     "changed": True,
                     "hash": current,

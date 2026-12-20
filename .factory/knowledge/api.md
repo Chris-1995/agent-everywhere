@@ -147,10 +147,15 @@ Existing routes:
   1000 messages) of canonical full message JSON, so in-place assistant text/time updates
   (`content`, `time.completed`/`streamed`, same id and `time.created`) change the hash.
   `GET /sessions/<id>/history?after=<hash>&limit=N` hashes the same fixed window and
-  returns `{"changed": false, "hash", "messages": []}` when the prefix still matches,
-  `{"changed": true, "hash", "reset": false, "messages": [...]}` with only messages after
-  that prefix, or `reset: true` with the latest `N` visible messages when the hash is
-  unknown. Tail and reset follow the #105 visible rules: assistant runs join, a reset
+  returns `{"changed": false, "hash", "messages": []}` when the hash still matches,
+  `{"changed": true, "hash", "reset": false, "messages": [...]}` with the full tail after
+  the cached window, or `reset: true` with the latest `N` visible messages when the hash
+  is unknown. For an after-hash request the bridge fetches up to `HISTORY_HASH_FETCH`
+  raw messages (the canonical 1000 plus up to 1000 lookback) and matches the cached hash
+  against windows ending at each newer boundary, so a long session whose 1000-message
+  window slid still returns only the new tail instead of resetting. A matched tail is
+  returned whole, never cut to `N`, so the client cannot skip messages while advancing its
+  hash. Tail and reset follow the #105 visible rules: assistant runs join, a reset
   window drops a leading partial assistant fragment, an assistant run is included whole
   when the cached prefix ends mid-answer, and `limit=0` returns empty `messages`. An
   explicit empty `after=` is the unknown-hash reset request, so the client's first open
