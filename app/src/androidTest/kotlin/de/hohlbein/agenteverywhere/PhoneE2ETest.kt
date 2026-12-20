@@ -622,6 +622,9 @@ class PhoneE2ETest {
         launchActivity()
         waitForTag("session_row_timing-0")
         val firstRowMs = elapsedMs(uiStart)
+        // Wait for the aggregate previews so every row carries its preview text before
+        // the LazyColumn scrolls the last row into composition.
+        waitForText("Timing preview 0")
         // The list is a LazyColumn: the last row is only composed after scrolling to it.
         compose.onNodeWithTag("sessions_list")
             .performScrollToNode(androidx.compose.ui.test.hasText("Timing preview ${count - 1}"))

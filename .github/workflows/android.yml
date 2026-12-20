@@ -57,6 +57,8 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle :app:assembleDebug --no-daemon
+      - name: Compile phone E2E tests
+        run: gradle :app:compileDebugAndroidTestKotlin --no-daemon
       - name: Shared unit tests
         run: gradle :shared:testDebugUnitTest --no-daemon
       - name: Car module unit tests
