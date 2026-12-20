@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import subprocess
@@ -42,6 +43,12 @@ FACTORY_WORKSPACES = os.environ.get("SOFTWARE_FACTORY_WORKSPACES", "/mnt/oc-stor
 TIMEOUT = 30
 WAIT_TIMEOUT = 120
 HISTORY_WORKERS = 16
+# Window used for history hashes and after-hash tail detection.
+HISTORY_HASH_LIMIT = 1000
+# Extra raw messages fetched on after-hash requests so the previous fixed
+# window can still be matched after new messages pushed it back.
+HISTORY_HASH_LOOKBACK = 1000
+HISTORY_HASH_FETCH = HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK
 
 # Per-session message previews keyed by (session updated, limit). The updated
 # timestamp comes from opencode itself, so a new turn makes the key miss.
@@ -410,6 +417,103 @@ def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
 def _message_time(msg: dict):
     ts = msg.get("time")
     return ts.get("created") if isinstance(ts, dict) else ts
+
+
+_HASH_MOD = (1 << 61) - 1
+_HASH_BASES = (911382323, 972663749)
+
+
+def _history_fingerprint(msg) -> str:
+    # Include the whole message so in-place updates (text, completed time,
+    # streamed steps) change the hash even when id and time.created stay equal.
+    return json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
+
+
+def _history_digest(msg) -> int:
+    fingerprint = _history_fingerprint(msg).encode("utf-8")
+    return int.from_bytes(hashlib.sha256(fingerprint).digest(), "big") % _HASH_MOD
+
+
+class _HistoryHashIndex:
+    """Polynomial prefix hashes over per-message digests: any window is O(1)."""
+
+    def __init__(self, raw: list):
+        self.length = len(raw)
+        digests = [_history_digest(msg) for msg in raw]
+        self.prefixes = []
+        self.powers = []
+        for base in _HASH_BASES:
+            prefix = [0] * (self.length + 1)
+            for index, digest in enumerate(digests):
+                prefix[index + 1] = (prefix[index] * base + digest) % _HASH_MOD
+            powers = [1] * (self.length + 1)
+            for index in range(1, self.length + 1):
+                powers[index] = powers[index - 1] * base % _HASH_MOD
+            self.prefixes.append(prefix)
+            self.powers.append(powers)
+
+    def range_hash(self, start: int, end: int) -> str:
+        span = end - start
+        parts = []
+        for prefix, powers in zip(self.prefixes, self.powers):
+            value = (prefix[end] - prefix[start] * powers[span]) % _HASH_MOD
+            parts.append(f"{value:016x}")
+        return "".join(parts)
+
+    def window_hash(self, limit: int = HISTORY_HASH_LIMIT) -> str:
+        return self.range_hash(max(0, self.length - limit), self.length)
+
+
+def history_hash(raw: list) -> str:
+    return _HistoryHashIndex(raw).range_hash(0, len(raw))
+
+
+def history_window_hash(raw: list) -> str:
+    """Hash of the canonical latest window, shared by /history/hash and ?after."""
+    return _HistoryHashIndex(raw).window_hash()
+
+
+def _find_history_end(raw: list, after: str, truncated: bool,
+                      index: _HistoryHashIndex | None = None) -> int | None:
+    """Index just past the cached history window that matches `after`.
+
+    The canonical window slides once a session has more than HISTORY_HASH_LIMIT
+    raw messages, so the cached hash is matched against windows ending at each
+    newer boundary instead of only as a prefix from the fetched window start.
+    """
+    index = index or _HistoryHashIndex(raw)
+    max_back = min(index.length - 1, HISTORY_HASH_LOOKBACK)
+    for back in range(1, max_back + 1):
+        end = index.length - back
+        if truncated and end < HISTORY_HASH_LIMIT:
+            break
+        start = max(0, end - HISTORY_HASH_LIMIT)
+        if index.range_hash(start, end) == after:
+            return end
+    return None
+
+
+def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
+    status, response = session_history(sid, limit, latest=True)
+    if status != 200:
+        return status, response, None
+    raw = response.get("data") if isinstance(response, dict) else []
+    return 200, response, raw if isinstance(raw, list) else []
+
+
+def _is_assistant(msg) -> bool:
+    return isinstance(msg, dict) and msg.get("type") == "assistant"
+
+
+def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dict]:
+    messages = chat_turns(raw)
+    # A window cut inside a multi-step answer starts with an incomplete assistant turn.
+    if truncated:
+        while messages and messages[0].get("role") == "assistant":
+            messages.pop(0)
+    if limit <= 0:
+        return []
+    return messages[-limit:]
 
 
 def turn_answer(raw: list, since: int | None = None,
@@ -891,11 +995,62 @@ class Handler(BaseHTTPRequestHandler):
                 start_turn_monitor(parts[1], turn)
             return self._send_turn(turn)
 
+        if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "history" and parts[3] == "hash":
+            status, response, raw = history_window(parts[1])
+            if status != 200:
+                return self._send(status, response)
+            return self._send(200, {"hash": history_window_hash(raw)})
+
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
+            query = parse_qs(path.query, keep_blank_values=True)
             try:
-                limit = int((parse_qs(path.query).get("limit") or ["50"])[0])
+                limit = int((query.get("limit") or ["50"])[0])
             except ValueError:
                 return self._send(400, {"error": "limit must be a number"})
+            if limit < 0:
+                limit = 0
+            if "after" in query:
+                after = (query.get("after") or [""])[0]
+                fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
+                status, response, raw = history_window(parts[1], fetch_limit)
+                if status != 200:
+                    return self._send(status, response)
+                index = _HistoryHashIndex(raw)
+                current = index.window_hash()
+                if after and after == current:
+                    return self._send(200, {
+                        "changed": False,
+                        "hash": current,
+                        "messages": [],
+                    })
+                end = None
+                if after:
+                    end = _find_history_end(
+                        raw, after, truncated=len(raw) >= fetch_limit, index=index)
+                if end is not None:
+                    start = end
+                    # Keep a joined assistant answer whole when the cached hash ends mid-answer.
+                    if (start < len(raw) and _is_assistant(raw[start])
+                            and _is_assistant(raw[end - 1])):
+                        while start > 0 and _is_assistant(raw[start - 1]):
+                            start -= 1
+                    # Return the whole tail: cutting it would skip messages between
+                    # the cached prefix and the limit while advancing the hash.
+                    tail = chat_turns(raw[start:]) if limit > 0 else []
+                    return self._send(200, {
+                        "changed": True,
+                        "hash": current,
+                        "reset": False,
+                        "messages": tail,
+                    })
+                window = _visible_history(
+                    raw, limit, truncated=len(raw) >= fetch_limit)
+                return self._send(200, {
+                    "changed": True,
+                    "hash": current,
+                    "reset": True,
+                    "messages": window,
+                })
             status, response = recent_messages(parts[1], limit)
             return self._send(status, response)
 

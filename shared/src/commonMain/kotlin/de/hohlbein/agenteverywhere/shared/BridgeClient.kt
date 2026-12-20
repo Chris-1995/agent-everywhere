@@ -21,6 +21,10 @@ interface BridgeClient {
 
     fun history(sessionId: String, limit: Int = 5): List<Message>
 
+    fun historyHash(sessionId: String): String? = null
+
+    fun historyUpdate(sessionId: String, after: String?, limit: Int = 5): HistoryUpdate? = null
+
     fun say(sessionId: String, text: String): Reply
 
     /** Same as [say], reporting growing answer text while the bridge turn is pending. */

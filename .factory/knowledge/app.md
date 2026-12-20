@@ -33,11 +33,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   sets `createDirectly`, `hasNewSessionRow` marks existing-list entries, `startCreate` /
   `createFailed` / `created` / `openedSessionHandled` cover retry, adding the created
   session and opening its chat; `commonTest/PhoneSessionsStateTest.kt` covers it.
-  `ChatState` (`ChatState.kt`, `CHAT_TURNS = 10`) and `DecisionState` (`DecisionState.kt`)
-  hold the conversation and decision state shared by phone and car renderers: load,
-  waiting/sending, errors, bounded message list, decision answers, and the
-  `unreachable`/`loaded` flags; `ChatState.send` ignores blanks and a second send
-  while waiting. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  `ChatState` (`ChatState.kt`; `historyLimit` defaults to `CHAT_HISTORY_LIMIT = 100`,
+  the car passes `CHAT_TURNS = 10`, optional `ChatCacheStore`) and `DecisionState`
+  (`DecisionState.kt`) hold the conversation and decision state shared by phone and car
+  renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
+  decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
+  and a second send while waiting, and load/send drop blank messages while keeping all
+  loaded pages. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain
@@ -191,7 +193,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
   android workflow runs shared unit tests with `gradle :shared:testDebugUnitTest --no-daemon`
   and car unit tests with `gradle :car:testDebugUnitTest --no-daemon` after
-  `:app:assembleDebug`.
+  `:app:assembleDebug`. A successful car delete also removes the session's
+  `filesDir/chat-cache/<session>.json` through the shared `FileChatCacheStore`.
 - Waiting: the template `setLoading(true)` while sessions or an answer are pending,
   `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
   false and the list is empty, so an empty or failed session list shows one hint `Row`.
@@ -549,7 +552,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `sessions_list`, session rows and delete, delete confirmation (`delete_dialog`,
   `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`), status icons
   (`status_bridge`, `status_vpn`), chat input/send/back and decision options/buttons.
-  Twenty tests cover list/chat/reply, initial load showing one indeterminate spinner
+  The E2E tests cover list/chat/reply, initial load showing one indeterminate spinner
   with the header and `VPN offline` status pill visible (with a `sessionListGate` on
   `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh gesture showing the
   `sessions_reloading` row while its `GET /sessions` is in flight, composer short and
@@ -562,7 +565,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   header and `+ New Session`), bridge offline without a reload indicator, a gated
   history that keeps the header and rows visible before previews arrive,
   notification/deep-link intents, the serial/aggregate load timing comparison, connected
-  status screenshots on list/chat/decision, and checking/offline status checks on
+  status screenshots on list/chat/decision, chat cache reopen with hash comparison and a
+  long cached chat reopened at its newest message (`chatReopensFromCache_...` and
+  `cachedLongChat_reopensAtNewestMessage_...`), and checking/offline status checks on
   chat/decision with unchanged icon bounds (`historyGate` and `cardGate` on
   `FakeBridgeServer`). The dialog
   checks assert the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding,

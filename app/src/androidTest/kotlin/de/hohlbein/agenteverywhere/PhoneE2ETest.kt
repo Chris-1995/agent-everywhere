@@ -27,7 +27,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -45,6 +47,7 @@ import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
 import de.hohlbein.agenteverywhere.shared.ui.aeShapes
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import kotlin.math.abs
 import org.json.JSONObject
@@ -71,6 +74,7 @@ class PhoneE2ETest {
 
     @Before
     fun setUp() {
+        clearChatCache()
         server = FakeBridgeServer().start()
     }
 
@@ -85,6 +89,12 @@ class PhoneE2ETest {
         scenario?.close()
         scenario = null
         server.stop()
+        clearChatCache()
+    }
+
+    private fun clearChatCache() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        runCatching { File(context.filesDir, "chat-cache").deleteRecursively() }
     }
 
     @Test
@@ -868,6 +878,113 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun chatReopensFromCache_andFetchesOnlyNewTailAfterHashCheck() {
+        val messages = mutableListOf(
+            FakeMessage("user", "Old question", 1_000L),
+            FakeMessage("assistant", "Old answer", 2_000L),
+        )
+        server.addSession(
+            FakeSession(id = "cache-1", title = "Cached chat", messages = messages),
+        )
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = File(context.filesDir, "chat-cache")
+
+        launchActivity()
+        waitForTag("session_row_cache-1")
+        onNodeWithTag("session_row_cache-1").performClick()
+        waitForTag("chat_input")
+        waitForText("Old answer")
+        waitUntil { cacheDir.listFiles()?.isNotEmpty() == true }
+
+        scenario?.close()
+        scenario = null
+        server.requests.clear()
+
+        launchActivity(sessionId = "cache-1", title = "Cached chat", kind = "general")
+        waitForTag("chat_input")
+        waitForText("Old answer")
+        waitUntil {
+            server.requests.any { it.path == "/sessions/cache-1/history/hash" }
+        }
+        waitUntil { !hasText("Bridge checking") }
+        assertFalse(
+            server.requests.any { it.method == "GET" && it.path == "/sessions/cache-1/history" },
+        )
+        assertEquals(1, compose.onAllNodesWithText("Old answer").fetchSemanticsNodes().size)
+
+        scenario?.close()
+        scenario = null
+        messages.add(FakeMessage("assistant", "New answer", 3_000L))
+        server.requests.clear()
+
+        launchActivity(sessionId = "cache-1", title = "Cached chat", kind = "general")
+        waitForTag("chat_input")
+        waitForText("Old answer")
+        waitForText("New answer")
+        waitUntil {
+            server.requests.any {
+                it.method == "GET" &&
+                    it.path == "/sessions/cache-1/history" &&
+                    it.query.contains("after=")
+            }
+        }
+        assertEquals(1, compose.onAllNodesWithText("Old answer").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("New answer").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun cachedLongChat_reopensAtNewestMessage_andShowsNewTail() {
+        val messages = (1..30).flatMap { index ->
+            listOf(
+                FakeMessage("user", "Long question $index", 1_000L * (index * 2 - 1)),
+                FakeMessage("assistant", "Long answer $index", 1_000L * (index * 2)),
+            )
+        }.toMutableList()
+        server.addSession(
+            FakeSession(id = "cache-long", title = "Long cached chat", messages = messages),
+        )
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = File(context.filesDir, "chat-cache")
+
+        launchActivity()
+        waitForTag("session_row_cache-long")
+        onNodeWithTag("session_row_cache-long").performClick()
+        waitForTag("chat_input")
+        waitForText("Long answer 30")
+        onNodeWithText("Long answer 30").assertIsDisplayed()
+        waitUntil { cacheDir.listFiles()?.isNotEmpty() == true }
+
+        scenario?.close()
+        scenario = null
+        server.requests.clear()
+
+        launchActivity(sessionId = "cache-long", title = "Long cached chat", kind = "general")
+        waitForTag("chat_input")
+        waitForText("Long answer 30")
+        onNodeWithText("Long answer 30").assertIsDisplayed()
+        waitUntil {
+            server.requests.any { it.path == "/sessions/cache-long/history/hash" }
+        }
+        waitUntil { !hasText("Bridge checking") }
+        assertFalse(
+            server.requests.any { it.method == "GET" && it.path == "/sessions/cache-long/history" },
+        )
+        assertEquals(1, compose.onAllNodesWithText("Long answer 30").fetchSemanticsNodes().size)
+
+        scenario?.close()
+        scenario = null
+        messages.add(FakeMessage("assistant", "Brand new answer", 99_000L))
+        server.requests.clear()
+
+        launchActivity(sessionId = "cache-long", title = "Long cached chat", kind = "general")
+        waitForTag("chat_input")
+        waitForText("Brand new answer")
+        onNodeWithText("Brand new answer").assertIsDisplayed()
+        assertEquals(1, compose.onAllNodesWithText("Brand new answer").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("Long answer 30").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun notificationIntent_opensChat_andNewIntentSwitchesToDecision() {
         server.addSession(FakeSession(id = "chat-1", title = "Deep_linked_chat"))
         server.addSession(FakeSession(id = "decision-1", title = "Deep_linked_decision", kind = "decision"))
@@ -1124,7 +1241,15 @@ class PhoneE2ETest {
     }
 
     private fun waitForText(text: String) {
-        compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+        try {
+            compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+        } catch (error: Throwable) {
+            val tree = runCatching {
+                compose.onRoot().printToString(maxDepth = 30)
+            }.getOrElse { "no tree: $it" }
+            Log.i("E2E", "waitForText failed for '$text':\n$tree")
+            throw error
+        }
     }
 
     // The idle pull-to-refresh arrow is a determinate progress node (range 0..1).

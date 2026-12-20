@@ -91,6 +91,26 @@ class HttpBridgeClient(
         return parseMessages(array)
     }
 
+    override fun historyHash(sessionId: String): String? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/history/hash") ?: return null
+        return optionalString(parseObject(raw), "hash")
+    }
+
+    override fun historyUpdate(sessionId: String, after: String?, limit: Int): HistoryUpdate? {
+        // An empty `after` asks a newer bridge for a reset window plus its hash.
+        val query = "limit=$limit&after=${after.orEmpty()}"
+        val raw = requestOrNull("GET", "/sessions/$sessionId/history?$query") ?: return null
+        val obj = parseObject(raw)
+        // An older bridge ignores `after` and returns only the legacy messages object.
+        if (!obj.has("changed")) return null
+        return HistoryUpdate(
+            changed = obj.optBoolean("changed", true),
+            hash = optionalString(obj, "hash"),
+            messages = parseMessages(obj.optJSONArray("messages")),
+            reset = obj.optBoolean("reset", false),
+        )
+    }
+
     override fun say(sessionId: String, text: String): Reply =
         say(sessionId, text) {}
 

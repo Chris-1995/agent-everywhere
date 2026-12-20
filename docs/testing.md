@@ -68,6 +68,8 @@ Cases in `PhoneE2ETest`:
 | `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
 | `sessionLoadTiming_comparesLegacySerialWithAggregate` | Compares legacy serial list/history with the aggregate load and records emulator/phone timings to `session-load-timings.txt` |
+| `chatReopensFromCache_andFetchesOnlyNewTailAfterHashCheck` | Reopen a cached chat: cached messages show immediately, a matching hash makes no history call, and a new answer fetches only the tail without duplicates |
+| `cachedLongChat_reopensAtNewestMessage_andShowsNewTail` | A long cached chat (more messages than fit on screen) reopens scrolled to the newest message and appends a new tail visibly without duplicates |
 | `slowHistory_showsHeaderAndRowsBeforePreviews` | With history requests blocked the header and rows show `No messages yet`, then the preview fills in when history returns |
 
 The delete dialog checks assert the shape and spacing tokens from the design system

@@ -152,6 +152,30 @@ Existing routes:
   /sessions/<id>/decision` and `POST /sessions/<id>/card` share that card lock.
 - Malformed requests return 400: non-object JSON bodies, invalid `Content-Length`,
   non-numeric `GET /sessions?limit=`, like the history route.
+- Chat history hash (#107): `GET /sessions/<id>/history/hash` returns
+  `{"hash": "<rolling>"}` over the latest fixed history window (`HISTORY_HASH_LIMIT`,
+  1000 messages) of canonical full message JSON, so in-place assistant text/time updates
+  (`content`, `time.completed`/`streamed`, same id and `time.created`) change the hash.
+  The hash is a double polynomial rolling hash over per-message SHA-256 digests, with
+  precomputed prefix hashes and powers, so checking one candidate window boundary costs
+  O(1); a hash miss on a 2000-message fetch scans the lookback without a multi-second
+  SHA-256 re-hash per boundary.
+  `GET /sessions/<id>/history?after=<hash>&limit=N` hashes the same fixed window and
+  returns `{"changed": false, "hash", "messages": []}` when the hash still matches,
+  `{"changed": true, "hash", "reset": false, "messages": [...]}` with the full tail after
+  the cached window, or `reset: true` with the latest `N` visible messages when the hash
+  is unknown. For an after-hash request the bridge fetches up to `HISTORY_HASH_FETCH`
+  raw messages (the canonical 1000 plus up to 1000 lookback) and matches the cached hash
+  against windows ending at each newer boundary, so a long session whose 1000-message
+  window slid still returns only the new tail instead of resetting. A matched tail is
+  returned whole, never cut to `N`, so the client cannot skip messages while advancing its
+  hash. Tail and reset follow the #105 visible rules: assistant runs join, a reset
+  window drops a leading partial assistant fragment, an assistant run is included whole
+  when the cached prefix ends mid-answer, and `limit=0` returns empty `messages`. An
+  explicit empty `after=` is the unknown-hash reset request, so the client's first open
+  without a cached hash gets the window and its hash in one request. Without `after` the
+  route keeps the legacy `{"messages": [...]}` shape. The client uses the hash to avoid
+  any `/history` call when nothing changed.
 - `tools/mcp` `read_knowledge` serves only `docs/**.md` and `.factory/knowledge/*.md`.
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via

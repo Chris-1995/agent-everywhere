@@ -51,6 +51,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import de.hohlbein.agenteverywhere.car.postAnswerNotification
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.PageOverlayState
 import de.hohlbein.agenteverywhere.shared.Session
@@ -65,6 +66,7 @@ fun PhoneChatScreen(
     client: BridgeClient,
     vpnConnected: Boolean,
     onBack: () -> Unit,
+    cache: ChatCacheStore? = null,
 ) {
     var input by remember(session.id) { mutableStateOf("") }
     var overlay by remember(session.id) { mutableStateOf(PageOverlayState()) }
@@ -109,6 +111,7 @@ fun PhoneChatScreen(
                 session.kind,
             )
         },
+        cache = cache,
     )
     if (overlay.isOpen) {
         PageOverlay(

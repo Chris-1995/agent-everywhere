@@ -331,4 +331,48 @@ class SessionsFlowTest {
         awaitUntil { flow.state.find("ses_one")?.messages == listOf(message) }
         assertEquals(listOf("ses_one", "ses_new"), flow.state.sessions!!.map { it.id })
     }
+    @Test
+    fun deleteRemovesTheSessionChatCache() = runBlocking {
+        val store = MemoryChatCacheStore()
+        store.save("ses_one", ChatCache("h1", listOf(Message("user", "Hello", 1))))
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { listOf(existing) },
+            deleteResult = { true },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this, cache = store)
+
+        flow.load()
+        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
+
+        flow.requestDelete("ses_one")
+        flow.confirmDelete()
+        awaitUntil { flow.state.deletingSessionId == null && store.removed == listOf("ses_one") }
+
+        assertEquals(listOf("ses_one"), store.removed)
+        assertFalse(store.contains("ses_one"))
+    }
+
+    @Test
+    fun failedDeleteKeepsTheSessionChatCache() = runBlocking {
+        val store = MemoryChatCacheStore()
+        store.save("ses_one", ChatCache("h1", listOf(Message("user", "Hello", 1))))
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { listOf(existing) },
+            deleteResult = { throw BridgeResponseException(502, "delete failed") },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this, cache = store)
+
+        flow.load()
+        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
+
+        flow.requestDelete("ses_one")
+        flow.confirmDelete()
+        awaitUntil { flow.state.deletingSessionId == null && flow.state.deleteError != null }
+
+        assertTrue(store.removed.isEmpty())
+        assertTrue(store.contains("ses_one"))
+    }
+
 }

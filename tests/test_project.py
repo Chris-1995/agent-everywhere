@@ -655,6 +655,255 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body["messages"][1]["text"],
                          "".join(f"{step}," for step in range(45)))
 
+    def test_history_hash_and_after_tail(self):
+        messages = [
+            {"id": "msg_u", "type": "user", "text": "hello",
+             "time": {"created": 1000}},
+        ]
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": list(reversed(messages))}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            self.assertIn("hash", first)
+            hash_one = first["hash"]
+
+            messages.append({
+                "id": "msg_a", "type": "assistant",
+                "content": [{"type": "text", "text": "New answer"}],
+                "time": {"created": 2000},
+            })
+            code, second = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            hash_two = second["hash"]
+            self.assertNotEqual(hash_one, hash_two)
+
+            code, tail = self._get(
+                f"/sessions/ses_x/history?limit=100&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertTrue(tail["changed"])
+            self.assertEqual(hash_two, tail["hash"])
+            self.assertFalse(tail["reset"])
+            self.assertEqual(tail["messages"], [
+                {"role": "assistant", "text": "New answer", "time": 2000},
+            ])
+
+            code, unchanged = self._get(
+                f"/sessions/ses_x/history?limit=100&after={hash_two}")
+            self.assertEqual(code, 200)
+            self.assertFalse(unchanged["changed"])
+            self.assertEqual(unchanged["messages"], [])
+
+            code, window = self._get(
+                "/sessions/ses_x/history?limit=1&after=unknown-hash")
+            self.assertEqual(code, 200)
+            self.assertTrue(window["changed"])
+            self.assertTrue(window["reset"])
+            self.assertEqual(window["messages"], [
+                {"role": "assistant", "text": "New answer", "time": 2000},
+            ])
+
+            code, legacy = self._get("/sessions/ses_x/history")
+            self.assertEqual(code, 200)
+            self.assertEqual(set(legacy.keys()), {"messages"})
+            self.assertEqual(len(legacy["messages"]), 2)
+
+            code, first_load = self._get("/sessions/ses_x/history?limit=100&after=")
+            self.assertEqual(code, 200)
+            self.assertTrue(first_load["changed"])
+            self.assertTrue(first_load["reset"])
+            self.assertEqual(hash_two, first_load["hash"])
+            self.assertEqual(len(first_load["messages"]), 2)
+
+            messages.append({
+                "id": "msg_a2", "type": "assistant",
+                "content": [{"type": "text", "text": "Later answer"}],
+                "time": {"created": 3000},
+            })
+            code, limited = self._get(
+                f"/sessions/ses_x/history?limit=1&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertTrue(limited["changed"])
+            self.assertFalse(limited["reset"])
+            self.assertEqual(limited["messages"], [
+                {"role": "assistant", "text": "New answerLater answer", "time": 3000},
+            ])
+
+            code, continuation = self._get(
+                f"/sessions/ses_x/history?limit=100&after={hash_two}")
+            self.assertEqual(code, 200)
+            self.assertTrue(continuation["changed"])
+            self.assertFalse(continuation["reset"])
+            self.assertEqual(continuation["messages"], [
+                {"role": "assistant", "text": "New answerLater answer", "time": 3000},
+            ])
+
+            code, zero = self._get(
+                f"/sessions/ses_x/history?limit=0&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertTrue(zero["changed"])
+            self.assertFalse(zero["reset"])
+            self.assertEqual(zero["messages"], [])
+
+    def test_history_after_hash_returns_the_full_tail_without_skipping_messages(self):
+        messages = [
+            {"id": "msg_u", "type": "user", "payload": {"text": "old question"},
+             "time": {"created": 1000}},
+            {"id": "msg_a", "type": "assistant",
+             "content": [{"type": "text", "text": "old answer"}],
+             "time": {"created": 2000}},
+        ]
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": list(reversed(messages))}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            hash_one = first["hash"]
+
+            for index in range(10):
+                messages.append({
+                    "id": f"msg_new_{index}", "type": "user",
+                    "payload": {"text": f"new {index}"},
+                    "time": {"created": 3000 + index},
+                })
+            code, tail = self._get(
+                f"/sessions/ses_x/history?limit=3&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertTrue(tail["changed"])
+            self.assertFalse(tail["reset"])
+            self.assertEqual(tail["messages"], [
+                {"role": "user", "text": f"new {index}", "time": 3000 + index}
+                for index in range(10)
+            ])
+
+    def test_history_hash_matches_a_sliding_window_on_long_sessions(self):
+        messages = [
+            {"id": f"msg_{index}", "type": "user",
+             "payload": {"text": f"message {index}"},
+             "time": {"created": 1000 + index}}
+            for index in range(2100)
+        ]
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            limit = int(path.split("limit=")[1])
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                json.dumps({"data": list(reversed(messages[-limit:]))}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            hash_one = first["hash"]
+
+            messages.append({
+                "id": "msg_2100", "type": "user",
+                "payload": {"text": "message 2100"},
+                "time": {"created": 3100},
+            })
+            code, second = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            hash_two = second["hash"]
+            self.assertNotEqual(hash_one, hash_two)
+
+            code, tail = self._get(
+                f"/sessions/ses_x/history?limit=100&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertTrue(tail["changed"])
+            self.assertFalse(tail["reset"])
+            self.assertEqual(tail["hash"], hash_two)
+            self.assertEqual(tail["messages"], [
+                {"role": "user", "text": "message 2100", "time": 3100},
+            ])
+
+            code, unchanged = self._get(
+                f"/sessions/ses_x/history?limit=100&after={hash_two}")
+            self.assertEqual(code, 200)
+            self.assertFalse(unchanged["changed"])
+            self.assertEqual(unchanged["messages"], [])
+
+    def test_history_hash_miss_on_long_session_checks_boundaries_fast(self):
+        messages = [
+            {"id": f"msg_{index}", "type": "user",
+             "payload": {"text": f"message {index}"},
+             "time": {"created": 1000 + index}}
+            for index in range(1200)
+        ]
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            limit = int(path.split("limit=")[1])
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": list(reversed(messages[-limit:]))}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            old_hash = first["hash"]
+            messages[1100]["payload"]["text"] = "changed in place"
+
+            started = time.monotonic()
+            code, after = self._get(
+                f"/sessions/ses_x/history?limit=10&after={old_hash}")
+            elapsed = time.monotonic() - started
+
+        self.assertEqual(code, 200)
+        self.assertTrue(after["changed"])
+        self.assertTrue(after["reset"])
+        self.assertEqual(len(after["messages"]), 10)
+        self.assertLess(elapsed, 2.0)
+
+    def test_history_hash_changes_when_assistant_message_updates_in_place(self):
+        messages = [{
+            "id": "msg_a", "type": "assistant",
+            "time": {"created": 2000, "streamed": 2100},
+            "content": [{"type": "text", "text": "Part"}],
+        }]
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": list(reversed(messages))}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            hash_one = first["hash"]
+
+            messages[0]["content"] = [{"type": "text", "text": "Part done"}]
+            messages[0]["time"]["completed"] = 2200
+            code, second = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            hash_two = second["hash"]
+            self.assertNotEqual(hash_one, hash_two)
+
+            code, after = self._get(
+                f"/sessions/ses_x/history?limit=10&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertTrue(after["changed"])
+            self.assertTrue(after["reset"])
+            self.assertEqual(after["hash"], hash_two)
+            self.assertEqual(after["messages"], [
+                {"role": "assistant", "text": "Part done", "time": 2000},
+            ])
+
+    def test_history_hash_unknown_session_returns_non_200(self):
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 1,
+                '{"_tag":"SessionNotFoundError","message":"Session not found: ses_x"}',
+                "HTTP 404 Not Found\n",
+            )
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history/hash")
+        self.assertEqual(code, 404)
+
     def test_sessions_with_history_fetches_all_previews_concurrently(self):
         ids = ["ses_0", "ses_1", "ses_2", "ses_3"]
         barrier = threading.Barrier(len(ids), timeout=2.0)

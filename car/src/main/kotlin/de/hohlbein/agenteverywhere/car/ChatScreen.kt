@@ -7,6 +7,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.CHAT_TURNS
 import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
@@ -27,7 +28,7 @@ class ChatScreen(
     private val client: BridgeClient = HttpBridgeClient(),
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val state = ChatState(client, session.id)
+    private val state = ChatState(client, session.id, historyLimit = CHAT_TURNS)
     private var loadInFlight = false
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {

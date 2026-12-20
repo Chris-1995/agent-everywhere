@@ -7,11 +7,16 @@ import kotlinx.coroutines.withContext
 
 const val CHAT_TURNS = 10
 
+/** Messages loaded and kept per chat; the cache keeps all of them, not only the visible tail. */
+const val CHAT_HISTORY_LIMIT = 100
+
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
 class ChatState(
     private val client: BridgeClient,
     private val sessionId: String,
+    private val cache: ChatCacheStore? = null,
+    private val historyLimit: Int = CHAT_HISTORY_LIMIT,
 ) {
     var messages: List<Message>? = null
         private set
@@ -25,10 +30,20 @@ class ChatState(
         private set
     var reloading: Boolean = false
         private set
+    private var historyHash: String? = null
     var partialAnswer: String = ""
         private set
 
     val loading: Boolean get() = messages == null || waiting || reloading
+
+    init {
+        val cached = runCatching { cache?.load(sessionId) }.getOrNull()
+        if (cached != null) {
+            messages = cached.messages.filter { it.text.isNotBlank() }
+            historyHash = cached.hash
+            loaded = true
+        }
+    }
 
     fun beginLoad() {
         reloading = true
@@ -38,19 +53,58 @@ class ChatState(
     suspend fun load() {
         beginLoad()
         val result = withContext(ioDispatcher) {
-            runCatching { client.history(sessionId, limit = CHAT_TURNS) }
+            runCatching { fetchUpdate() }
         }
-        result.onSuccess {
-            messages = it.filter { message -> message.text.isNotBlank() }.takeLast(CHAT_TURNS)
+        result.onSuccess { update ->
+            val incoming = update.messages.filter { it.text.isNotBlank() }
+            messages = when {
+                update.reset && incoming.isEmpty() -> emptyList()
+                update.changed -> mergeChatMessages(messages.orEmpty(), incoming)
+                else -> messages ?: emptyList()
+            }
+            update.hash?.let { historyHash = it }
             error = null
             unreachable = false
             loaded = true
         }.onFailure {
-            messages = emptyList()
+            if (messages == null) messages = emptyList()
             error = it.message ?: FALLBACK_ERROR
             unreachable = it.isBridgeUnreachable()
         }
         reloading = false
+        if (result.isSuccess) {
+            withContext(ioDispatcher) { saveCache() }
+        }
+    }
+
+    private fun fetchUpdate(): HistoryUpdate {
+        val cachedHash = historyHash
+        if (cachedHash == null) {
+            // One reset request returns the window and its hash; no separate hash call.
+            val update = runCatching {
+                client.historyUpdate(sessionId, null, historyLimit)
+            }.getOrNull()
+            if (update != null) {
+                return update.copy(changed = true, reset = true)
+            }
+        } else {
+            val remoteHash = runCatching { client.historyHash(sessionId) }.getOrNull()
+            if (remoteHash != null) {
+                if (remoteHash == cachedHash) {
+                    return HistoryUpdate(changed = false, hash = remoteHash)
+                }
+                val update = runCatching {
+                    client.historyUpdate(sessionId, cachedHash, historyLimit)
+                }.getOrNull()
+                if (update != null) return update.copy(hash = update.hash ?: remoteHash)
+            }
+        }
+        val full = client.history(sessionId, limit = historyLimit)
+        return HistoryUpdate(
+            changed = true,
+            messages = full,
+            reset = cachedHash == null,
+        )
     }
 
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
@@ -76,20 +130,36 @@ class ChatState(
             }
             reply.await()
         }
-        result.onSuccess { reply ->
+        if (result.isSuccess) {
+            val reply = result.getOrThrow()
             partialAnswer = ""
+            // A sent turn is always newer than the cached list; append it even when
+            // the bridge reuses timestamps for several turns.
             messages = (messages.orEmpty() + listOf(
                 reply.user,
                 Message("assistant", reply.answer, reply.time),
-            )).filter { message -> message.text.isNotBlank() }.takeLast(CHAT_TURNS)
+            )).filter { it.text.isNotBlank() }
             unreachable = false
-        }.onFailure {
+        } else {
+            val failure = result.exceptionOrNull()!!
             partialAnswer = ""
-            error = it.message ?: FALLBACK_ERROR
-            unreachable = it.isBridgeUnreachable()
+            error = failure.message ?: FALLBACK_ERROR
+            unreachable = failure.isBridgeUnreachable()
         }
         waiting = false
         onChanged()
+        if (result.isSuccess && cache != null) {
+            // Keep the old hash: the next open fetches the new tail and merges it,
+            // including other channels' messages sent around this turn. No hash
+            // round trip on the answer/notification path.
+            withContext(ioDispatcher) { saveCache() }
+        }
         return true
+    }
+
+    private fun saveCache() {
+        val store = cache ?: return
+        val current = messages ?: return
+        runCatching { store.save(sessionId, ChatCache(historyHash, current)) }
     }
 }

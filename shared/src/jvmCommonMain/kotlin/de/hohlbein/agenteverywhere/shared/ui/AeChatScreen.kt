@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
@@ -77,8 +79,9 @@ fun AeChatScreen(
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
     inputAccessory: @Composable (PhoneChatUi) -> Unit = {},
     onAssistantAnswer: (Message) -> Unit = {},
+    cache: ChatCacheStore? = null,
 ) {
-    val state = remember(session.id) { ChatState(client, session.id) }
+    val state = remember(session.id) { ChatState(client, session.id, cache) }
     var revision by remember(session.id) { mutableStateOf(0) }
     var loadInFlight by remember(session.id) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -125,6 +128,19 @@ fun AeChatScreen(
     }
     val ui = remember(state, messages, revision, loadInFlight, input, page) {
         phoneChatUi(messages, state, input, page)
+    }
+    val listState = rememberLazyListState()
+    val lastItemIndex = when {
+        ui.messages.isNotEmpty() -> ui.messages.lastIndex + if (ui.waiting) 1 else 0
+        ui.waiting -> 0
+        else -> null
+    }
+    LaunchedEffect(session.id, ui.loading, ui.messages, ui.waiting, lastItemIndex) {
+        if (!ui.loading && lastItemIndex != null) {
+            // The reversed LazyColumn keeps the newest message at the bottom; index 0
+            // is the newest item, including when the IME changes the viewport height.
+            listState.scrollToItem(0)
+        }
     }
     val status = ConnectionStatus.of(
         bridgeStatus(
@@ -211,6 +227,8 @@ fun AeChatScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().weight(1f),
+                        state = listState,
+                        reverseLayout = true,
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                     ) {
                         if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {
@@ -222,10 +240,10 @@ fun AeChatScreen(
                                 )
                             }
                         }
-                        items(ui.messages) { message -> AeMessageRow(message, session.kind) }
                         if (ui.waiting) {
                             item { AeWaitingRow() }
                         }
+                        items(ui.messages.asReversed()) { message -> AeMessageRow(message, session.kind) }
                     }
                 }
                 ui.error?.let { message ->

@@ -44,6 +44,12 @@ private fun defaultSettingsFile(): Path {
     return Paths.get(configDir, "agent-everywhere", "desktop.properties")
 }
 
+fun defaultDesktopChatCacheDir(): Path {
+    val dataDir = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
+        ?: Paths.get(System.getProperty("user.home"), ".local", "share").toString()
+    return Paths.get(dataDir, "agent-everywhere", "chat-cache")
+}
+
 class DesktopSettingsStore(
     private val file: Path = defaultSettingsFile(),
 ) {
