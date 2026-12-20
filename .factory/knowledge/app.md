@@ -334,6 +334,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
   from the reload spinner. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
+- Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
+  is an overload whose interface default delegates to the old `say`, so existing fakes and
+  notification replies keep working; `sendReply` takes the optional callback.
+  `HttpBridgeClient` reports the pending turn's `partial` field from the initial pending
+  response and every `/turn` poll, calls `onPartial("")` before retrying a transport error
+  (so a reconnect does not leave a stale preview), and leaves the final 200 reply shape
+  unchanged. `ChatState.partialAnswer` receives those updates on the caller's coroutine
+  dispatcher via a channel while the blocking send runs on `ioDispatcher`; it is cleared on
+  success and failure, and never stored in `messages`. `phoneChatMessages` appends it as a
+  temporary assistant `Message` with time 0 only while `waiting`, so `AeChatScreen` shows
+  the growing text and the final `reply.user` + assistant message with its timestamp
+  replaces it without duplication. `ChatStateTest` covers growth, replacement and clearing
+  on failure; `HttpBridgeClientTest` covers pending partial parsing and clearing on a
+  dropped connection. The test drops one socket and resets the next, because JDK
+  `HttpURLConnection` transparently retries a dropped GET once before the client sees the
+  `IOException`. Phone E2E `chat_streamsPartialAnswer_beforeTurnEnds` uses
+  `FakeBridgeServer.streamingSay` with `partialAnswer` / `finishStreamedTurn` and the
+  `/sessions/<id>/turn` fake route.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
   `CHAT_TURNS = 10`, oldest first, waiting spinner and answer time, blank send ignored in
   both UI and state, second send ignored while waiting) and maps it through shared

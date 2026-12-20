@@ -283,6 +283,15 @@ recognition, no cached answers.
   the tagged Surface, keep the screenshots, and cover a 1.5x system font scale whose
   previous scale is written, read back and restored with failures reported.
 
+- Phone streamed preview (#106, 2026-12-20): while a turn is pending the phone shows the
+  assistant's growing text instead of only the waiting indicator. The bridge polls the
+  running turn's history (`PARTIAL_POLL = 0.5 s`) and returns `partial` in the 202 pending
+  response using only `content[type=text]` parts, so reasoning and tool text never leak;
+  done and failed responses keep their old shape. `HttpBridgeClient` reports partial text
+  through a `say` callback, clears it on a transport retry, and `ChatState.partialAnswer`
+  holds it outside `messages`; the final reply replaces the preview with the complete
+  answer and timestamp, and failure clears it. The car templates keep the waiting template
+  (phone-only preview).
 - Phone chat history window (#105, 2026-12-20): opening a chat loads the last ten visible
   user/assistant messages (`CHAT_TURNS = 10`), not the last ten raw opencode entries. The
   bridge's `/history?limit=N` asks opencode for a bounded overfetched raw window

@@ -318,17 +318,21 @@ class HttpBridgeClientTest {
     }
 
     @Test
-    fun sayPollsPendingTurnUntilAnswer() {
+    fun sayPollsPendingTurnWithPartialTextUntilAnswer() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val seen = mutableListOf<String>()
+        var polls = 0
         server.createContext("/") { exchange ->
             exchange.requestBody.bufferedReader().use { it.readText() }
             seen += "${exchange.requestMethod} ${exchange.requestURI}"
-            val (status, body) = if (exchange.requestMethod == "POST") {
-                202 to """{"accepted":true,"pending":true,"turn":"t1",
+            val (status, body) = when {
+                exchange.requestMethod == "POST" -> 202 to """{"accepted":true,"pending":true,
+                    "turn":"t1","partial":"",
                     "user":{"text":"hello","time":1}}"""
-            } else {
-                200 to """{"accepted":true,"answer":"Long done","time":3,
+                ++polls == 1 -> 202 to """{"accepted":true,"pending":true,"turn":"t1",
+                    "partial":"Long ",
+                    "user":{"text":"hello","time":1}}"""
+                else -> 200 to """{"accepted":true,"answer":"Long done","time":3,
                     "user":{"text":"hello","time":1}}"""
             }
             val bytes = body.toByteArray(Charsets.UTF_8)
@@ -338,15 +342,18 @@ class HttpBridgeClientTest {
         }
         server.start()
         try {
+            val partials = mutableListOf<String>()
             val reply = HttpBridgeClient("http://127.0.0.1:${server.address.port}")
-                .say("ses_one", "hello")
+                .say("ses_one", "hello") { partials += it }
 
+            assertEquals(listOf("Long "), partials)
             assertEquals("Long done", reply.answer)
             assertEquals(3L, reply.time)
             assertEquals("hello", reply.user.text)
             assertEquals(1L, reply.user.time)
             assertEquals("POST /sessions/ses_one/say", seen[0])
             assertEquals("GET /sessions/ses_one/turn?turn=t1", seen[1])
+            assertEquals("GET /sessions/ses_one/turn?turn=t1", seen[2])
         } finally {
             server.stop(0)
         }
@@ -357,7 +364,7 @@ class HttpBridgeClientTest {
         val server = ServerSocket(0)
         val seen = mutableListOf<String>()
         val responder = Thread {
-            for (index in 0 until 3) {
+            for (index in 0 until 4) {
                 server.accept().use { socket ->
                     val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
                     val requestLine = reader.readLine() ?: return@use
@@ -371,10 +378,17 @@ class HttpBridgeClientTest {
                         }
                     }
                     repeat(contentLength) { reader.read() }
-                    // Drop the first poll connection before sending any response.
+                    // Drop the first poll connection before sending any response. The JDK
+                    // retries it once internally, so reset that retry too to surface the
+                    // IOException to the client.
                     if (index == 1) return@use
+                    if (index == 2) {
+                        socket.setSoLinger(true, 0)
+                        return@use
+                    }
                     val (status, body) = if (index == 0) {
                         "202 Accepted" to """{"accepted":true,"pending":true,"turn":"t1",
+                            "partial":"Hel",
                             "user":{"text":"hello","time":1}}"""
                     } else {
                         "200 OK" to """{"accepted":true,"answer":"Resumed","time":5,
@@ -392,13 +406,16 @@ class HttpBridgeClientTest {
         }
         responder.start()
         try {
+            val partials = mutableListOf<String>()
             val reply = HttpBridgeClient("http://127.0.0.1:${server.localPort}")
-                .say("ses_one", "hello")
+                .say("ses_one", "hello") { partials += it }
 
             assertEquals("Resumed", reply.answer)
+            assertEquals(listOf("Hel", ""), partials)
             assertEquals(
                 listOf(
                     "POST /sessions/ses_one/say HTTP/1.1",
+                    "GET /sessions/ses_one/turn?turn=t1 HTTP/1.1",
                     "GET /sessions/ses_one/turn?turn=t1 HTTP/1.1",
                     "GET /sessions/ses_one/turn?turn=t1 HTTP/1.1",
                 ),

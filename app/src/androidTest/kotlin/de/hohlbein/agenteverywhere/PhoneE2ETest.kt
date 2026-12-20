@@ -293,6 +293,44 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun chat_streamsPartialAnswer_beforeTurnEnds() {
+        val partialOne = "Checking the build log"
+        val partialTwo = "Checking the build log and tests"
+        val finalAnswer = "Checking the build log and tests. Everything is green."
+        server.addSession(FakeSession(id = "stream-1", title = "Stream answer"))
+        server.streamingSay = true
+        server.answerText = finalAnswer
+        launchActivity()
+        waitForTag("session_row_stream-1")
+        onNodeWithTag("session_row_stream-1").performClick()
+        waitForTag("chat_input")
+        waitForText("No messages yet")
+        onNodeWithTag("chat_input").performTextInput("What changed last night?")
+        onNodeWithTag("chat_send").performClick()
+        waitForText("Waiting for the answer")
+
+        server.partialAnswer = partialOne
+        waitForText(partialOne)
+        onNodeWithText(partialOne).assertIsDisplayed()
+        screenshot("06-chat-streaming")
+
+        server.partialAnswer = partialTwo
+        waitForText(partialTwo)
+        assertFalse(hasText(partialOne))
+
+        server.partialAnswer = finalAnswer
+        waitForText(finalAnswer)
+        assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
+
+        server.finishStreamedTurn = true
+        waitForText("What changed last night?")
+        assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
+        assertFalse(hasText(partialTwo))
+        onNodeWithText("What changed last night?").assertIsDisplayed()
+        screenshot("07-chat-streamed-answer")
+    }
+
+    @Test
     fun decision_selectsAnswers_andEndsCard() {
         server.addSession(
             FakeSession(id = "decision-1", title = "Choose the test setup", kind = "decision"),
