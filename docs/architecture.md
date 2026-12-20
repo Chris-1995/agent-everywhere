@@ -69,7 +69,8 @@ delete. In the car without a screen through fixed call-outs ("new session", "con
 "the third one"), which are caught before the agent.
 
 `GET /sessions` returns a `kind` per session for its list icon: `decision` when the
-session has an open decision card, otherwise the opencode agent name when it is one of
+session has an open decision card, `factory` when its directory is inside the
+software-factory workspace, otherwise the opencode agent name when it is one of
 `general`, `work` or `factory`, and `general` for unknown or missing values. See
 `design.md`.
 

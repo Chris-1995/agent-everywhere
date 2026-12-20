@@ -59,6 +59,7 @@ class HttpBridgeClient(
                     role = item.optString("role"),
                     text = item.optString("text"),
                     time = item.optLong("time", 0L),
+                    agent = optionalString(item, "agent"),
                 )
             }
         }
@@ -84,11 +85,19 @@ class HttpBridgeClient(
             ?: throw BridgeResponseException(200, "bridge response has no session id")
     }
 
-    override fun history(sessionId: String, limit: Int): List<Message> =
-        parseMessages(
-            JSONObject(request("GET", "/sessions/$sessionId/history?limit=$limit"))
-                .optJSONArray("messages"),
-        )
+    override fun history(sessionId: String, limit: Int): List<Message> {
+        val array = JSONObject(request("GET", "/sessions/$sessionId/history?limit=$limit"))
+            .optJSONArray("messages") ?: JSONArray()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            Message(
+                role = item.optString("role"),
+                text = item.optString("text"),
+                time = item.optLong("time", 0L),
+                agent = optionalString(item, "agent"),
+            )
+        }
+    }
 
     override fun say(sessionId: String, text: String): Reply {
         val body = JSONObject().put("text", text).toString()

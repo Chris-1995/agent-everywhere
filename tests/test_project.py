@@ -265,7 +265,8 @@ class BridgeHttpTest(unittest.TestCase):
 
     def test_history_returns_latest_turns_oldest_first(self):
         history = {"data": [
-            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+            {"id": "msg_a", "type": "assistant", "agent": "general",
+             "time": {"created": 2000},
              "content": [
                  {"type": "reasoning", "text": "thinking"},
                  {"type": "tool", "text": "tool output"},
@@ -285,9 +286,27 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body, {"messages": [
             {"role": "user", "text": "hello", "time": 1000},
-            {"role": "assistant", "text": "Hi there", "time": 2000},
+            {"role": "assistant", "text": "Hi there", "time": 2000,
+             "agent": "general"},
         ]})
         self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=desc&limit=50")
+
+    def test_history_omits_missing_assistant_agent(self):
+        history = {"data": [
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+             "content": [{"type": "text", "text": "Hi"}]},
+        ]}
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"messages": [
+            {"role": "assistant", "text": "Hi", "time": 2000},
+        ]})
 
     def test_history_unknown_session_returns_non_200(self):
         seen = []
@@ -732,6 +751,10 @@ class BridgeHttpTest(unittest.TestCase):
              "time": {"updated": 200}},
             {"id": "ses_missing", "title": "Missing",
              "time": {"updated": 100}},
+            {"id": "ses_run", "title": "Issue #76 factory run", "agent": None,
+             "location": {"directory":
+                 "/mnt/oc-storage/factory/agent-everywhere/76-phone-session-kind-icons"},
+             "time": {"updated": 50}},
         ]}
 
         def run(cmd, **kwargs):
@@ -749,6 +772,7 @@ class BridgeHttpTest(unittest.TestCase):
                 "ses_factory": "factory",
                 "ses_unknown": "general",
                 "ses_missing": "general",
+                "ses_run": "factory",
             },
         )
 
@@ -779,8 +803,35 @@ class SessionKindRuleTest(unittest.TestCase):
         self.assertEqual(kind("ses_factory", {"agent": "factory"}), "factory")
         self.assertEqual(kind("ses_unknown", {"agent": "explore"}), "general")
         self.assertEqual(kind("ses_missing", {}), "general")
+        self.assertEqual(kind("ses_null", {"agent": None}), "general")
         self.bridge.set_card("ses_card", {"title": "Card", "questions": []})
         self.assertEqual(kind("ses_card", {"agent": "general"}), "decision")
+
+    def test_factory_runner_session_without_agent_uses_workspace(self):
+        kind = self.bridge.session_kind
+        payload = {
+            "id": "ses_d6cabb253ffeb99ptVmqGgD8z8",
+            "title": "Issue #78 round 3 review",
+            "projectID": "4cc5b5bec3c617204ce07d8c17795ffcdd98bd17",
+            "location": {"directory":
+                "/mnt/oc-storage/factory/agent-everywhere/"
+                "78-phone-make-session-loading-dramatically"},
+            "time": {"created": 1797768106936, "updated": 1797768282972},
+        }
+        self.assertEqual(kind("ses_d6cabb253ffeb99ptVmqGgD8z8", payload), "factory")
+        self.assertEqual(
+            kind("ses_null_factory", {**payload, "agent": None}), "factory")
+
+    def test_plain_session_outside_factory_stays_general(self):
+        kind = self.bridge.session_kind
+        self.assertEqual(kind("ses_plain", {
+            "agent": None,
+            "location": {"directory": "/home/pi/code/immobilienagent"},
+        }), "general")
+        self.bridge.set_card("ses_factory_card", {"title": "Card", "questions": []})
+        self.assertEqual(kind("ses_factory_card", {
+            "location": {"directory": "/mnt/oc-storage/factory/agent-everywhere/76"},
+        }), "decision")
 
 
 class DesignSystemTest(unittest.TestCase):

@@ -38,8 +38,11 @@ Existing routes:
 
 - `GET /health`
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
-  `channel`. `kind` is `decision` when an open card exists, else the opencode `agent`
-  name when it is one of `general`, `decision`, `work`, `factory`, else `general`.
+  `channel`. `kind` is `decision` when an open card exists, `factory` when
+  `location.directory` lies under the software-factory workspace
+  (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
+  opencode `agent` name when it is one of `general`, `decision`, `work`, `factory`,
+  else `general`.
   Optional `history=K` (default 0, non-numeric returns 400) adds `messages` (latest K
   oldest-first) to every item. The bridge fetches those histories concurrently (up to 16
   workers) and caches each preview in memory keyed by the session's opencode `updated`
@@ -65,7 +68,8 @@ Existing routes:
 - `DELETE /sessions/<id>`; removes the session and its channel and card files.
 - `GET /sessions/<id>/history?limit=N`; calls
   `/api/session/<id>/message?order=desc&limit=N` (default 50), reverses the newest N
-  messages and returns `{"messages": [{"role","text","time"}]}` oldest first. Assistant text is the join of
+  messages and returns `{"messages": [{"role","text","time"}]}` oldest first; assistant
+  entries include `agent` when opencode provides it. Assistant text is the join of
   `content[].text` for parts with `type == "text"`; other part types are dropped. Errors
   from opencode keep their status.
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body
