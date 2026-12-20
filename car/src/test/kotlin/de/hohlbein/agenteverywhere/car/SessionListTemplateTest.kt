@@ -170,6 +170,23 @@ class SessionListTemplateTest {
         assertEquals(SessionSelection.Ignore, sessionSelection(0, offlineRowCount = 0, hasErrorRow = true))
         assertEquals(SessionSelection.Create, sessionSelection(1, offlineRowCount = 0, hasErrorRow = true))
         assertEquals(SessionSelection.Ignore, sessionSelection(-1, offlineRowCount = 0, hasErrorRow = false))
+
+        assertEquals(
+            SessionSelection.Ignore,
+            sessionSelection(0, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
+        assertEquals(
+            SessionSelection.Retry,
+            sessionSelection(1, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
+        assertEquals(
+            SessionSelection.Create,
+            sessionSelection(2, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
+        assertEquals(
+            SessionSelection.Open(0),
+            sessionSelection(3, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
     }
 
     @Test
@@ -195,11 +212,40 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun reachableHttpErrorKeepsAFailureRow() {
+    fun failedFirstLoadShowsErrorAndRetryInsteadOfTheSpinner() {
+        val state = CarSessionsState().loadStarted()
+            .loadFailed("model unavailable", unreachable = false)
+
+        val template = buildSessionListTemplate(
+            sessions = state.sessions.orEmpty(),
+            loading = state.sessions == null,
+            error = state.error,
+        )
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertFalse(template.isLoading)
+        assertEquals(listOf("model unavailable", "Retry"), titles)
+    }
+
+    @Test
+    fun reachableHttpErrorKeepsAFailureRowAndOffersRetry() {
         val failed = buildSessionListTemplate(emptyList(), error = "model unavailable")
         val titles = failed.singleList!!.items.map { (it as Row).title.toString() }
 
-        assertEquals(listOf("model unavailable"), titles)
+        assertEquals(listOf("model unavailable", "Retry"), titles)
+    }
+
+    @Test
+    fun reloadErrorKeepsTheListAndAddsARetryRow() {
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            error = "model unavailable",
+        )
+        val items = template.singleList!!.items
+        val rowTitles = items.filterIsInstance<Row>().map { it.title.toString() }
+
+        assertEquals(listOf("model unavailable", "Retry", "New session"), rowTitles)
+        assertEquals(1, items.count { it is ConversationItem })
     }
 
     @Test

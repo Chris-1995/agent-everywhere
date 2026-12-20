@@ -124,6 +124,17 @@ class CarSessionsStateTest {
     }
 
     @Test
+    fun reloadFailureKeepsTheLoadedList() {
+        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .loadStarted()
+            .loadFailed("model unavailable", unreachable = false)
+
+        assertEquals(listOf("ses_one"), state.sessions!!.map { it.id })
+        assertEquals("model unavailable", state.error)
+        assertFalse(state.loading)
+    }
+
+    @Test
     fun creationFailureKeepsTheErrorAndAllowsRetry() {
         val failed = CarSessionsState().loadStarted().loaded(listOf(existing))
             .startCreate()

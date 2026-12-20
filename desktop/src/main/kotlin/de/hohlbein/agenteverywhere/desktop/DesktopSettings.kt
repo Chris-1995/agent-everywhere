@@ -60,13 +60,13 @@ class DesktopSettingsStore(
         ).normalized()
     }
 
-    fun save(settings: DesktopSettings) {
+    fun save(settings: DesktopSettings): Result<Unit> {
         val normalized = settings.normalized()
         val properties = Properties().apply {
             setProperty("bridgeUrl", normalized.bridgeUrl)
             setProperty("channel", normalized.channel)
         }
-        runCatching {
+        return runCatching {
             file.parent?.let { Files.createDirectories(it) }
             Files.newBufferedWriter(file).use { properties.store(it, "Agent Everywhere desktop") }
         }

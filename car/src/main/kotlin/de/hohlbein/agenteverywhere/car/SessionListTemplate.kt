@@ -19,20 +19,24 @@ private const val DELETE_TITLE = "Delete session?"
 
 internal sealed interface SessionSelection {
     data object Create : SessionSelection
+    data object Retry : SessionSelection
     data class Open(val index: Int) : SessionSelection
     data object Ignore : SessionSelection
 }
 
-// Maps a list index to the row it points at: status rows and the creation error sit above
-// the New session row, sessions below it.
+// Maps a list index to the row it points at: status rows, the load error with its Retry
+// row and the creation error sit above the New session row, sessions below it.
 internal fun sessionSelection(
     index: Int,
     offlineRowCount: Int,
     hasErrorRow: Boolean,
+    hasLoadErrorRow: Boolean = false,
 ): SessionSelection {
-    val newSessionIndex = offlineRowCount + if (hasErrorRow) 1 else 0
+    val loadErrorRowCount = if (hasLoadErrorRow) 2 else 0
+    val newSessionIndex = offlineRowCount + loadErrorRowCount + if (hasErrorRow) 1 else 0
     return when {
         index < 0 || index < offlineRowCount -> SessionSelection.Ignore
+        hasLoadErrorRow && index == offlineRowCount + 1 -> SessionSelection.Retry
         index == newSessionIndex -> SessionSelection.Create
         index > newSessionIndex -> SessionSelection.Open(index - newSessionIndex - 1)
         else -> SessionSelection.Ignore
@@ -49,6 +53,7 @@ fun buildSessionListTemplate(
     sessions: List<BridgeSession>,
     loading: Boolean = false,
     error: String? = null,
+    onRetry: () -> Unit = {},
     status: ConnectionStatus = ConnectionStatus(),
     creating: Boolean = false,
     createError: String? = null,
@@ -59,22 +64,37 @@ fun buildSessionListTemplate(
 ): ListTemplate {
     if (loading || creating) return loadingTemplate(SESSIONS_TITLE, status, context)
     val offlineRows = statusRows(status)
+    val loadErrorRows = if (error != null && offlineRows.isEmpty()) {
+        reloadErrorRows(error)
+    } else {
+        emptyList()
+    }
+    val hasLoadErrorRow = loadErrorRows.isNotEmpty()
     if (sessions.isEmpty()) {
-        val errorRow = createError?.let { Row.Builder().setTitle(it).build() }
-        val hasNewSessionRow = errorRow != null
+        val createErrorRow = createError?.let { Row.Builder().setTitle(it).build() }
+        val topRows = offlineRows + loadErrorRows + listOfNotNull(createErrorRow)
+        val hasNewSessionRow = createErrorRow != null
         val list = ItemList.Builder()
-        if (hasNewSessionRow) {
+        if (hasNewSessionRow || hasLoadErrorRow) {
             list.setOnSelectedListener { index ->
-                if (sessionSelection(index, offlineRows.size, true) == SessionSelection.Create) {
-                    onCreate()
+                when (
+                    sessionSelection(
+                        index,
+                        offlineRows.size,
+                        hasErrorRow = hasNewSessionRow,
+                        hasLoadErrorRow = hasLoadErrorRow,
+                    )
+                ) {
+                    SessionSelection.Create -> onCreate()
+                    SessionSelection.Retry -> onRetry()
+                    else -> Unit
                 }
             }
         }
-        offlineRows.forEach { list.addItem(it) }
-        if (errorRow != null) {
-            list.addItem(errorRow)
+        topRows.forEach { list.addItem(it) }
+        if (hasNewSessionRow) {
             list.addItem(newSessionRow())
-        } else if (offlineRows.isEmpty()) {
+        } else if (topRows.isEmpty()) {
             list.addItem(Row.Builder().setTitle(error ?: "No sessions").build())
         }
         return ListTemplate.Builder()
@@ -82,18 +102,26 @@ fun buildSessionListTemplate(
             .setSingleList(list.build())
             .build()
     }
-    val errorRow = createError?.let { Row.Builder().setTitle(it).build() }
+    val createErrorRow = createError?.let { Row.Builder().setTitle(it).build() }
+    val topRows = offlineRows + loadErrorRows + listOfNotNull(createErrorRow)
     val list = ItemList.Builder()
         .setOnSelectedListener { index ->
-            when (val selection = sessionSelection(index, offlineRows.size, errorRow != null)) {
+            when (
+                val selection = sessionSelection(
+                    index,
+                    offlineRows.size,
+                    hasErrorRow = createErrorRow != null,
+                    hasLoadErrorRow = hasLoadErrorRow,
+                )
+            ) {
                 SessionSelection.Create -> onCreate()
+                SessionSelection.Retry -> onRetry()
                 is SessionSelection.Open -> sessions.getOrNull(selection.index)?.let(onSelected)
                 SessionSelection.Ignore -> Unit
             }
         }
         .apply {
-            offlineRows.forEach { addItem(it) }
-            if (errorRow != null) addItem(errorRow)
+            topRows.forEach { addItem(it) }
             addItem(newSessionRow())
             sessions.forEach { addItem(conversationItem(it, context, onDelete)) }
         }
@@ -103,6 +131,14 @@ fun buildSessionListTemplate(
         .setSingleList(list)
         .build()
 }
+
+// The Retry row is routed through the list's selection listener: Car App rejects a list
+// that has both a selection listener and a row with its own click listener.
+private fun reloadErrorRows(error: String): List<Row> =
+    listOf(
+        Row.Builder().setTitle(error).build(),
+        Row.Builder().setTitle("Retry").build(),
+    )
 
 fun buildDeleteConfirmationTemplate(
     session: BridgeSession,

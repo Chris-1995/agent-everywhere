@@ -172,6 +172,7 @@ class SessionsScreen(
             sessions = state.sessions.orEmpty(),
             loading = state.sessions == null,
             error = state.error,
+            onRetry = ::reload,
             status = status,
             creating = state.creating,
             createError = state.createError,
