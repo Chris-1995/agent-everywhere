@@ -43,13 +43,19 @@ Every session has one kind: `general`, `decision`, `work` or `factory`.
 The bridge sets `kind` in `GET /sessions`:
 
 1. an open decision card makes the session `decision`;
-2. otherwise the opencode session's `agent` name is used when it is one of the four
+2. a session whose `location.directory` is inside the software-factory workspace
+   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`) is `factory`;
+   software-factory runs use `opencode run` without a session agent;
+3. otherwise the opencode session's `agent` name is used when it is one of the four
    kinds;
-3. unknown or missing values fall back to `general`.
+4. unknown or missing values fall back to `general` (the chat icon).
 
 The Kotlin client maps wire values through `SessionKind.fromWire` and falls back to
 `GENERAL` for unknown or missing values. The kind-to-icon mapping lives in one place,
 `SessionIcons.kt` (`SessionKind.iconRes()`); adding a kind means adding the enum
 entry and its vector drawable there, not editing the list screens. The car session
-list (and chat header) show the icon; the phone session list uses the same
-mapping.
+list (and chat header) show the icon; the phone session list shows the same icon and
+the phone chat header shows it next to the title. Chat history carries the assistant
+message `agent` field when opencode provides it; assistant turns are labelled with
+`messageSenderLabel`, which uses the session kind (a factory runner shows `Factory`)
+before falling back to the agent name or `Agent`.

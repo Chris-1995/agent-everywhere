@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -41,7 +42,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -52,7 +55,10 @@ import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.messageSenderLabel
+import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
 import kotlinx.coroutines.launch
@@ -77,8 +83,18 @@ fun AeChatScreen(
     var loadInFlight by remember(session.id) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    val currentInput by rememberUpdatedState(input)
+    // Plain holder: a fast failed send must see the cleared field before recomposition runs.
+    val draft = remember { InputDraft(input) }
+    draft.value = input
+    val updateInput: (String) -> Unit = { value ->
+        draft.value = value
+        onInputChange(value)
+    }
     val currentOnAssistantAnswer by rememberUpdatedState(onAssistantAnswer)
+    var fieldValue by remember(session.id) {
+        mutableStateOf(TextFieldValue(input, selection = TextRange(input.length)))
+    }
+    fieldValue = composerFieldValue(fieldValue, input)
 
     val load: () -> Unit = {
         if (!loadInFlight) {
@@ -104,8 +120,9 @@ fun AeChatScreen(
         unreachable = state.unreachable,
     ) { load() }
 
-    val ui = remember(revision, loadInFlight, input, page) {
-        phoneChatUi(state, input, page)
+    val messages = remember(state, state.messages) { phoneChatMessages(state) }
+    val ui = remember(state, messages, revision, loadInFlight, input, page) {
+        phoneChatUi(messages, state, input, page)
     }
     val status = ConnectionStatus.of(
         bridgeStatus(
@@ -118,11 +135,11 @@ fun AeChatScreen(
     val send: () -> Unit = {
         if (ui.canSend) {
             val text = input
-            onInputChange("")
+            updateInput("")
             scope.launch {
                 val handled = state.send(text) { revision++ }
                 if (handled && state.error != null) {
-                    onInputChange(restoreFailedSend(text, currentInput))
+                    updateInput(restoreFailedSend(text, draft.value))
                 } else if (handled) {
                     state.messages?.lastOrNull()
                         ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
@@ -157,6 +174,12 @@ fun AeChatScreen(
                     ) {
                         Text("Back", style = AeTheme.type.label)
                     }
+                    Icon(
+                        imageVector = AeIcons.session(session.kind),
+                        contentDescription = session.kind.wire,
+                        modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                        tint = AeTheme.colors.inkMuted,
+                    )
                     if (session.title.isNotBlank()) {
                         Text(
                             session.title,
@@ -197,7 +220,7 @@ fun AeChatScreen(
                                 )
                             }
                         }
-                        items(ui.messages) { message -> AeMessageRow(message) }
+                        items(ui.messages) { message -> AeMessageRow(message, session.kind) }
                         if (ui.waiting) {
                             item { AeWaitingRow() }
                         }
@@ -212,8 +235,11 @@ fun AeChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                 ) {
                     OutlinedTextField(
-                        value = input,
-                        onValueChange = onInputChange,
+                        value = fieldValue,
+                        onValueChange = { newValue ->
+                            fieldValue = newValue
+                            updateInput(newValue.text)
+                        },
                         modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("chat_input"),
                         placeholder = { Text("Message", style = AeTheme.type.body) },
                         shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
@@ -261,6 +287,20 @@ fun AeChatScreen(
     }
 }
 
+/**
+ * Keeps the selection from typing and paste while the text matches the hoisted String.
+ * An external text change (send clearing the field, speech input, failed send restore)
+ * moves the cursor to the end.
+ */
+internal fun composerFieldValue(current: TextFieldValue, input: String): TextFieldValue =
+    if (current.text == input) {
+        current
+    } else {
+        TextFieldValue(input, selection = TextRange(input.length))
+    }
+
+private class InputDraft(var value: String)
+
 @Composable
 private fun AePageLinkRow(onClick: () -> Unit) {
     Surface(
@@ -302,7 +342,7 @@ private fun AeWaitingRow() {
 }
 
 @Composable
-private fun AeMessageRow(message: Message) {
+private fun AeMessageRow(message: Message, kind: SessionKind) {
     val fromUser = message.role == "user"
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -322,7 +362,7 @@ private fun AeMessageRow(message: Message) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (fromUser) "Me" else "Agent",
+                    messageSenderLabel(message.role, message.agent, kind),
                     style = AeTheme.type.caption,
                     color = AeTheme.colors.inkMuted,
                 )

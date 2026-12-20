@@ -29,6 +29,9 @@ STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/shar
 META = STATE / "meta"
 CARDS = STATE / "cards"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
+# Software-factory worktrees live under this root; sessions run there come from
+# `opencode run` with no agent set on the session.
+FACTORY_WORKSPACES = os.environ.get("SOFTWARE_FACTORY_WORKSPACES", "/mnt/oc-storage/factory")
 TIMEOUT = 30
 WAIT_TIMEOUT = 120
 
@@ -91,15 +94,30 @@ def _api(*args: str, body: dict | None = None,
         return status, raw
 
 
-def session_kind(sid: str, session: dict) -> str:
-    """Icon kind for the session list.
+def _in_factory_workspace(session: dict) -> bool:
+    location = session.get("location")
+    if not isinstance(location, dict):
+        return False
+    directory = location.get("directory")
+    if not isinstance(directory, str) or not directory.strip():
+        return False
+    directory = os.path.normpath(directory.strip())
+    root = os.path.normpath(FACTORY_WORKSPACES)
+    return directory == root or directory.startswith(root + os.sep)
 
-    An open decision card makes it "decision". Otherwise the opencode agent name
-    is used when it is one of the four kinds; unknown or missing names fall back
-    to "general".
+
+def session_kind(sid: str, session: dict) -> str:
+    """Icon kind for the session list and chat header.
+
+    An open decision card makes it "decision". Sessions in the software-factory
+    workspace are "factory" (their `opencode run` sessions have no agent). Otherwise
+    the opencode agent name is used when it is one of the four kinds; unknown or
+    missing names fall back to "general".
     """
     if get_card(sid) is not None:
         return "decision"
+    if _in_factory_workspace(session):
+        return "factory"
     agent = session.get("agent")
     if isinstance(agent, str):
         agent = agent.strip().lower()
@@ -231,7 +249,7 @@ def _error_text(response, fallback: str) -> str:
 
 
 def chat_turns(raw: list) -> list[dict]:
-    """User and assistant turns oldest first, only role, text and time."""
+    """User and assistant turns oldest first: role, text, time, assistant agent."""
     turns = []
     for msg in raw:
         if not isinstance(msg, dict):
@@ -248,7 +266,11 @@ def chat_turns(raw: list) -> list[dict]:
                 for part in (msg.get("content") or [])
                 if isinstance(part, dict) and part.get("type") == "text"
             )
-            turns.append({"role": "assistant", "text": text, "time": _message_time(msg)})
+            turn = {"role": "assistant", "text": text, "time": _message_time(msg)}
+            agent = msg.get("agent")
+            if isinstance(agent, str) and agent.strip():
+                turn["agent"] = agent.strip()
+            turns.append(turn)
     return turns
 
 

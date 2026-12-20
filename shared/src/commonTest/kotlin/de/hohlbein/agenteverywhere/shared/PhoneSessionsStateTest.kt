@@ -324,4 +324,21 @@ class PhoneSessionsStateTest {
         assertEquals("Latest answer", latestMessagePreview(messages))
         assertNull(latestMessagePreview(emptyList()))
     }
+
+    @Test
+    fun previewRendersMarkdownAsOnePlainLine() {
+        val messages = listOf(
+            Message(
+                "assistant",
+                "Merged [PR #65](https://github.com/Chris-1995/agent-everywhere/pull/65)\n" +
+                    "into `main` with `app/src/main/MainActivity.kt`",
+                1,
+            ),
+        )
+
+        assertEquals(
+            "Merged PR #65 into main with app/src/main/MainActivity.kt",
+            latestMessagePreview(messages),
+        )
+    }
 }

@@ -58,6 +58,7 @@ class HttpBridgeClient(
                 role = item.optString("role"),
                 text = item.optString("text"),
                 time = item.optLong("time", 0L),
+                agent = optionalString(item, "agent"),
             )
         }
     }

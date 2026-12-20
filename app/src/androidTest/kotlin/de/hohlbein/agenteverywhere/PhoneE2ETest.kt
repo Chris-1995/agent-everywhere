@@ -1,10 +1,15 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -16,7 +21,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -96,6 +103,72 @@ class PhoneE2ETest {
         val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
         assertEquals("Hello bridge", JSONObject(say.body).getString("text"))
         screenshot("03-chat-answer")
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun chat_composer_pastesShortAndLongMultilineText_atCursor() {
+        server.addSession(FakeSession(id = "paste-1", title = "Paste draft"))
+        launchActivity()
+        waitForTag("session_row_paste-1")
+        onNodeWithTag("session_row_paste-1").performClick()
+        waitForTag("chat_input")
+        waitForText("No messages yet")
+        onNodeWithTag("chat_send").assertIsNotEnabled()
+
+        onNodeWithTag("chat_input").performClick()
+        paste("Kurz")
+        onNodeWithTag("chat_input").assertTextContains("Kurz")
+        waitForSelection("chat_input", TextRange(4))
+        onNodeWithTag("chat_send").assertIsEnabled()
+
+        val multiline = (1..8).joinToString("\n") { "Zeile $it mit Text" }
+        onNodeWithTag("chat_input").performTextInputSelection(TextRange(0, 4))
+        paste(multiline)
+        onNodeWithTag("chat_input").assertTextContains("Zeile 1 mit Text", substring = true)
+        onNodeWithTag("chat_input").assertTextContains("Zeile 8 mit Text", substring = true)
+        onNodeWithTag("chat_input").assertIsDisplayed()
+        waitForSelection("chat_input", TextRange(multiline.length))
+        onNodeWithTag("chat_send").assertIsEnabled()
+        screenshot("15-chat-composer-multiline")
+
+        onNodeWithTag("chat_input").performTextInputSelection(TextRange(6))
+        paste("short ")
+        onNodeWithTag("chat_input").assertTextContains("Zeile short 1 mit Text", substring = true)
+        waitForSelection("chat_input", TextRange(6 + "short ".length))
+        onNodeWithTag("chat_send").assertIsEnabled()
+        screenshot("16-chat-composer-inserted")
+    }
+
+    @Test
+    fun markdown_rendersAsPlainText_inPreviewAndChat() {
+        val plain = "Merged PR #65 into main, changed app/src/main/MainActivity.kt and kept build.gradle.kts."
+        server.addSession(
+            FakeSession(
+                id = "markdown-1",
+                title = "Markdown preview",
+                messages = mutableListOf(
+                    FakeMessage(
+                        "assistant",
+                        "Merged [PR #65](https://github.com/Chris-1995/agent-everywhere/pull/65) " +
+                            "into `main`, changed `app/src/main/MainActivity.kt` and kept `build.gradle.kts`.",
+                    ),
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_markdown-1")
+        onNodeWithText(plain).assertIsDisplayed()
+        assertFalse(hasText("](", substring = true))
+        screenshot("15-markdown-preview")
+
+        onNodeWithTag("session_row_markdown-1").performClick()
+        waitForTag("chat_input")
+        waitForText(plain)
+        onNodeWithText(plain).assertIsDisplayed()
+        assertFalse(hasText("`", substring = true))
+        screenshot("16-markdown-chat")
     }
 
     @Test
@@ -204,9 +277,7 @@ class PhoneE2ETest {
             .assertIsDisplayed()
         screenshot("09-delete-dialog")
         onNodeWithTag("delete_cancel").performClick()
-        waitUntil {
-            compose.onAllNodesWithText("Delete session?").fetchSemanticsNodes().isEmpty()
-        }
+        waitUntil { !hasText("Delete session?") }
         assertTrue(server.hasSession("delete-me"))
         assertFalse(server.requests.any { it.method == "DELETE" })
 
@@ -214,9 +285,7 @@ class PhoneE2ETest {
         waitForTag("delete_confirm")
         onNodeWithTag("delete_confirm").performClick()
         waitUntil { !server.hasSession("delete-me") }
-        waitUntil {
-            compose.onAllNodesWithTag("session_row_delete-me").fetchSemanticsNodes().isEmpty()
-        }
+        waitUntil { !hasTag("session_row_delete-me") }
         onNodeWithTag("session_row_keep-me").assertIsDisplayed()
         assertTrue(
             server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" },
@@ -343,23 +412,69 @@ class PhoneE2ETest {
     }
 
     private fun waitForTag(tag: String) {
-        compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
-        }
+        compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
     }
 
     private fun waitForText(text: String) {
+        compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+    }
+
+    private fun paste(text: String) {
+        waitForWindowFocus()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("chat composer paste", text))
+        compose.onNodeWithTag("chat_input").performSemanticsAction(SemanticsActions.PasteText) { it() }
+        compose.waitForIdle()
+    }
+
+    // Android 10+ denies clipboard reads until the app's window has input focus.
+    private fun waitForWindowFocus() {
         compose.waitUntil(timeoutMillis = 15_000) {
-            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            var focused = false
+            scenario?.onActivity { focused = it.hasWindowFocus() }
+            focused
+        }
+    }
+
+    private fun waitForSelection(tag: String, expected: TextRange) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            val nodes = compose.onAllNodesWithTag(tag).fetchSemanticsNodes()
+            nodes.isNotEmpty() &&
+                SemanticsProperties.TextSelectionRange in nodes.first().config &&
+                nodes.first().config[SemanticsProperties.TextSelectionRange] == expected
         }
     }
 
     private fun waitUntilTagEnabled(tag: String) {
         compose.waitUntil(timeoutMillis = 15_000) {
-            val nodes = compose.onAllNodesWithTag(tag).fetchSemanticsNodes()
+            val nodes = try {
+                compose.onAllNodesWithTag(tag).fetchSemanticsNodes()
+            } catch (_: IllegalStateException) {
+                emptyList()
+            }
             nodes.isNotEmpty() && nodes.none { SemanticsProperties.Disabled in it.config }
         }
     }
+
+    // An activity start or onNewIntent delivery briefly leaves no Compose hierarchy attached.
+    // Compose throws IllegalStateException for that moment; treat it as "not there yet" and
+    // let waitUntil retry until the timeout.
+    private fun hasTag(tag: String): Boolean =
+        try {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        } catch (_: IllegalStateException) {
+            false
+        }
+
+    private fun hasText(text: String, substring: Boolean = false): Boolean =
+        try {
+            compose.onAllNodesWithText(text, substring = substring)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        } catch (_: IllegalStateException) {
+            false
+        }
 
     private fun waitUntil(condition: () -> Boolean) {
         compose.waitUntil(timeoutMillis = 15_000, condition = condition)

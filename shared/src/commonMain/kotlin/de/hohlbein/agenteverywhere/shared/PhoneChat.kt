@@ -12,10 +12,23 @@ data class PhoneChatUi(
 )
 
 fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneChatUi =
+    phoneChatUi(phoneChatMessages(state), state, input, page)
+
+/** Converts the history once so callers can remember it across input changes. */
+fun phoneChatMessages(state: ChatState): List<Message> =
+    state.messages.orEmpty()
+        .map { it.copy(text = markdownToPlainText(it.text)) }
+        .filter { it.text.isNotBlank() }
+        .takeLast(CHAT_TURNS)
+
+fun phoneChatUi(
+    messages: List<Message>,
+    state: ChatState,
+    input: String,
+    page: String? = null,
+): PhoneChatUi =
     PhoneChatUi(
-        messages = state.messages.orEmpty()
-            .filter { it.text.isNotBlank() }
-            .takeLast(CHAT_TURNS),
+        messages = messages,
         loading = state.messages == null || state.reloading,
         waiting = state.waiting,
         // An unreachable bridge belongs in the status indicator, not an error row.
@@ -24,6 +37,25 @@ fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneCha
         canSend = !state.loading && input.isNotBlank(),
         page = page?.trim()?.takeIf { it.isNotEmpty() },
     )
+
+/** Sender label shown above a chat message. */
+fun messageSenderLabel(role: String, agent: String?, kind: SessionKind): String {
+    if (role == "user") return "Me"
+    if (kind == SessionKind.FACTORY) return "Factory"
+    val name = agent?.trim()?.lowercase().orEmpty()
+    return when (name) {
+        "factory" -> "Factory"
+        "work" -> "Work"
+        "decision" -> "Decision"
+        "", "general" -> when (kind) {
+            SessionKind.WORK -> "Work"
+            SessionKind.DECISION -> "Decision"
+            SessionKind.FACTORY -> "Factory"
+            SessionKind.GENERAL -> "Agent"
+        }
+        else -> name.substring(0, 1).uppercase() + name.substring(1)
+    }
+}
 
 /** Keeps the failed text when the user typed a draft while the turn was pending. */
 fun restoreFailedSend(failed: String, draft: String): String =
