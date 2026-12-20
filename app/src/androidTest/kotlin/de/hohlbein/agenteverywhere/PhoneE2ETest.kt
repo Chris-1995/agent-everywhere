@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -30,6 +31,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import java.util.concurrent.CountDownLatch
+import kotlin.math.abs
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -275,9 +277,17 @@ class PhoneE2ETest {
         waitForTag("session_delete_delete-me")
         screenshot("09-session-menu")
         onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("delete_dialog")
         waitForText("Delete session?")
+        onNodeWithText("Delete session?").assertIsDisplayed()
         onNodeWithText("\"Temporary session\" and its history will be deleted.")
             .assertIsDisplayed()
+        assertTextInsetFromDialogEdge("Delete session?")
+        assertTextInsetFromDialogEdge("\"Temporary session\" and its history will be deleted.")
+        assertTextWrapsWithoutOverflow("Delete session?")
+        assertTextWrapsWithoutOverflow("\"Temporary session\" and its history will be deleted.")
+        onNodeWithTag("delete_cancel").assertIsDisplayed()
+        onNodeWithTag("delete_confirm").assertIsDisplayed()
         screenshot("09-delete-dialog")
         onNodeWithTag("delete_cancel").performClick()
         waitUntil { !hasText("Delete session?") }
@@ -296,6 +306,47 @@ class PhoneE2ETest {
             server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" },
         )
         screenshot("10-deleted-session")
+    }
+
+    @Test
+    fun deleteDialog_fitsLargerAccessibilityFontScale() {
+        server.addSession(FakeSession(id = "large-font", title = "Large font session"))
+        val previousFontScale = currentFontScale()
+        try {
+            setFontScale(1.5f)
+            launchActivity()
+            waitForFontScale(1.5f)
+            waitForTag("session_row_large-font")
+            onNodeWithTag("session_menu_large-font").performClick()
+            waitForTag("session_delete_large-font")
+            onNodeWithTag("session_delete_large-font").performClick()
+            waitForTag("delete_dialog")
+            waitForText("Delete session?")
+            onNodeWithText("Delete session?").assertIsDisplayed()
+            onNodeWithText("\"Large font session\" and its history will be deleted.")
+                .assertIsDisplayed()
+            assertTextInsetFromDialogEdge("Delete session?")
+            assertTextInsetFromDialogEdge(
+                "\"Large font session\" and its history will be deleted.",
+            )
+            assertTextWrapsWithoutOverflow("Delete session?")
+            assertTextWrapsWithoutOverflow(
+                "\"Large font session\" and its history will be deleted.",
+            )
+            onNodeWithTag("delete_cancel").assertIsDisplayed()
+            onNodeWithTag("delete_confirm").assertIsDisplayed()
+            screenshot("09-delete-dialog-large-font")
+            onNodeWithTag("delete_cancel").performClick()
+            waitUntil { !hasText("Delete session?") }
+        } finally {
+            setFontScale(previousFontScale)
+            try {
+                waitForFontScale(previousFontScale)
+            } catch (_: Throwable) {
+            }
+            scenario?.close()
+            scenario = null
+        }
     }
 
     @Test
@@ -411,9 +462,53 @@ class PhoneE2ETest {
     private fun waitForWindowFocus() {
         compose.waitUntil(timeoutMillis = 15_000) {
             var focused = false
-            scenario?.onActivity { activity -> focused = activity.hasWindowFocus() }
+            try {
+                scenario?.onActivity { activity -> focused = activity.hasWindowFocus() }
+            } catch (_: Exception) {
+            }
             focused
         }
+    }
+
+    private fun setFontScale(scale: Float) {
+        shellCommand("settings put system font_scale $scale")
+    }
+
+    private fun currentFontScale(): Float {
+        var scale: Float? = null
+        try {
+            scenario?.onActivity { activity ->
+                scale = activity.resources.configuration.fontScale
+            }
+        } catch (_: Exception) {
+        }
+        return scale ?: ApplicationProvider.getApplicationContext<Context>()
+            .resources.configuration.fontScale
+    }
+
+    private fun waitForFontScale(expected: Float) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            abs(currentFontScale() - expected) < 0.05f
+        }
+    }
+
+    private fun assertTextInsetFromDialogEdge(text: String) {
+        val dialog = compose.onNodeWithTag("delete_dialog").fetchSemanticsNode().boundsInRoot
+        val node = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+        val inset = 16f * ApplicationProvider.getApplicationContext<Context>()
+            .resources.displayMetrics.density
+        assertTrue("$text starts inside the dialog padding", node.left - dialog.left >= inset)
+        assertTrue("$text ends inside the dialog padding", dialog.right - node.right >= inset)
+    }
+
+    private fun assertTextWrapsWithoutOverflow(text: String) {
+        val node = compose.onNodeWithText(text).fetchSemanticsNode()
+        val results = mutableListOf<TextLayoutResult>()
+        val action = node.config[SemanticsActions.GetTextLayoutResult].action
+        assertTrue("$text has no text layout action", action != null)
+        assertTrue(action!!.invoke(results))
+        assertTrue(results.isNotEmpty())
+        assertFalse("$text overflows its layout bounds", results.first().hasVisualOverflow)
     }
 
     private fun waitForTag(tag: String) {

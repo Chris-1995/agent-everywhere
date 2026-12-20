@@ -89,6 +89,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DesignTokens` spacing/radii); launcher icon is the adaptive icon in
   `mipmap-anydpi-v26` built from the adaptive SVGs, logos are vector drawables under
   `app/src/main/res/drawable/` (wordmark text outlined for VectorDrawable).
+  Material3 `extraLarge` maps to `Radius.Large` (24dp), not `Radius.Full`; full is
+  only for status pills and round icon buttons, so Material3 dialog sheets do not
+  become stadium shapes that clip inset text.
 - `car/CarTheme.kt` converts token colours to day/night `CarColor` and builds
   `CarIcon` from `SessionKind.iconRes()`; session list and chat set the icon. Car
   templates only colour icons/actions, the rest stays with the host.
@@ -372,7 +375,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
   has an overflow icon button (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that
   opens a `DropdownMenu` with the red `Delete` item (test tag `session_delete_<id>`); tapping it
-  asks in an `AlertDialog` before the call (#70). After success the
+  opens a styled `AlertDialog` (test tag `delete_dialog`) before the call (#70, #82). The
+  dialog uses the design tokens: `Radius.Large` shape, `surfaceRaised` container, no
+  tonal elevation, `Space4` outer inset and `widthIn(max = 480.dp)`, title/body in the
+  title/body type styles and `ink`/`inkMuted`, and one full-width action row with
+  `OutlinedButton` Cancel (test tag `delete_cancel`) and a `dangerSoft`/`danger`
+  Button Delete (test tag `delete_confirm`) at `Space3` gap. That replaces the default
+  Material3 full-radius dialog that clipped the leading title letter. After success the
   row is removed and the list reloads, so deleting the only session triggers the existing
   empty-list create rule. A reload requested while a load is in flight is queued and the
   in-flight response is discarded as stale, so a deleted row cannot come back; both
@@ -443,11 +452,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Nine tests cover list/chat/reply, composer short and long multi-line
-  paste with cursor placement, markdown preview/chat, waiting and failed send, decision
-  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
-  notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  session rows and delete, delete confirmation (`delete_dialog`, `delete_cancel`,
+  `delete_confirm`), chat input/send/back and decision options/buttons. Ten tests cover
+  list/chat/reply, composer short and long multi-line paste with cursor placement,
+  markdown preview/chat, waiting and failed send, decision selection/end, delete
+  cancel/confirm, the delete dialog at 1.5x accessibility font scale, empty-list
+  creation, list error/retry and notification/deep-link intents. The dialog checks assert
+  title/body text inset from the dialog edge, the text layout does not overflow, and the
+  confirm/cancel buttons remain visible; the large-font test sets
+  `settings put system font_scale 1.5` through shell, waits for the activity config and
+  restores the previous scale in `finally`. Tests launch the real activity with
+  `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's

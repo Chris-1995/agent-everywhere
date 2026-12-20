@@ -93,7 +93,7 @@ fun AgentEverywhereTheme(
                 small = RoundedCornerShape(DesignTokens.Radius.Small.dp),
                 medium = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
                 large = RoundedCornerShape(DesignTokens.Radius.Large.dp),
-                extraLarge = RoundedCornerShape(DesignTokens.Radius.Full.dp),
+                extraLarge = RoundedCornerShape(DesignTokens.Radius.Large.dp),
             ),
             content = content,
         )

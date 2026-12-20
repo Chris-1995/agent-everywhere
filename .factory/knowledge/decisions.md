@@ -190,3 +190,13 @@ recognition, no cached answers.
   `messageSenderLabel` names assistant turns from session kind, then message agent, then
   `Agent`. Python tests cover null agent, a realistic factory runner payload, a plain
   no-agent chat outside the workspace and an open decision card on a factory session.
+
+- Phone delete confirmation dialog (#82, 2026-12-20): the phone/shared delete dialog is
+  an `AlertDialog` styled from the Agent Everywhere tokens instead of the default
+  Material3 look: `Radius.Large` shape, `surfaceRaised` container, no tonal elevation,
+  `Space4` outer inset, `widthIn(max = 480.dp)`, title/body in the dialog title and body
+  styles with ink/inkMuted, and a weighted action row with `OutlinedButton` Cancel and
+  `dangerSoft`/`danger` Delete at `Space3` gap. Material3 `extraLarge` maps to
+  `Radius.Large`; `Radius.Full` stays reserved for pills and round icon buttons. The
+  phone E2E delete test checks text inset/overflow and keeps the screenshots, plus a
+  test at a 1.5x system font scale that restores the previous scale.
