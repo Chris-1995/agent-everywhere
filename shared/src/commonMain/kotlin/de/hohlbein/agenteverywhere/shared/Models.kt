@@ -12,6 +12,7 @@ data class Message(
     val role: String,
     val text: String,
     val time: Long = 0,
+    val agent: String? = null,
 )
 
 data class Reply(

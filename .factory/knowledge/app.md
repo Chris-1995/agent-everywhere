@@ -251,6 +251,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
   the title, the kind icon from `SessionKind.iconRes()` and `latestMessagePreview`
   (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
+  Chat history entries carry the assistant `agent` (`Message.agent`) when opencode
+  provides it; `messageSenderLabel` labels assistant turns from the session kind
+  (`Factory`, `Work`, `Decision`) then the message agent then `Agent`, and the shared
+  `AeChatScreen` header shows the session kind icon next to the title.
   Creation errors stay in the list state with a Retry action. After creating, the new
   session is added to the list state and opening the chat focuses its input; going back
   reloads the list so the title comes from opencode. The list reloads on return and by
