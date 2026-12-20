@@ -337,12 +337,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the old direct decision route. Notification replies use the same
   `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
   the notification.
-- Phone delete and pull-to-refresh (#83): `PhoneApp` keeps its own `pullRefreshing` flag
-  only for the `PullToRefreshBox` gesture, so automatic reloads (after delete, VPN
-  reconnect or returning from chat/decision) still set `state.loading` and the bridge
-  checking status without showing the pull-to-refresh spinner; the indicator clears when
-  `state.loading` finishes. The affected row shows `Deleting…` (`session_deleting_<id>`)
-  while `deletingSessionId` is set; other row Delete buttons stay disabled.
+- Phone delete and pull-to-refresh (#83): `PhoneSessionsState.refreshing` is set only by
+  `SessionsFlow.load(fromPull = true)` (the `PullToRefreshBox` gesture) and cleared in
+  `loaded`/`loadFailed`/`created`, so automatic reloads (after delete, VPN reconnect or
+  returning from chat/decision) still set `state.loading` and the bridge checking status
+  without showing the pull-to-refresh spinner, and a fast pull completion cannot leave
+  the indicator stuck; a queued pull keeps `refreshing` through the in-flight reload.
+  The affected row shows `Deleting…` (`session_deleting_<id>`) while
+  `deletingSessionId` is set; other row Delete buttons stay disabled. Covered by
+  `SessionsFlowTest.pullRefreshFlagIsSetOnlyForAPullAndClearsOnCompletion` and the
+  phone E2E delete/pull tests (including an ungated fast pull).
 - `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
   `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
   label/hint, marks the option whose id equals `question.recommended` with `Recommended`,

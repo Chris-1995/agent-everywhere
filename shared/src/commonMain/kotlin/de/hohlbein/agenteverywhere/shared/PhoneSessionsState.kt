@@ -6,10 +6,13 @@ package de.hohlbein.agenteverywhere.shared
  * `sessions == null` means the first load has not finished yet. A successful load of an
  * empty list sets [createDirectly], so the screen calls `createSession` once without a
  * title prompt. A failed creation clears [creating] and keeps [createError] for a retry.
+ * [refreshing] is true only for a load started by an explicit pull gesture and clears
+ * when that load finishes, so automatic reloads never show the pull-to-refresh spinner.
  */
 data class PhoneSessionsState(
     val sessions: List<Session>? = null,
     val loading: Boolean = true,
+    val refreshing: Boolean = false,
     val loadError: String? = null,
     val creating: Boolean = false,
     val createError: String? = null,
@@ -32,9 +35,10 @@ data class PhoneSessionsState(
             createError == null &&
             openedSessionId == null
 
-    fun startLoad(): PhoneSessionsState =
+    fun startLoad(fromPull: Boolean = false): PhoneSessionsState =
         copy(
             loading = true,
+            refreshing = refreshing || fromPull,
             loadError = null,
             createError = null,
             deleteError = null,
@@ -44,6 +48,7 @@ data class PhoneSessionsState(
     fun loaded(list: List<Session>): PhoneSessionsState = copy(
         sessions = list,
         loading = false,
+        refreshing = false,
         loadError = null,
         createError = null,
         deleteError = null,
@@ -53,6 +58,7 @@ data class PhoneSessionsState(
 
     fun loadFailed(message: String, unreachable: Boolean = false): PhoneSessionsState = copy(
         loading = false,
+        refreshing = false,
         loaded = false,
         unreachable = unreachable,
         loadError = if (unreachable) null else message,
@@ -69,6 +75,7 @@ data class PhoneSessionsState(
             if (list.any { it.id == session.id }) list else list + session
         },
         loading = false,
+        refreshing = false,
         loadError = null,
         creating = false,
         createError = null,

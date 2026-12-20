@@ -34,13 +34,14 @@ class SessionsFlow(
         onState(next)
     }
 
-    fun load() {
+    fun load(fromPull: Boolean = false) {
         if (loadInFlight) {
             reloadPending = true
+            if (fromPull) update(state.startLoad(fromPull = true))
             return
         }
         loadInFlight = true
-        update(state.startLoad())
+        update(state.startLoad(fromPull = fromPull))
         scope.launch {
             while (true) {
                 val result = withContext(ioDispatcher) {

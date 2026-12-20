@@ -370,6 +370,18 @@ class PhoneE2ETest {
         waitForTag("session_row_pulled-1")
         compose.waitUntil(timeoutMillis = 15_000) { hasTag("pull_refresh_idle") }
         onNodeWithTag("session_row_pull-1").assertIsDisplayed()
+
+        val getsBeforeFastPull = server.requests.count {
+            it.method == "GET" && it.path == "/sessions"
+        }
+        onNodeWithTag("sessions_list").performTouchInput { swipeDown() }
+        waitUntil {
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions"
+            } > getsBeforeFastPull
+        }
+        compose.waitForIdle()
+        assertTrue(hasTag("pull_refresh_idle"))
     }
 
     @Test

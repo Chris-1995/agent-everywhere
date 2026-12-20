@@ -31,8 +31,6 @@ fun PhoneApp(
 ) {
     var state by remember { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember { mutableStateOf(initialSession) }
-    // Only an explicit pull shows the pull-to-refresh indicator; automatic reloads do not.
-    var pullRefreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val flow = remember(client) {
         SessionsFlow(
@@ -53,10 +51,6 @@ fun PhoneApp(
 
     LaunchedEffect(Unit) {
         flow.load()
-    }
-
-    LaunchedEffect(state.loading) {
-        if (!state.loading) pullRefreshing = false
     }
 
     LaunchedEffect(openRequest) {
@@ -89,14 +83,11 @@ fun PhoneApp(
         }
     } else {
         PullToRefreshBox(
-            isRefreshing = pullRefreshing,
-            onRefresh = {
-                pullRefreshing = true
-                flow.load()
-            },
+            isRefreshing = state.refreshing,
+            onRefresh = { flow.load(fromPull = true) },
             modifier = Modifier
                 .fillMaxSize()
-                .testTag(if (pullRefreshing) "pull_refresh_active" else "pull_refresh_idle"),
+                .testTag(if (state.refreshing) "pull_refresh_active" else "pull_refresh_idle"),
         ) {
             AeSessionsScreen(
                 state = state,

@@ -124,6 +124,40 @@ class SessionsFlowTest {
 
         assertEquals(listOf("ses_one"), fake.deleted)
         assertTrue(flow.state.createDirectly)
+        assertFalse(flow.state.refreshing)
+    }
+
+    @Test
+    fun pullRefreshFlagIsSetOnlyForAPullAndClearsOnCompletion() = runBlocking {
+        val pullStarted = CompletableDeferred<Unit>()
+        val releasePull = CompletableDeferred<Unit>()
+        var calls = 0
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = {
+                if (calls++ == 2) {
+                    pullStarted.complete(Unit)
+                    runBlocking { releasePull.await() }
+                }
+                listOf(existing)
+            },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this)
+
+        flow.load()
+        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
+        assertFalse(flow.state.refreshing)
+
+        flow.load()
+        awaitUntil { !flow.state.loading }
+        assertFalse(flow.state.refreshing)
+
+        flow.load(fromPull = true)
+        withTimeout(5_000) { pullStarted.await() }
+        assertTrue(flow.state.refreshing)
+        releasePull.complete(Unit)
+        awaitUntil { !flow.state.loading }
+        assertFalse(flow.state.refreshing)
     }
 
     @Test

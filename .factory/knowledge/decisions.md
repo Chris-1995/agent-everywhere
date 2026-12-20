@@ -164,8 +164,11 @@ recognition, no cached answers.
   when a channel update omits them; no desktop speech pipeline yet.
 
 - Phone delete and pull-to-refresh (#83, 2026-12-20): the pull-to-refresh indicator is
-  tied to an explicit pull gesture in `PhoneApp` (`pullRefreshing`, cleared when the
-  shared `loading` finishes) instead of `state.loading`; `state.loading` still drives the
-  bridge checking status and automatic reloads. Confirming delete shows `Deleting…` on
-  the affected row while the delete runs; other rows' Delete buttons remain disabled.
-  Kept separate from #71 (indicator placement and status pill separation).
+  tied to an explicit pull gesture through `PhoneSessionsState.refreshing`, set by
+  `SessionsFlow.load(fromPull = true)` and cleared in the shared load completion
+  (`loaded`/`loadFailed`/`created`) instead of in a Compose effect on `state.loading`;
+  a fast reload can therefore not leave the spinner stuck, and `state.loading` still
+  drives the bridge checking status and automatic reloads. Confirming delete shows
+  `Deleting…` on the affected row while the delete runs; other rows' Delete buttons
+  remain disabled. Kept separate from #71 (indicator placement and status pill
+  separation).
