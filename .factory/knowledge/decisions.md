@@ -190,6 +190,13 @@ recognition, no cached answers.
   projects remain listable and openable. Covered by Python tests for the create payload,
   the environment override, cross-project listing and the service unit config.
 
+- Phone delete feedback (#83, 2026-12-20): the pull-to-refresh overlay indicator is
+  disabled (#71) and reloads show the content `Reloading sessions` row, so an automatic
+  post-delete reload cannot show a pull-to-refresh spinner. Confirming delete shows
+  `Deleting…` on the affected row while the delete runs and hides its overflow menu;
+  other rows' menus stay disabled. Kept separate from #71 (indicator placement and status
+  pill separation).
+
 - Phone session titles (#75, 2026-12-20): phone session rows and the chat header show no
   title at all while the title is blank, and shared dialogs/notifications never substitute
   `(untitled)` or `Voice session`; `HttpBridgeClient` parses a missing title as blank.

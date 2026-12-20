@@ -393,6 +393,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the old direct decision route. Notification replies use the same
   `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
   the notification.
+- Phone delete feedback (#83): the pull-to-refresh overlay indicator is disabled (#71)
+  and reloads show the content `Reloading sessions` row, so an automatic post-delete
+  reload cannot show a pull-to-refresh spinner. Confirming delete shows `Deleting…`
+  (`session_deleting_<id>`) on the affected row while `deletingSessionId` is set and
+  hides its overflow menu; other rows' menus stay disabled. Covered by the phone E2E
+  delete/pull tests (gated delete and list latches, plus a fast pull).
 - `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
   `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
   label/hint, marks the option whose id equals `question.recommended` with `Recommended`,
@@ -500,17 +506,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
   `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
-  options/buttons. Fifteen tests cover list/chat/reply, initial load showing one
+  options/buttons. Seventeen tests cover list/chat/reply, initial load showing one
   indeterminate spinner with the header and `VPN offline` status pill visible (with a
   `sessionListGate` on `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh
   gesture showing the `sessions_reloading` row while its `GET /sessions` is in flight,
   composer short and long multi-line paste with cursor placement, markdown preview/chat,
   waiting and failed send, decision selection/end, delete cancel/confirm, the delete
-  dialog at 1.5x accessibility font scale, empty-list creation, list error/retry, reload
-  indicator bounds and status-pill separation (exactly one progress node between header
-  and `+ New Session`), bridge offline without a reload indicator, a gated history that
-  keeps the header and rows visible before previews arrive, and notification/deep-link
-  intents. The dialog
+  dialog at 1.5x accessibility font scale, the delete row's `Deleting…` state and the
+  content reload row after the delete (gated `FakeBridgeServer` delete/list latches) with
+  a deliberate pull gesture showing the same content row, empty-list creation, list
+  error/retry, reload indicator bounds and status-pill separation (exactly one progress
+  node between header and `+ New Session`), bridge offline without a reload indicator, a
+  gated history that keeps the header and rows visible before previews arrive, and
+  notification/deep-link intents. The dialog
   checks assert the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding,
   `Space4` inset, `Space3` button gap) and `aeShapes().extraLarge` directly, measure
   title/body/action bounds against the tagged Surface using values derived from
