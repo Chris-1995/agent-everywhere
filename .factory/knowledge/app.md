@@ -51,19 +51,30 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `HttpURLConnection` and `org.json` (dependency `org.json:json:20240303`), the
   `Dispatchers.IO` actual, and from #53 the shared Compose UI source set under
   `shared/ui/`; `androidUnitTest` and `desktopTest` also declare `org.json`.
-  timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
+  timeout 5 s connect / 30 s read (including `say`, which the bridge answers promptly),
   calls `GET /sessions?limit=N`, `POST /sessions` with `{"title", "agent"}` plus non-null
   `channel` and `device`, `GET /sessions/<id>/history?limit=N`,
   `POST /sessions/<id>/say` with `{"text": text}` unchanged, `GET /sessions/<id>/card` and
   `POST /sessions/<id>/decision`. `createSession` parses `id`; invalid JSON and a missing or
   blank id throw `BridgeResponseException`, and all non-2xx responses including 404 keep the
-  bridge `error` text. `say` parses `answer`, `time` and `user`; a non-2xx
+  bridge `error` text. `say` parses `answer`, `time` and `user`; when the bridge returns
+  202 `pending` with a `turn` id it polls `GET /sessions/<id>/turn?turn=<id>` every 1 s
+  until the done response, so short and multi-minute turns share the same `Reply` path
+  and `ChatState`/notification-reply callers are unchanged. A transport `IOException`
+  during a poll is retried up to 10 times at 1 s intervals so a brief tailnet drop or
+  bridge restart resumes the same turn; a non-2xx response still ends the wait at once. A non-2xx
   `error` field becomes the `BridgeResponseException` message (with its HTTP `status`); a 404
   from card or decision returns `null` (closed/missing card), other non-2xx throws
   `BridgeResponseException`; transport failures stay `IOException`. `isBridgeUnreachable()`
   in shared `BridgeClient.kt` treats everything except `BridgeResponseException` as
-  unreachable. `sessionsWithMessages` fills each session with its latest history messages
-  and falls back to an empty list on error.
+  unreachable; invalid JSON on any response maps to `BridgeResponseException(200, ...)`.
+  `HttpBridgeClient.sessions` parses `id`, `title`, `kind` and `page`; the phone and
+  desktop `SessionsFlow` load the list first and then each row's `history` in parallel
+  for the preview, while `sessionsWithMessages` (car) maps `sessions` plus a `history`
+  call per session.
+  `BridgeClient.syncChannel(sessionId, channel)` updates the channel card on
+  `ioDispatcher` and ignores failures; phone chat, phone decision and the car chat and
+  decision screens call it when they open a session.
 - `androidMain` keeps the Android-only pieces: `SessionIcons.kt`, `StatusIcons.kt` and
   `VpnWatcher.kt`.
 - Shared unit tests live in `shared/src/commonTest/kotlin/...` and
@@ -89,6 +100,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DesignTokens` spacing/radii); launcher icon is the adaptive icon in
   `mipmap-anydpi-v26` built from the adaptive SVGs, logos are vector drawables under
   `app/src/main/res/drawable/` (wordmark text outlined for VectorDrawable).
+  Material3 `extraLarge` maps to `Radius.Large` (24dp), not `Radius.Full`; full is
+  only for status pills and round icon buttons, so Material3 dialog sheets do not
+  become stadium shapes that clip inset text.
 - `car/CarTheme.kt` converts token colours to day/night `CarColor` and builds
   `CarIcon` from `SessionKind.iconRes()`; session list and chat set the icon. Car
   templates only colour icons/actions, the rest stays with the host.
@@ -114,7 +128,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   is added to the list and its chat is pushed; returning to the list reloads it so the
   opencode title appears. A successful load of an empty list creates directly once, like
   the phone; a creation error shows as a row and keeps the `New session` row usable for a
-  retry.
+  retry. `CarSessionsState.loadFailed` keeps the loaded list and turns a first-load null
+  into an empty list, so a failed first load shows the error row instead of the loading
+  spinner; `buildSessionListTemplate` shows the load error plus a clickable `Retry` row
+  (reload) when the bridge is reachable.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
   `error`, `loading`, loads `history(session.id, limit = 5)` and trims it to the latest five
   messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
@@ -139,16 +156,21 @@ Application ID: `de.hohlbein.agenteverywhere`.
   states and `chatCallback` pass-through.
 - Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message,
   time)`) is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient`
-  parses `answer`, `time` and `user`, uses a 130 s read timeout (bridge waits up to 120 s)
-  and turns a non-2xx `error` field into the `IOException` message.
+  parses `answer`, `time` and `user`, polls `/sessions/<id>/turn?turn=<id>` on a 202
+  `pending` reply, uses the 30 s read timeout and turns a non-2xx `error` field into the
+  `IOException` message.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`).
   `buildSessionListTemplate` takes sessions, `loading`, an optional error text, `status`,
   `creating`, `createError`, `onCreate` and `onSelected`: it shows the loading template
   while loading or creating, offline status rows, an error row for a failed load, a
   creation-error row, the `New session` row, then one `ConversationItem` per session.
-  A blank title displays as `(untitled)` (as in chat); previews take up to five non-blank
-  messages, otherwise one `No messages yet`. Unit test
+  A blank title stays empty (also in the chat header and notifications, no `(untitled)`
+  placeholder); previews take up to five non-blank messages, otherwise one `No messages
+  yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
+  its title and sets `Action.BACK` as start header action, and the delete confirmation
+  skips the session title row; `ChatTemplateTest` covers blank headers for loading and
+  loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (direct create only after an empty successful load, fixed car create values, error
   rows, retry, created-session dedupe, clearing `unreachable` after a successful create)
@@ -191,8 +213,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `NotificationReplyTest.kt` covers exact text pass-through, ignored empty replies,
   notification callback pass-through, and send/notification failures not escaping.
   `receiveReply` uses `receiveNotificationReply`, which wraps send plus notification
-  post in `runCatching`, and calls `stopSelf(startId)` in `finally`, so a bridge failure
-  neither crashes the process nor leaves the service started. `app` declares
+  post in `runCatching`, calls an `onFailure(replyText, error)` hook on failure and
+  `stopSelf(startId)` in `finally`. The service posts a failure notification
+  (`postReplyFailureNotification`, reply text plus `Not sent: <error>` and the reply
+  action) so a failed reply stays visible. `NotificationReplyService.bridgeUrl` is a
+  volatile holder; `MainActivity` sets it from the debug `bridge_url` extra (default
+  otherwise) so notification replies talk to the fake bridge in debug builds, and an
+  `onNewIntent` without `bridge_url` (a notification deep link) leaves the holder
+  unchanged. `app` declares
   `POST_NOTIFICATIONS`; `MainActivity` requests it at runtime on API 33+ before showing
   the decision page; `car` depends on `androidx.core:core:1.15.0`.
 - Decisions: selecting a `SessionKind.DECISION` session pushes `DecisionScreen`; other
@@ -243,26 +271,47 @@ Application ID: `de.hohlbein.agenteverywhere`.
 ## Phone (Compose Multiplatform)
 
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
-  `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
-  `client.sessionsWithMessages(limit = 10, historyLimit = 5)` like the car; with an empty
+  `session_id` extra is present, otherwise the decision page. `PhoneApp` uses
+  `SessionsFlow`: it loads `client.sessions(limit = 10)` first and publishes the rows, then
+  fetches each session's `client.history(id, limit = 5)` in parallel and fills the preview
+  through `PhoneSessionsState.messagesLoaded` (a failed history leaves the row empty, no
+  load error; a reload invalidates earlier history results by generation). With an empty
   list it immediately calls `client.createSession(title = "", channel = "phone")` (no
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
-  the title, the kind icon from `SessionKind.iconRes()` and `latestMessagePreview`
+  the title only when it is non-blank (no `(untitled)` placeholder; blank stays an empty
+  title, also in the chat header and the shared delete dialog), the kind icon from
+  `SessionKind.iconRes()` and `latestMessagePreview`
   (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
   Chat history entries carry the assistant `agent` (`Message.agent`) when opencode
   provides it; `messageSenderLabel` labels assistant turns from the session kind
   (`Factory`, `Work`, `Decision`) then the message agent then `Agent`, and the shared
   `AeChatScreen` header shows the session kind icon next to the title.
   Creation errors stay in the list state with a Retry action. After creating, the new
-  session is added to the list state and opening the chat focuses its input; going back
-  reloads the list so the title comes from opencode. The list reloads on return and by
-  pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
+  session is added to the list state with a blank title and opening the chat focuses its
+  input; going back reloads the list so the content title comes from opencode (or the
+  bridge's first-message fallback). Phone notifications pass the session title through
+  without a placeholder. The list reloads on return and by pull-to-refresh
+  (`PullToRefreshBox`). The initial load shows only the centered spinner
+  (`sessions_loading`) while the header and status stay visible; the `PullToRefreshBox`
+  overlay indicator is disabled, and the pull gesture still triggers a reload whose
+  `Reloading sessions` row (`sessions_reloading`) shows in the content column. The E2E
+  helpers count progress nodes equal to `ProgressBarRangeInfo.Indeterminate`
+  (`current = 0f`, `range = 0f..0f`; not `NaN`); the initial-load test asserts exactly one
+  indeterminate spinner plus the `Sessions` header and the `VPN offline` status pill (the
+  emulator has no VPN transport and the header shows both offline pills), and the pull
+  test asserts the `sessions_reloading` row and one indeterminate spinner while its
+  `GET /sessions` is in flight and none after. A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
   An empty list that failed to reload shows `loadError` with Retry for the load, and a
-  reload in progress shows a spinner instead of `Creating session`. `DecisionPage` takes an optional `onBack` for the
+  reload in progress shows a spinner instead of `Creating session`. A list reload with
+  existing rows disables the `PullToRefreshBox` overlay indicator and shows one
+  `Reloading sessions` row (`sessions_reloading`) in the content column between the
+  header (`sessions_header`) and the list, so it cannot cover `+ New Session`; the
+  `Bridge checking` pill renders its label (not only the pulsing icon) to stay distinct
+  from the reload spinner. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
@@ -344,6 +393,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the old direct decision route. Notification replies use the same
   `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
   the notification.
+- Phone delete feedback (#83): the pull-to-refresh overlay indicator is disabled (#71)
+  and reloads show the content `Reloading sessions` row, so an automatic post-delete
+  reload cannot show a pull-to-refresh spinner. Confirming delete shows `Deleting…`
+  (`session_deleting_<id>`) on the affected row while `deletingSessionId` is set and
+  hides its overflow menu; other rows' menus stay disabled. Covered by the phone E2E
+  delete/pull tests (gated delete and list latches, plus a fast pull).
 - `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
   `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
   label/hint, marks the option whose id equals `question.recommended` with `Recommended`,
@@ -362,7 +417,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `BridgeResponseException` and transport failures to `IOException`.
 - Phone: `PhoneSessionsState` holds `pendingDeleteId` / `deletingSessionId` / `deleteError`
   (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
-  has a `Delete` button; tapping asks in an `AlertDialog` before the call. After success the
+  has an overflow icon button (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that
+  opens a `DropdownMenu` with the red `Delete` item (test tag `session_delete_<id>`); tapping it
+  opens `AeDeleteSessionDialog` in `AeDeleteDialog.kt` (test tag `delete_dialog`) before
+  the call (#70, #82). It is a `BasicAlertDialog` around its own `Surface`, styled from
+  `AeDeleteDialogStyle`: `Radius.Large` shape, `surfaceRaised` container, no tonal
+  elevation, `Space4` horizontal window inset and `widthIn(max = 480.dp)`, `Space6`
+  content padding, title/body in the title/body type styles and `ink`/`inkMuted`, and
+  one full-width action row with `OutlinedButton` Cancel (test tag `delete_cancel`) and
+  a `dangerSoft`/`danger` Button Delete (test tag `delete_confirm`) at `Space3` gap.
+  Title and body carry tags `delete_title` and `delete_body`. That replaces the default
+  Material3 full-radius dialog that clipped the leading title letter. After success the
   row is removed and the list reloads, so deleting the only session triggers the existing
   empty-list create rule. A reload requested while a load is in flight is queued and the
   in-flight response is discarded as stale, so a deleted row cannot come back; both
@@ -384,18 +449,21 @@ Application ID: `de.hohlbein.agenteverywhere`.
   bridge client through `jvmCommonMain`.
 - Shared Compose source set (`shared/src/jvmCommonMain/kotlin/de/hohlbein/agenteverywhere/
   shared/ui/`, Compose deps only in `jvmCommonMain`) holds the neutral screens both
-  renderers call: `AgentEverywhereTheme` / `AeTheme`, `AeIcons`, `AeStatusIndicators`,
-  `AeSessionsScreen`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
+  renderers call: `AgentEverywhereTheme` / `AeTheme` / `aeShapes`, `AeIcons`,
+  `AeStatusIndicators`, `AeSessionsScreen`, `AeDeleteSessionDialog` /
+  `AeDeleteDialogStyle`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
   `AeCenteredMessage`, `AeErrorRow`, `rememberReconnect` and `formatTime`. `app` and
   `desktop` keep only platform wrappers: Android speech/mic, WebView page overlay,
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
   `desktop` passes `vpnConnected = true`. The shared screens use the shared design
   tokens, session/status vector icons and chat/decision state.
-- Shared flows in `commonMain`: `SessionsFlow` owns load (including the queued-reload
+- Shared flows in `commonMain`: `SessionsFlow` owns load (sessions first, then parallel
+  histories with the load generation discarding stale responses, plus the queued-reload
   stale-response loop), create (empty-list direct create with channel/device) and
   delete confirmation for both phone and desktop; `DecisionPageFlow` owns card load,
   selection and send, including reachability and failed-send recovery.
-  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths.
+  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths,
+  including sessions visible before gated histories finish and failed histories.
 - The desktop app has the session list (new session, preview, kind icon, reload,
   delete confirmation, empty-list direct create), chat (history, send, waiting spinner,
   errors, ready to retry a failed send), decision page (questions, options, hints,
@@ -405,7 +473,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `$XDG_CONFIG_HOME/agent-everywhere/desktop.properties` (fallback
   `~/.config/agent-everywhere/desktop.properties`); blank URL, a URL without an
   `http`/`https` scheme and host (for example `https://`) and unknown channel fall
-  back to defaults. `createSession` gets the chosen channel and `device = "desktop"`,
+  back to defaults. `DesktopSettingsStore.save` returns `Result<Unit>`; the settings
+  screen shows `saveError` and stays open when saving fails. `createSession` gets the chosen channel and `device = "desktop"`,
   and opening a session calls `BridgeClient.setChannel` (`POST /sessions/<id>/channel`;
   default no-op for clients that do not need it). The bridge preserves a stored
   `device` and `feature` when a channel update omits those keys (`bridge.py`
@@ -429,15 +498,34 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Android or desktop Gradle build is possible.
 - Phone E2E: `app/src/androidTest/.../PhoneE2ETest.kt` drives the real `MainActivity`,
   `HttpBridgeClient` and the shared `Ae*` Compose screens against loopback
-  `FakeBridgeServer` (sessions, history, create, say, card, decision, delete). Debug
+  `FakeBridgeServer` (sessions, history, create, say, card, decision, delete, channel). Debug
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
+  Debug builds also accept `MainActivity.EXTRA_VPN_CONNECTED` (`vpn_connected`) to pin
+  the VPN status in E2E status-pill checks.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Nine tests cover list/chat/reply, composer short and long multi-line
-  paste with cursor placement, markdown preview/chat, waiting and failed send, decision
-  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
-  notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
+  `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
+  options/buttons. Seventeen tests cover list/chat/reply, initial load showing one
+  indeterminate spinner with the header and `VPN offline` status pill visible (with a
+  `sessionListGate` on `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh
+  gesture showing the `sessions_reloading` row while its `GET /sessions` is in flight,
+  composer short and long multi-line paste with cursor placement, markdown preview/chat,
+  waiting and failed send, decision selection/end, delete cancel/confirm, the delete
+  dialog at 1.5x accessibility font scale, the delete row's `Deleting…` state and the
+  content reload row after the delete (gated `FakeBridgeServer` delete/list latches) with
+  a deliberate pull gesture showing the same content row, empty-list creation, list
+  error/retry, reload indicator bounds and status-pill separation (exactly one progress
+  node between header and `+ New Session`), bridge offline without a reload indicator, a
+  gated history that keeps the header and rows visible before previews arrive, and
+  notification/deep-link intents. The dialog
+  checks assert the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding,
+  `Space4` inset, `Space3` button gap) and `aeShapes().extraLarge` directly, measure
+  title/body/action bounds against the tagged Surface using values derived from
+  `DesignTokens`, and check the text layout contains every character inside its node with
+  no visual overflow; the large-font test sets `settings put system font_scale 1.5`
+  through shell, reads the value back to confirm the write, and reports a failed restore
+  as a test failure. Tests launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
@@ -449,8 +537,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   secrets exist; `android.injected.testOnly=false` lets the test APK install over ADB on
   MIUI. It is a required check on `main`. Fixed after the 2026-12-19 Poco pass:
   safe-drawing/status-bar insets, keyboard resize instead of pan, and transparent themed
-  system bars. Still open in issues #69-#71: slow initial load,
-  dominant row Delete action and overlapping reload indicator.
+  system bars. The list findings from #69, #70 and #71 are fixed.
 - Checks: no Gradle or Android SDK on the Pi, so Kotlin code and Compose UI are verified by
   the CI workflow (compile plus shared/car unit tests) and not locally; only Python checks
   run on the Pi.
@@ -495,3 +582,33 @@ Application ID: `de.hohlbein.agenteverywhere`.
   debugging, `adb forward tcp:5277 tcp:5277`, then
   `$ANDROID_SDK/extras/google/auto/desktop-head-unit`. On Linux add `libc++1`, `libc++abi1`
   and glibc 2.32 or later.
+
+## Bridge audit changes (#73)
+
+- `GET /sessions` looks up blank-title histories for the title fallback in a parallel
+  pool (up to 5 workers) instead of one sequential loop; the response keeps the
+  `id`/`title`/`agent`/`kind`/`updated`/`channel` fields and the phone/desktop list still
+  loads previews per row through `history`. The phone E2E `FakeBridgeServer` has a
+  channel branch that records and returns `POST /sessions/<id>/channel`; the phone E2E
+  test asserts the channel POST when a chat opens.
+- `HttpBridgeClient` wraps every JSON parse (`sessions`, `history`, `say`, `card`,
+  `decision`, `createSession`) in `BridgeResponseException(200, ...)`, so broken or
+  truncated JSON is a bad response rather than `Bridge offline`.
+- Phone chat/decision and car chat/decision call the shared suspend `syncChannel`
+  (`BridgeClient.kt`, ignores errors) on open: `"phone"` from app screens, `"car"` from
+  car screens. Desktop continues to call `setChannel` itself.
+- Car `CarSessionsState.loadFailed` keeps the previous list and sets a failed first load
+  to an empty list (no permanent spinner); `buildSessionListTemplate` takes `onRetry` and
+  renders an error row plus a clickable `Retry` row when a reload fails (suppressed while
+  the bridge status already shows offline).
+- Notification replies: `receiveNotificationReply` takes an `onFailure(replyText, error)`
+  callback; `NotificationReplyService` posts a `MessagingStyle` failure notification
+  (`buildReplyFailureNotification` / `postReplyFailureNotification`) showing the unsent
+  text and error with the reply action still available. `NotificationReplyService.bridgeUrl`
+  is a volatile companion holder that `MainActivity` sets from the debug `bridge_url`
+  extra and leaves unchanged on an `onNewIntent` without it; debug notification replies
+  therefore hit the fake bridge.
+- `DesktopSettingsStore.save` returns `Result<Unit>`; `DesktopSettingsScreen` shows
+  `saveError` and `DesktopApp` keeps the settings screen open on failure.
+- README state table no longer lists car notifications, decision list and status as in
+  progress.

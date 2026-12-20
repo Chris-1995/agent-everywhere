@@ -199,11 +199,18 @@ class PhoneSessionsStateTest {
     }
 
     @Test
-    fun loadedListKeepsTheOpencodeTitle() {
-        val state = PhoneSessionsState().loaded(listOf(Session("ses_one", "Treadmill question")))
+    fun loadedListKeepsTheOpencodeTitleAndBlankTitleStaysEmpty() {
+        val state = PhoneSessionsState().loaded(
+            listOf(
+                Session("ses_one", "Treadmill question"),
+                Session("ses_blank", ""),
+            ),
+        )
 
         assertEquals("Treadmill question", state.find("ses_one")!!.title)
+        assertEquals("", state.find("ses_blank")!!.title)
         assertFalse(state.sessions!!.any { it.title == "Voice session" })
+        assertFalse(state.sessions!!.any { it.title == "(untitled)" })
     }
 
     @Test
@@ -226,6 +233,30 @@ class PhoneSessionsStateTest {
         assertEquals(SessionKind.WORK, state.sessions!!.last().kind)
         assertEquals("Last night works", latestMessagePreview(decision.messages))
         assertNull(latestMessagePreview(work.messages))
+    }
+
+    @Test
+    fun messagesLoadedFillsOnlyTheMatchingSessionPreview() {
+        val other = Session("ses_two", "Park")
+        val loaded = PhoneSessionsState().loaded(listOf(existing, other))
+        val messages = listOf(Message("assistant", "Latest answer", 2))
+
+        val updated = loaded.messagesLoaded("ses_one", messages)
+
+        assertEquals(messages, updated.sessions!!.first().messages)
+        assertEquals(emptyList(), updated.sessions!!.last().messages)
+        assertEquals(loaded, loaded.messagesLoaded("ses_one", emptyList()))
+    }
+
+    @Test
+    fun reloadKeepsThePreviousPreviewUntilTheHistoryArrives() {
+        val message = Message("assistant", "Latest answer", 2)
+        val loaded = PhoneSessionsState().loaded(listOf(existing))
+            .messagesLoaded("ses_one", listOf(message))
+
+        val reloaded = loaded.loaded(listOf(existing))
+
+        assertEquals(listOf(message), reloaded.find("ses_one")!!.messages)
     }
 
     @Test

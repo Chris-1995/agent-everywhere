@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,7 @@ import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.PageOverlayState
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.ui.AeChatScreen
 import de.hohlbein.agenteverywhere.shared.ui.AeTheme
 import java.util.Locale
@@ -77,6 +79,10 @@ fun PhoneChatScreen(
 
     BackHandler(enabled = !overlay.isOpen, onBack = onBack)
 
+    LaunchedEffect(session.id) {
+        client.syncChannel(session.id, "phone")
+    }
+
     AeChatScreen(
         session = session,
         client = client,
@@ -98,7 +104,7 @@ fun PhoneChatScreen(
             postAnswerNotification(
                 context,
                 session.id,
-                session.title.ifBlank { "(untitled)" },
+                session.title,
                 answer,
                 session.kind,
             )

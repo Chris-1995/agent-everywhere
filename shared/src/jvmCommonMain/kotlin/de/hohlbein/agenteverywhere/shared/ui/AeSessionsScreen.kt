@@ -17,13 +17,18 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -53,38 +58,10 @@ fun AeSessionsScreen(
 ) {
     val pendingDelete = state.find(state.pendingDeleteId)
     if (pendingDelete != null) {
-        AlertDialog(
-            onDismissRequest = onCancelDelete,
-            title = {
-                Text(
-                    "Delete session?",
-                    style = AeTheme.type.title,
-                    color = AeTheme.colors.ink,
-                )
-            },
-            text = {
-                Text(
-                    "\"${pendingDelete.title.ifBlank { "(untitled)" }}\" and its history will be deleted.",
-                    style = AeTheme.type.body,
-                    color = AeTheme.colors.inkMuted,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = onConfirmDelete,
-                    modifier = Modifier.testTag("delete_confirm"),
-                ) {
-                    Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = onCancelDelete,
-                    modifier = Modifier.testTag("delete_cancel"),
-                ) {
-                    Text("Cancel", style = AeTheme.type.label)
-                }
-            },
+        AeDeleteSessionDialog(
+            sessionTitle = pendingDelete.title,
+            onCancel = onCancelDelete,
+            onConfirm = onConfirmDelete,
         )
     }
     val status = ConnectionStatus.of(
@@ -112,7 +89,7 @@ fun AeSessionsScreen(
                 ) {
                     Text(
                         "Sessions",
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag("sessions_header"),
                         style = AeTheme.type.title,
                         color = AeTheme.colors.ink,
                     )
@@ -143,7 +120,9 @@ fun AeSessionsScreen(
                                 AePrimaryButton(label = "Retry", onClick = onRetryLoad)
                             }
                         } else {
-                            AeCenteredMessage { CircularProgressIndicator() }
+                            AeCenteredMessage {
+                                CircularProgressIndicator(modifier = Modifier.testTag("sessions_loading"))
+                            }
                         }
                     } else if (state.creating) {
                         AeCreatingMessage()
@@ -181,13 +160,18 @@ fun AeSessionsScreen(
                         } else if (state.createDirectly) {
                             AeCreatingMessage()
                         } else {
-                            AeCenteredMessage { CircularProgressIndicator() }
+                            AeCenteredMessage {
+                                CircularProgressIndicator(modifier = Modifier.testTag("sessions_loading"))
+                            }
                         }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
                         ) {
+                            if (state.loading) {
+                                AeReloadRow()
+                            }
                             loadError?.let { error ->
                                 AeErrorRow(message = error, onAction = onRetryLoad)
                             }
@@ -202,7 +186,10 @@ fun AeSessionsScreen(
                                 )
                             }
                             LazyColumn(
-                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .testTag("sessions_list"),
                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                             ) {
                                 item {
@@ -211,7 +198,8 @@ fun AeSessionsScreen(
                                 items(sessions, key = { it.id }) { session ->
                                     AeSessionRow(
                                         session = session,
-                                        deleting = state.deletingSessionId != null,
+                                        deleting = state.deletingSessionId == session.id,
+                                        deleteEnabled = state.deletingSessionId == null,
                                         onClick = { onOpen(session) },
                                         onDelete = { onRequestDelete(session) },
                                     )
@@ -222,6 +210,26 @@ fun AeSessionsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AeReloadRow() {
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("sessions_reloading"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
+            color = AeTheme.colors.primary,
+            strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
+        )
+        Text(
+            "Reloading sessions",
+            style = AeTheme.type.caption,
+            color = AeTheme.colors.inkMuted,
+        )
     }
 }
 
@@ -268,9 +276,11 @@ private fun AeNewSessionRow(onClick: () -> Unit) {
 private fun AeSessionRow(
     session: Session,
     deleting: Boolean,
+    deleteEnabled: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -298,13 +308,15 @@ private fun AeSessionRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
             ) {
-                Text(
-                    session.title.ifBlank { "(untitled)" },
-                    style = AeTheme.type.label,
-                    color = AeTheme.colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (session.title.isNotBlank()) {
+                    Text(
+                        session.title,
+                        style = AeTheme.type.label,
+                        color = AeTheme.colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     latestMessagePreview(session.messages) ?: NO_MESSAGES_PREVIEW,
                     style = AeTheme.type.caption,
@@ -313,12 +325,47 @@ private fun AeSessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("session_delete_${session.id}"),
-                enabled = !deleting,
-            ) {
-                Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
+            if (deleting) {
+                Text(
+                    "Deleting…",
+                    modifier = Modifier.testTag("session_deleting_${session.id}"),
+                    style = AeTheme.type.label,
+                    color = AeTheme.colors.inkMuted,
+                )
+            } else {
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.testTag("session_menu_${session.id}"),
+                        enabled = deleteEnabled && !deleting,
+                    ) {
+                        Icon(
+                            imageVector = AeIcons.Overflow,
+                            contentDescription = "More actions",
+                            modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                            tint = AeTheme.colors.inkMuted,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Delete",
+                                    style = AeTheme.type.label,
+                                    color = AeTheme.colors.danger,
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                            modifier = Modifier.testTag("session_delete_${session.id}"),
+                        )
+                    }
+                }
             }
         }
     }

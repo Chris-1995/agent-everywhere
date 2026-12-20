@@ -1,12 +1,17 @@
+import contextlib
 import gzip
 import importlib.util
+import io
 import json
 import os
 import re
+import shlex
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -181,10 +186,7 @@ class BridgeHttpTest(unittest.TestCase):
             "accepted": True,
             "answer": "Hi there",
             "time": 2000,
-            "user": {"text": "[context card channel: car | inputs: microphone:narrowband"
-                             " | outputs: speaker | rules: at most two sentences;"
-                             " no lists, no tables; ask only when needed]\n\nhello",
-                     "time": 1000},
+            "user": {"text": "hello", "time": 1000},
         })
         self.assertIn("/api/session/ses_x/prompt", seen[0][0])
         self.assertIn("[context card channel: car", json.loads(seen[0][0][-1])["text"])
@@ -192,6 +194,37 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(seen[1][0][3], "/api/experimental/session/ses_x/wait")
         self.assertGreaterEqual(seen[1][1], 120)
         self.assertEqual(seen[2][0][3], "/api/session/ses_x/message?order=asc&limit=50")
+
+    def test_history_strips_context_card_from_user_text(self):
+        history = {"data": [
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+             "content": [{"type": "text", "text": "Hi"}]},
+            {"id": "msg_u", "type": "user", "time": {"created": 1000},
+             "text": "[context card channel: car | inputs: microphone]\n\nhello"},
+        ]}
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["messages"][0], {
+            "role": "user", "text": "hello", "time": 1000,
+        })
+
+    def test_turn_answer_does_not_fall_back_to_older_messages(self):
+        raw = [
+            {"id": "msg_idle_old", "type": "idle", "outcome": "failed",
+             "time": {"created": 500}, "error": {"message": "old failure"}},
+            {"id": "msg_u", "type": "user", "text": "hello"},
+            {"id": "msg_a", "type": "assistant",
+             "content": [{"type": "text", "text": "Fresh"}]},
+        ]
+        answer, failure, time = self.bridge.turn_answer(raw, None, "msg_u")
+        self.assertEqual(answer, "Fresh")
+        self.assertIsNone(failure)
+        self.assertIsNone(time)
 
     def test_say_without_assistant_time_returns_zero(self):
         def run(cmd, **kwargs):
@@ -240,19 +273,117 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertFalse(body["accepted"])
         self.assertEqual(body["error"], "model unavailable")
 
-    def test_say_wait_timeout_returns_non_200(self):
+    def test_long_turn_returns_pending_then_answer_on_poll(self):
+        self.bridge.TURN_GRACE = 0.1
+        self.bridge.WAIT_RETRY = 0.01
+        release = threading.Event()
+        waits = []
+
         def run(cmd, **kwargs):
-            if cmd[3].endswith("/prompt"):
+            path = cmd[3]
+            if path.endswith("/prompt"):
                 user = {"id": "msg_u", "type": "user",
                         "time": {"created": 1000}, "text": "hello"}
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
-            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 0)
+            if path.endswith("/wait"):
+                waits.append(kwargs.get("timeout"))
+                if len(waits) == 1:
+                    raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 0)
+                release.wait(5)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user", "payload": {"text": "hello"},
+                 "time": {"created": 1000}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": "Hi there"}]},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
 
         with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            started = time.monotonic()
             code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
-        self.assertEqual(code, 504)
-        self.assertFalse(body["accepted"])
-        self.assertIn("120", body["error"])
+            elapsed = time.monotonic() - started
+
+            self.assertEqual(code, 202)
+            self.assertLess(elapsed, 2)
+            self.assertTrue(body["accepted"])
+            self.assertTrue(body["pending"])
+            turn_id = body["turn"]
+            self.assertEqual(body["user"], {"text": "hello", "time": 1000})
+
+            for _ in range(100):
+                if len(waits) >= 2:
+                    break
+                time.sleep(0.01)
+            self.assertGreaterEqual(len(waits), 2)
+            self.assertGreaterEqual(waits[0], 120)
+
+            code, pending = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+            self.assertEqual(code, 202)
+            self.assertTrue(pending["pending"])
+
+            release.set()
+            for _ in range(100):
+                code, done = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+                if code == 200:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(code, 200)
+            self.assertEqual(done["answer"], "Hi there")
+            self.assertEqual(done["time"], 2000)
+            self.assertEqual(done["user"], {"text": "hello", "time": 1000})
+
+    def test_pending_turn_resumes_after_bridge_restart(self):
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_1",
+            "state": "pending",
+            "created": 1,
+            "user": {"text": "hello", "time": 1000},
+        })
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user", "payload": {"text": "hello"},
+                 "time": {"created": 1000}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": "Recovered"}]},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, _ = self._get("/sessions/ses_x/turn/turn_1")
+            self.assertEqual(code, 202)
+            for _ in range(100):
+                code, done = self._get("/sessions/ses_x/turn?turn=turn_1")
+                if code == 200:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(code, 200)
+        self.assertEqual(done["answer"], "Recovered")
+
+    def test_broken_pipe_is_quiet(self):
+        handler = object.__new__(self.bridge.Handler)
+        handler.send_response = lambda code: None
+        handler.send_header = lambda name, value: None
+        handler.end_headers = lambda: None
+
+        class BrokenWriter:
+            def write(self, data):
+                raise BrokenPipeError()
+
+        handler.wfile = BrokenWriter()
+        handler._send(200, {"ok": True})
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            try:
+                raise BrokenPipeError()
+            except BrokenPipeError:
+                self.server.handle_error(None, ("127.0.0.1", 0))
+        self.assertEqual(buf.getvalue(), "")
 
     def test_history_returns_latest_turns_oldest_first(self):
         history = {"data": [
@@ -536,6 +667,160 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(seen[-1][-1]).get("title"), "Treadmill question")
 
+    def test_create_session_sends_configured_location(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_new"}}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions", {"channel": "phone"})
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"id": "ses_new"})
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": "/home/pi/code"},
+        )
+
+    def test_create_session_location_comes_from_environment(self):
+        with unittest.mock.patch.dict(
+            os.environ, {"AGENT_EVERYWHERE_SESSION_DIRECTORY": "/tmp/project"}
+        ):
+            bridge = _load_bridge(Path(self.tmp.name))
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "ses_env"}}), "")
+
+        with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+            status, body = bridge.create_session("probe")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["data"]["id"], "ses_env")
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": "/tmp/project"},
+        )
+
+    def test_create_session_blank_location_falls_back_to_default(self):
+        for blank in ("", "   "):
+            with self.subTest(value=blank):
+                with unittest.mock.patch.dict(
+                    os.environ, {"AGENT_EVERYWHERE_SESSION_DIRECTORY": blank}
+                ):
+                    bridge = _load_bridge(Path(self.tmp.name))
+                seen = []
+
+                def run(cmd, **kwargs):
+                    seen.append(cmd)
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({"data": {"id": "ses_blank"}}), "")
+
+                with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+                    status, _ = bridge.create_session("probe")
+
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    json.loads(seen[-1][-1])["location"],
+                    {"directory": "/home/pi/code"},
+                )
+
+    def test_sessions_lists_sessions_from_multiple_projects(self):
+        sessions = {"data": [
+            {"id": "ses_code", "title": "Code", "agent": "general",
+             "projectID": "3f8b974c38c5baeef5dbd45311e29fa472d1b115",
+             "location": {"directory": "/home/pi/code"},
+             "time": {"updated": 300}},
+            {"id": "ses_other", "title": "Other", "agent": "work",
+             "projectID": "7053eaf980919d1f735f0afdc94257b3a36c2498",
+             "location": {"directory": "/home/pi"},
+             "time": {"updated": 200}},
+        ]}
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [s["id"] for s in body["sessions"]],
+            ["ses_code", "ses_other"],
+        )
+        self.assertIn("/api/session", [cmd[3] for cmd in seen])
+
+    def test_sessions_keeps_blank_title_empty(self):
+        sessions = {"data": [
+            {"id": "ses_blank", "title": "", "agent": "general",
+             "time": {"updated": 100}},
+        ]}
+        messages = {"data": []}
+
+        def run(cmd, **kwargs):
+            payload = messages if "/message" in cmd[-1] else sessions
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        title = body["sessions"][0]["title"]
+        self.assertEqual(title, "")
+        self.assertNotEqual(title, "(untitled)")
+        self.assertNotEqual(title, "Voice session")
+
+    def test_sessions_derives_title_from_content_when_opencode_leaves_it_blank(self):
+        sessions = {"data": [
+            {"id": "ses_blank", "title": "", "agent": "general",
+             "time": {"updated": 100}},
+        ]}
+        messages = {"data": [
+            {"type": "user", "text": "[context card channel: phone]\n\nPlan the garden",
+             "time": {"created": 100}},
+        ]}
+
+        def run(cmd, **kwargs):
+            payload = messages if "/message" in cmd[-1] else sessions
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["sessions"][0]["title"], "Plan the garden")
+
+    def test_sessions_treats_stored_generic_titles_as_blank(self):
+        sessions = {"data": [
+            {"id": "ses_voice", "title": "Voice session", "agent": "general",
+             "time": {"updated": 200}},
+            {"id": "ses_chat", "title": "  voice chat ", "agent": "general",
+             "time": {"updated": 100}},
+        ]}
+        messages = {"data": [
+            {"type": "user", "text": "Plan the garden", "time": {"created": 100}},
+        ]}
+
+        def run(cmd, **kwargs):
+            payload = messages if "/message" in cmd[-1] else sessions
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [s["title"] for s in body["sessions"]],
+            ["Plan the garden", "Plan the garden"],
+        )
+
     def test_sessions_returns_kind_for_each_session(self):
         self.bridge.set_card("ses_dec", {"title": "Card", "questions": []})
         sessions = {"data": [
@@ -572,6 +857,225 @@ class BridgeHttpTest(unittest.TestCase):
                 "ses_missing": "general",
                 "ses_run": "factory",
             },
+        )
+
+    def test_malformed_requests_return_400(self):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/sessions",
+            data=b"[]",
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req)
+        self.assertEqual(caught.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/sessions?limit=abc")
+        self.assertEqual(caught.exception.code, 400)
+
+    def test_bad_content_length_returns_400(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(
+                b"POST /sessions HTTP/1.1\r\nHost: localhost\r\n"
+                b"Content-Length: abc\r\n\r\n"
+            )
+            response = sock.recv(4096)
+        self.assertIn(b" 400 ", response.split(b"\r\n", 1)[0])
+
+    def test_concurrent_decision_answers_are_not_lost(self):
+        card = {
+            "title": "Two questions",
+            "questions": [
+                {"id": "q1", "label": "First", "options": [
+                    {"id": "a", "label": "A"}, {"id": "b", "label": "B"}]},
+                {"id": "q2", "label": "Second", "options": [
+                    {"id": "a", "label": "A"}, {"id": "b", "label": "B"}]},
+            ],
+        }
+        self._post_json("/sessions/ses_x/card", card)
+        seen = []
+        seen_lock = threading.Lock()
+
+        def run(cmd, **kwargs):
+            with seen_lock:
+                seen.append(cmd)
+            if cmd[3].endswith("/prompt"):
+                import time as _time
+                _time.sleep(0.1)
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "msg_u"}}), "")
+            raise AssertionError(f"unexpected opencode call: {cmd}")
+
+        results = {}
+
+        def answer(question, option):
+            results[question] = self._post_json(
+                "/sessions/ses_x/decision",
+                {"question": question, "option": option, "end": False},
+            )[0]
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            threads = [
+                threading.Thread(target=answer, args=("q1", "a")),
+                threading.Thread(target=answer, args=("q2", "b")),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(results, {"q1": 200, "q2": 200})
+        self.assertEqual(len(seen), 2)
+        code, _, raw = self._get_card("ses_x")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(raw)["answers"], {"q1": "a", "q2": "b"})
+
+    def test_second_say_while_a_turn_runs_returns_409(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                started.set()
+                release.wait(5)
+                user = {"id": "msg_u", "type": "user",
+                        "time": {"created": 1000}, "text": "hello"}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": []}), "")
+
+        first = {}
+
+        def say_first():
+            first["result"] = self._post("/sessions/ses_x/say", {"text": "one"})
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            thread = threading.Thread(target=say_first)
+            thread.start()
+            self.assertTrue(started.wait(5))
+            code, body = self._post("/sessions/ses_x/say", {"text": "two"})
+            release.set()
+            thread.join()
+
+        self.assertEqual(code, 409)
+        self.assertFalse(body["accepted"])
+        self.assertEqual(first["result"][0], 200)
+
+    def test_decision_while_a_say_turn_runs_returns_409_and_keeps_card_unchanged(self):
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        started = threading.Event()
+        release = threading.Event()
+        prompts = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                prompts.append(cmd)
+                if len(prompts) == 1:
+                    started.set()
+                    release.wait(5)
+                    user = {"id": "msg_u", "type": "user",
+                            "time": {"created": 1000}, "text": "hello"}
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "msg_d"}}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": []}), "")
+
+        say_result = {}
+
+        def say_first():
+            say_result["value"] = self._post("/sessions/ses_x/say", {"text": "one"})
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            thread = threading.Thread(target=say_first)
+            thread.start()
+            self.assertTrue(started.wait(5))
+            code, body = self._post_json(
+                "/sessions/ses_x/decision",
+                {"question": "q1", "option": "a", "end": False},
+            )
+            release.set()
+            thread.join()
+
+        self.assertEqual(code, 409)
+        self.assertFalse(body["accepted"])
+        self.assertEqual(say_result["value"][0], 200)
+        self.assertEqual(len(prompts), 1)
+        card_code, _, raw = self._get_card("ses_x")
+        self.assertEqual(card_code, 200)
+        self.assertEqual(json.loads(raw).get("answers") or {}, {})
+
+    def test_say_while_a_decision_prompt_runs_returns_409(self):
+        self._post_json("/sessions/ses_x/card", self.CARD)
+        started = threading.Event()
+        release = threading.Event()
+        prompts = []
+
+        def run(cmd, **kwargs):
+            if cmd[3].endswith("/prompt"):
+                prompts.append(cmd)
+                started.set()
+                release.wait(5)
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "msg_u"}}), "")
+            raise AssertionError(f"unexpected opencode call: {cmd}")
+
+        decision_result = {}
+
+        def decision_first():
+            decision_result["value"] = self._post_json(
+                "/sessions/ses_x/decision",
+                {"question": "q1", "option": "a", "end": False},
+            )[0]
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            thread = threading.Thread(target=decision_first)
+            thread.start()
+            self.assertTrue(started.wait(5))
+            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
+            release.set()
+            thread.join()
+
+        self.assertEqual(code, 409)
+        self.assertFalse(body["accepted"])
+        self.assertEqual(decision_result["value"], 200)
+        self.assertEqual(len(prompts), 1)
+
+    def test_sessions_fetches_blank_title_histories_in_parallel(self):
+        sessions = {"data": [
+            {"id": "ses_a", "title": "", "agent": "general",
+             "time": {"updated": 200}},
+            {"id": "ses_b", "title": "", "agent": "general",
+             "time": {"updated": 100}},
+        ]}
+        title_barrier = threading.Barrier(2, timeout=5)
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if "/message" in path and "order=asc&limit=5" in path:
+                try:
+                    title_barrier.wait()
+                except threading.BrokenBarrierError:
+                    raise AssertionError("title history calls ran sequentially")
+                messages = {"data": [
+                    {"type": "user", "text": "Plan the garden",
+                     "time": {"created": 100}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(messages), "")
+            if "/message" in path:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": []}), "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            [s["title"] for s in body["sessions"]],
+            ["Plan the garden", "Plan the garden"],
         )
 
     def test_decision_without_card_returns_404(self):
@@ -825,6 +1329,71 @@ class DesignSystemTest(unittest.TestCase):
                 (ROOT / f"app/src/main/res/drawable/{logo}.xml").exists(), logo)
 
 
+def _parse_systemd_unit(text):
+    sections = {}
+    current = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, {})
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        sections[current].setdefault(key.strip(), []).append(value.strip())
+    return sections
+
+
+class DeploymentConfigTest(unittest.TestCase):
+    def _service(self):
+        unit = (ROOT / "deploy/agent-everywhere.service").read_text()
+        return _parse_systemd_unit(unit).get("Service", {})
+
+    def test_bridge_unit_sets_explicit_session_directory(self):
+        service = self._service()
+        self.assertEqual(
+            service.get("WorkingDirectory"),
+            ["/home/pi/code/agent-everywhere"],
+        )
+        environment = {}
+        for entry in service.get("Environment", []):
+            for assignment in shlex.split(entry):
+                name, value = assignment.split("=", 1)
+                environment[name] = value
+        self.assertEqual(
+            environment.get("AGENT_EVERYWHERE_SESSION_DIRECTORY"),
+            "/home/pi/code",
+        )
+
+    def test_bridge_session_directory_works_from_unit_environment(self):
+        environment = {}
+        for entry in self._service().get("Environment", []):
+            for assignment in shlex.split(entry):
+                name, value = assignment.split("=", 1)
+                environment[name] = value
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.dict(os.environ, environment):
+                bridge = _load_bridge(Path(tmp))
+            seen = []
+
+            def run(cmd, **kwargs):
+                seen.append(cmd)
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "ses_deploy"}}), "")
+
+            with unittest.mock.patch.object(bridge.subprocess, "run", side_effect=run):
+                status, _ = bridge.create_session("probe")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(seen[-1][-1])["location"],
+            {"directory": environment["AGENT_EVERYWHERE_SESSION_DIRECTORY"]},
+        )
+
+
 class KnowledgeSearchTest(unittest.TestCase):
     def _server(self, name: str):
         spec = importlib.util.spec_from_file_location(
@@ -838,6 +1407,20 @@ class KnowledgeSearchTest(unittest.TestCase):
         hits = module.search("context card", 3)
         self.assertTrue(hits)
         self.assertIn("docs", hits[0]["path"])
+
+    def test_read_knowledge_only_serves_project_documentation(self):
+        module = self._server("knowledge_mcp_read")
+        def call(path):
+            response = module.answer({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "read_knowledge", "arguments": {"path": path}},
+            })
+            return response["result"]
+
+        self.assertFalse(call("docs/README.md")["isError"])
+        self.assertFalse(call(".factory/knowledge/api.md")["isError"])
+        for path in (".git/config", "bridge.py", "../etc/passwd", "docs/../bridge.py", "README.md"):
+            self.assertTrue(call(path)["isError"], path)
 
     def test_tool_list(self):
         module = self._server("knowledge_mcp2")

@@ -6,10 +6,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -24,12 +28,20 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import de.hohlbein.agenteverywhere.car.NotificationReplyService
+import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
+import de.hohlbein.agenteverywhere.shared.ui.aeShapes
 import java.util.concurrent.CountDownLatch
+import kotlin.math.abs
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -60,6 +72,10 @@ class PhoneE2ETest {
     @After
     fun tearDown() {
         server.sayGate?.countDown()
+        server.deleteGate?.countDown()
+        server.sessionListGate?.countDown()
+        server.sessionListGate?.countDown()
+        server.historyGate?.countDown()
         scenario?.close()
         scenario = null
         server.stop()
@@ -87,6 +103,7 @@ class PhoneE2ETest {
         waitForTag("session_row_work-1")
         onNodeWithText("Sessions").assertIsDisplayed()
         onNodeWithText("Prepare weekly review").assertIsDisplayed()
+        waitForText("Earlier agent message")
         onNodeWithText("Earlier agent message").assertIsDisplayed()
         onNodeWithContentDescription("work").assertIsDisplayed()
         screenshot("01-session-list")
@@ -94,6 +111,15 @@ class PhoneE2ETest {
         onNodeWithTag("session_row_work-1").performClick()
         waitForTag("chat_input")
         waitForText("Earlier agent message")
+        waitUntil {
+            server.requests.any {
+                it.method == "POST" && it.path == "/sessions/work-1/channel"
+            }
+        }
+        val channel = server.requests.last {
+            it.method == "POST" && it.path == "/sessions/work-1/channel"
+        }
+        assertEquals("phone", JSONObject(channel.body).getString("channel"))
         screenshot("02-chat")
 
         onNodeWithTag("chat_input").performTextInput("Hello bridge")
@@ -103,6 +129,57 @@ class PhoneE2ETest {
         val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
         assertEquals("Hello bridge", JSONObject(say.body).getString("text"))
         screenshot("03-chat-answer")
+    }
+
+    @Test
+    fun initialLoad_showsOneSpinner_andKeepsHeader() {
+        server.addSession(FakeSession(id = "load-1", title = "Loaded session"))
+        server.sessionListGate = CountDownLatch(1)
+        launchActivity()
+
+        waitForTag("sessions_loading")
+        assertEquals(1, compose.onAllNodesWithTag("sessions_loading").fetchSemanticsNodes().size)
+        assertEquals(1, indeterminateProgressIndicatorCount())
+        onNodeWithTag("sessions_loading").assertIsDisplayed()
+        onNodeWithText("Sessions").assertIsDisplayed()
+        // The emulator has no VPN transport, so the header status pills stay visible.
+        onNodeWithText("VPN offline").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+        screenshot("00-initial-load")
+
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_load-1")
+        assertTrue(compose.onAllNodesWithTag("sessions_loading").fetchSemanticsNodes().isEmpty())
+        assertEquals(0, indeterminateProgressIndicatorCount())
+        onNodeWithText("VPN offline").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+    }
+
+    @Test
+    fun pullToRefresh_showsContentIndicatorOnlyDuringGesture() {
+        server.addSession(FakeSession(id = "pull-1", title = "Pull session"))
+        launchActivity()
+        waitForTag("session_row_pull-1")
+        assertEquals(1, server.requests.count { it.method == "GET" && it.path == "/sessions" })
+        assertEquals(0, indeterminateProgressIndicatorCount())
+        assertFalse(hasTag("sessions_reloading"))
+
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("session_row_pull-1").performTouchInput {
+            swipeDown(startY = centerY, endY = centerY + 800f, durationMillis = 500)
+        }
+        waitUntil {
+            server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
+        }
+        waitForTag("sessions_reloading")
+        onNodeWithTag("sessions_reloading").assertIsDisplayed()
+        assertEquals(1, indeterminateProgressIndicatorCount())
+        screenshot("17-pull-refresh")
+
+        server.sessionListGate?.countDown()
+        waitUntil { !hasTag("sessions_reloading") && indeterminateProgressIndicatorCount() == 0 }
+        waitForTag("session_row_pull-1")
+        assertEquals(0, indeterminateProgressIndicatorCount())
     }
 
     @Test
@@ -159,6 +236,7 @@ class PhoneE2ETest {
 
         launchActivity()
         waitForTag("session_row_markdown-1")
+        waitForText(plain)
         onNodeWithText(plain).assertIsDisplayed()
         assertFalse(hasText("](", substring = true))
         screenshot("15-markdown-preview")
@@ -191,6 +269,7 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("Please retry this")
         onNodeWithTag("chat_send").performClick()
         waitForText("Send failed")
+        waitForInputText("Please retry this")
         onNodeWithTag("chat_input").assertTextContains("Please retry this")
         screenshot("05-chat-send-error")
     }
@@ -265,22 +344,36 @@ class PhoneE2ETest {
 
     @Test
     fun delete_asksFirst_andRemovesOnlyConfirmedSession() {
+        assertDeleteDialogStyleUsesDesignTokens()
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
         server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
         launchActivity()
         waitForTag("session_row_delete-me")
         waitForTag("session_row_keep-me")
 
+        onNodeWithTag("session_menu_delete-me").performClick()
+        waitForTag("session_delete_delete-me")
+        screenshot("09-session-menu")
         onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("delete_dialog")
         waitForText("Delete session?")
+        onNodeWithText("Delete session?").assertIsDisplayed()
         onNodeWithText("\"Temporary session\" and its history will be deleted.")
             .assertIsDisplayed()
+        assertDeleteDialogLayout(
+            title = "Delete session?",
+            body = "\"Temporary session\" and its history will be deleted.",
+        )
+        onNodeWithTag("delete_cancel").assertIsDisplayed().assertIsEnabled()
+        onNodeWithTag("delete_confirm").assertIsDisplayed().assertIsEnabled()
         screenshot("09-delete-dialog")
         onNodeWithTag("delete_cancel").performClick()
         waitUntil { !hasText("Delete session?") }
         assertTrue(server.hasSession("delete-me"))
         assertFalse(server.requests.any { it.method == "DELETE" })
 
+        onNodeWithTag("session_menu_delete-me").performClick()
+        waitForTag("session_delete_delete-me")
         onNodeWithTag("session_delete_delete-me").performClick()
         waitForTag("delete_confirm")
         onNodeWithTag("delete_confirm").performClick()
@@ -294,11 +387,149 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun delete_showsDeletingRow_andReloadUsesTheContentRow() {
+        server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
+        server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
+        launchActivity()
+        waitForTag("session_row_delete-me")
+        waitForTag("session_row_keep-me")
+        assertFalse(hasTag("sessions_reloading"))
+
+        onNodeWithTag("session_menu_delete-me").performClick()
+        waitForTag("session_delete_delete-me")
+        onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("delete_confirm")
+        server.deleteGate = CountDownLatch(1)
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("delete_confirm").performClick()
+
+        compose.waitUntil(timeoutMillis = 15_000) { hasText("Deleting…") }
+        onNodeWithText("Deleting…").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+        screenshot("17-delete-in-progress")
+
+        server.deleteGate?.countDown()
+        waitUntil {
+            server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" } &&
+                server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
+        }
+        waitForTag("sessions_reloading")
+        compose.waitUntil(timeoutMillis = 15_000) { !hasText("Deleting…") }
+        screenshot("18-delete-reload")
+
+        server.addSession(FakeSession(id = "reloaded-1", title = "Reloaded session"))
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_reloaded-1")
+        waitUntil { !hasTag("sessions_reloading") }
+        onNodeWithTag("session_row_keep-me").assertIsDisplayed()
+        assertFalse(hasTag("session_row_delete-me"))
+        screenshot("19-deleted-without-pull-refresh")
+
+        val getsBeforeReturn = server.requests.count {
+            it.method == "GET" && it.path == "/sessions"
+        }
+        onNodeWithTag("session_row_keep-me").performClick()
+        waitForTag("chat_input")
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("chat_back").performClick()
+        waitUntil {
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions"
+            } > getsBeforeReturn
+        }
+        waitForTag("sessions_reloading")
+        server.addSession(FakeSession(id = "returned-1", title = "Returned session"))
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_returned-1")
+        waitUntil { !hasTag("sessions_reloading") }
+    }
+
+    @Test
+    fun pullDown_refreshesAndShowsTheContentIndicator() {
+        server.addSession(FakeSession(id = "pull-1", title = "Pull session"))
+        launchActivity()
+        waitForTag("session_row_pull-1")
+        assertFalse(hasTag("sessions_reloading"))
+
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("sessions_list").performTouchInput { swipeDown() }
+        waitForTag("sessions_reloading")
+        screenshot("20-pull-refresh")
+
+        server.addSession(FakeSession(id = "pulled-1", title = "Pulled session"))
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_pulled-1")
+        waitUntil { !hasTag("sessions_reloading") }
+        onNodeWithTag("session_row_pull-1").assertIsDisplayed()
+
+        val getsBeforeFastPull = server.requests.count {
+            it.method == "GET" && it.path == "/sessions"
+        }
+        onNodeWithTag("sessions_list").performTouchInput { swipeDown() }
+        waitUntil {
+            server.requests.count {
+                it.method == "GET" && it.path == "/sessions"
+            } > getsBeforeFastPull
+        }
+        waitUntil { !hasTag("sessions_reloading") }
+    }
+
+    @Test
+    fun deleteDialog_fitsLargerAccessibilityFontScale() {
+        assertDeleteDialogStyleUsesDesignTokens()
+        server.addSession(FakeSession(id = "large-font", title = "Large font session"))
+        val previousFontScale = currentFontScale()
+        var failure: Throwable? = null
+        try {
+            setFontScale(1.5f)
+            launchActivity()
+            waitForFontScale(1.5f)
+            waitForTag("session_row_large-font")
+            onNodeWithTag("session_menu_large-font").performClick()
+            waitForTag("session_delete_large-font")
+            onNodeWithTag("session_delete_large-font").performClick()
+            waitForTag("delete_dialog")
+            waitForText("Delete session?")
+            onNodeWithText("Delete session?").assertIsDisplayed()
+            onNodeWithText("\"Large font session\" and its history will be deleted.")
+                .assertIsDisplayed()
+            assertDeleteDialogLayout(
+                title = "Delete session?",
+                body = "\"Large font session\" and its history will be deleted.",
+            )
+            onNodeWithTag("delete_cancel").assertIsDisplayed().assertIsEnabled()
+            onNodeWithTag("delete_confirm").assertIsDisplayed().assertIsEnabled()
+            screenshot("09-delete-dialog-large-font")
+            onNodeWithTag("delete_cancel").performClick()
+            waitUntil { !hasText("Delete session?") }
+        } catch (error: Throwable) {
+            failure = error
+        }
+        try {
+            setFontScale(previousFontScale)
+            waitForFontScale(previousFontScale)
+        } catch (restoreError: Throwable) {
+            if (failure != null) {
+                failure.addSuppressed(restoreError)
+            } else {
+                failure = AssertionError(
+                    "Could not restore font scale to $previousFontScale",
+                    restoreError,
+                )
+            }
+        }
+        scenario?.close()
+        scenario = null
+        failure?.let { throw it }
+    }
+
+    @Test
     fun emptyList_createsPhoneSession_andOpensChat() {
         launchActivity()
         waitForTag("chat_input")
         waitForText("No messages yet")
-        onNodeWithText("(untitled)").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
         screenshot("11-created-session-chat")
         val create = server.requests.single { it.method == "POST" && it.path == "/sessions" }
         val body = JSONObject(create.body)
@@ -306,6 +537,16 @@ class PhoneE2ETest {
         assertEquals("phone", body.getString("channel"))
         assertEquals("general", body.getString("agent"))
         assertFalse(body.has("device"))
+
+        onNodeWithTag("chat_input").performTextInput("Plan the garden")
+        onNodeWithTag("chat_send").performClick()
+        waitForText("Answer from bridge")
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_new-session-1")
+        waitForText("Plan the garden")
+        onNodeWithText("Plan the garden").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -322,6 +563,57 @@ class PhoneE2ETest {
         onNodeWithText("Sessions").assertIsDisplayed()
         screenshot("13-list-recovered")
         assertTrue(server.requests.count { it.path == "/sessions" } >= 2)
+    }
+
+    @Test
+    fun reload_usesContentIndicator_andKeepsStatusPillDistinct() {
+        server.addSession(FakeSession(id = "reload-1", title = "Reload target"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_reload-1")
+        assertFalse(hasTag("sessions_reloading"))
+
+        onNodeWithTag("session_row_reload-1").performClick()
+        waitForTag("chat_input")
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("chat_back").performClick()
+
+        waitForTag("sessions_reloading")
+        waitForText("Bridge checking")
+        onNodeWithText("Reloading sessions").assertIsDisplayed()
+        onNodeWithText("Bridge checking").assertIsDisplayed()
+        val header = compose.onNodeWithTag("sessions_header").fetchSemanticsNode().boundsInRoot
+        val indicator = compose.onNodeWithTag("sessions_reloading").fetchSemanticsNode().boundsInRoot
+        val newSession = compose.onNodeWithTag("new_session").fetchSemanticsNode().boundsInRoot
+        assertTrue(header.bottom <= indicator.top)
+        assertTrue(indicator.bottom <= newSession.top)
+        val progress = compose.onAllNodes(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+        ).fetchSemanticsNodes()
+        assertEquals(1, progress.size)
+        val progressBounds = progress.single().boundsInRoot
+        assertTrue(header.bottom <= progressBounds.top)
+        assertTrue(progressBounds.bottom <= newSession.top)
+        assertTrue(progress.none { it.boundsInRoot.overlaps(header) })
+        assertTrue(progress.none { it.boundsInRoot.overlaps(newSession) })
+        screenshot("17-sessions-reloading")
+
+        server.sessionListGate?.countDown()
+        waitUntil { !hasTag("sessions_reloading") }
+        waitUntil { !hasText("Bridge checking") }
+        onNodeWithTag("new_session").assertIsDisplayed()
+        screenshot("18-sessions-reloaded")
+    }
+
+    @Test
+    fun bridgeOffline_showsOfflinePillWithoutReloadIndicator() {
+        server.addSession(FakeSession(id = "offline-1", title = "Offline session"))
+        server.stop()
+        launchActivity(vpnConnected = true)
+        waitForText("Bridge offline")
+        onNodeWithText("Bridge offline").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+        onNodeWithText("Retry").assertIsDisplayed()
+        screenshot("19-bridge-offline")
     }
 
     @Test
@@ -353,10 +645,36 @@ class PhoneE2ETest {
             title = "Deep_linked_decision",
             kind = "decision",
             reuseTask = true,
+            withBridgeUrl = false,
         )
         waitForTag("decision_send")
         onNodeWithText("Proceed?").assertIsDisplayed()
+        assertEquals(server.baseUrl, NotificationReplyService.bridgeUrl)
         screenshot("14-deep-link-decision")
+    }
+
+    @Test
+    fun slowHistory_showsHeaderAndRowsBeforePreviews() {
+        val gate = CountDownLatch(1)
+        server.historyGate = gate
+        server.addSession(
+            FakeSession(
+                id = "slow-1",
+                title = "Slow preview",
+                messages = mutableListOf(FakeMessage("assistant", "Loaded later")),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_slow-1")
+        onNodeWithText("Sessions").assertIsDisplayed()
+        onNodeWithText("Slow preview").assertIsDisplayed()
+        onNodeWithText("No messages yet").assertIsDisplayed()
+        screenshot("17-slow-history-shell")
+
+        gate.countDown()
+        waitForText("Loaded later")
+        onNodeWithText("Loaded later").assertIsDisplayed()
     }
 
     private fun launchActivity(
@@ -364,10 +682,13 @@ class PhoneE2ETest {
         title: String? = null,
         kind: String? = null,
         reuseTask: Boolean = false,
+        withBridgeUrl: Boolean = true,
+        vpnConnected: Boolean? = null,
     ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val intent = Intent(context, MainActivity::class.java).apply {
-            putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
+            if (withBridgeUrl) putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
+            if (vpnConnected != null) putExtra(MainActivity.EXTRA_VPN_CONNECTED, vpnConnected)
             if (sessionId != null) putExtra("session_id", sessionId)
             if (title != null) putExtra("session_title", title)
             if (kind != null) putExtra("session_kind", kind)
@@ -387,6 +708,144 @@ class PhoneE2ETest {
             scenario?.close()
             scenario = ActivityScenario.launch(intent)
         }
+        waitForWindowFocus()
+    }
+
+    // Compose semantics clicks work before the activity window has focus, but clipboard
+    // and IME actions are refused until it does. Wait for the launch transition to settle.
+    private fun waitForWindowFocus() {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            var focused = false
+            try {
+                scenario?.onActivity { activity -> focused = activity.hasWindowFocus() }
+            } catch (_: Exception) {
+            }
+            focused
+        }
+    }
+
+    private fun setFontScale(scale: Float) {
+        shellCommand("settings put system font_scale $scale")
+        val stored = shellCommand("settings get system font_scale").trim().toFloatOrNull()
+        assertTrue(
+            "font_scale write to $scale failed, device reports $stored",
+            stored != null && abs(stored - scale) < 0.01f,
+        )
+    }
+
+    private fun currentFontScale(): Float {
+        var scale: Float? = null
+        try {
+            scenario?.onActivity { activity ->
+                scale = activity.resources.configuration.fontScale
+            }
+        } catch (_: Exception) {
+        }
+        return scale ?: ApplicationProvider.getApplicationContext<Context>()
+            .resources.configuration.fontScale
+    }
+
+    private fun waitForFontScale(expected: Float) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            abs(currentFontScale() - expected) < 0.05f
+        }
+    }
+
+    private fun assertDeleteDialogStyleUsesDesignTokens() {
+        assertEquals(AeDeleteDialogStyle.shape, RoundedCornerShape(DesignTokens.Radius.Large.dp))
+        assertEquals(
+            AeDeleteDialogStyle.buttonShape,
+            RoundedCornerShape(DesignTokens.Radius.Small.dp),
+        )
+        assertEquals(
+            "Material3 extraLarge must not be a stadium shape",
+            RoundedCornerShape(DesignTokens.Radius.Large.dp),
+            aeShapes().extraLarge,
+        )
+        assertEquals(DesignTokens.Spacing.Space6.dp, AeDeleteDialogStyle.padding)
+        assertEquals(DesignTokens.Spacing.Space4.dp, AeDeleteDialogStyle.horizontalInset)
+        assertEquals(DesignTokens.Spacing.Space3.dp, AeDeleteDialogStyle.buttonSpacing)
+        assertEquals(480f, AeDeleteDialogStyle.maxWidth.value, 0.01f)
+    }
+
+    private fun assertDeleteDialogLayout(title: String, body: String) {
+        assertTextFullyLaidOut("delete_title", title)
+        assertTextFullyLaidOut("delete_body", body)
+        val density = ApplicationProvider.getApplicationContext<Context>()
+            .resources.displayMetrics.density
+        val padding = DesignTokens.Spacing.Space6.dp.value * density
+        val gap = DesignTokens.Spacing.Space3.dp.value * density
+        val tolerance = 1.5f
+
+        val dialog = deleteDialogNode("delete_dialog").fetchSemanticsNode().boundsInRoot
+        val titleBounds = deleteDialogNode("delete_title").fetchSemanticsNode().boundsInRoot
+        val bodyBounds = deleteDialogNode("delete_body").fetchSemanticsNode().boundsInRoot
+        val cancelBounds = deleteDialogNode("delete_cancel").fetchSemanticsNode().boundsInRoot
+        val confirmBounds = deleteDialogNode("delete_confirm").fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "title starts inside the surface padding: ${titleBounds.left - dialog.left}",
+            abs((titleBounds.left - dialog.left) - padding) <= tolerance,
+        )
+        assertTrue(
+            "title ends inside the surface padding",
+            abs((dialog.right - titleBounds.right) - padding) <= tolerance,
+        )
+        assertTrue(
+            "title starts below the top padding",
+            titleBounds.top - dialog.top >= padding - tolerance,
+        )
+        assertTrue(
+            "body starts inside the surface padding",
+            abs((bodyBounds.left - dialog.left) - padding) <= tolerance,
+        )
+        assertTrue(
+            "body ends inside the surface padding",
+            abs((dialog.right - bodyBounds.right) - padding) <= tolerance,
+        )
+        assertTrue("body starts below title", bodyBounds.top >= titleBounds.bottom)
+        assertTrue("actions start below body", cancelBounds.top >= bodyBounds.bottom)
+        assertTrue(
+            "cancel starts inside the surface padding",
+            abs((cancelBounds.left - dialog.left) - padding) <= tolerance,
+        )
+        assertTrue(
+            "delete ends inside the surface padding",
+            abs((dialog.right - confirmBounds.right) - padding) <= tolerance,
+        )
+        assertTrue(
+            "actions stay inside the bottom padding",
+            dialog.bottom - cancelBounds.bottom >= padding - tolerance,
+        )
+        assertTrue(
+            "actions are separated by the token gap",
+            confirmBounds.left - cancelBounds.right >= gap - tolerance,
+        )
+        assertTrue("actions sit on the same row", abs(cancelBounds.top - confirmBounds.top) <= tolerance)
+    }
+
+    private fun deleteDialogNode(tag: String) =
+        compose.onNodeWithTag(tag, useUnmergedTree = true)
+
+    private fun assertTextFullyLaidOut(tag: String, text: String) {
+        val node = deleteDialogNode(tag).fetchSemanticsNode()
+        assertTrue("$tag has text semantics", SemanticsProperties.Text in node.config)
+        val shown = node.config[SemanticsProperties.Text].joinToString("") { it.text }
+        assertEquals("$tag shows the full text", text, shown)
+        val results = mutableListOf<TextLayoutResult>()
+        val action = node.config[SemanticsActions.GetTextLayoutResult].action
+        assertTrue("$tag has no text layout action", action != null)
+        assertTrue(action!!.invoke(results))
+        assertTrue(results.isNotEmpty())
+        val layout = results.first()
+        assertEquals(
+            "$tag lays out every character",
+            text.length,
+            layout.getLineEnd(layout.lineCount - 1),
+        )
+        assertTrue("$tag fits its layout width", layout.size.width <= node.size.width + 1)
+        assertTrue("$tag fits its layout height", layout.size.height <= node.size.height + 1)
+        assertFalse("$tag has no visual overflow", layout.hasVisualOverflow)
     }
 
     private fun waitForTag(tag: String) {
@@ -397,6 +856,34 @@ class PhoneE2ETest {
         compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
     }
 
+    // The idle pull-to-refresh arrow is a determinate progress node (range 0..1).
+    // Indeterminate spinners use ProgressBarRangeInfo.Indeterminate (current 0f, range 0f..0f);
+    // counting them catches a second spinner driven by state.loading.
+    private fun indeterminateProgressIndicatorCount(): Int =
+        try {
+            compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+                .fetchSemanticsNodes()
+                .count {
+                    it.config[SemanticsProperties.ProgressBarRangeInfo] == ProgressBarRangeInfo.Indeterminate
+                }
+        } catch (_: IllegalStateException) {
+            0
+        }
+
+    private fun waitForInputText(text: String) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            try {
+                val node = compose.onNodeWithTag("chat_input").fetchSemanticsNode()
+                SemanticsProperties.EditableText in node.config &&
+                    node.config[SemanticsProperties.EditableText].text.contains(text)
+            } catch (_: AssertionError) {
+                false
+            } catch (_: IllegalStateException) {
+                false
+            }
+        }
+    }
+
     private fun paste(text: String) {
         waitForWindowFocus()
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -404,15 +891,6 @@ class PhoneE2ETest {
         clipboard.setPrimaryClip(ClipData.newPlainText("chat composer paste", text))
         compose.onNodeWithTag("chat_input").performSemanticsAction(SemanticsActions.PasteText) { it() }
         compose.waitForIdle()
-    }
-
-    // Android 10+ denies clipboard reads until the app's window has input focus.
-    private fun waitForWindowFocus() {
-        compose.waitUntil(timeoutMillis = 15_000) {
-            var focused = false
-            scenario?.onActivity { focused = it.hasWindowFocus() }
-            focused
-        }
     }
 
     private fun waitForSelection(tag: String, expected: TextRange) {
@@ -464,10 +942,10 @@ class PhoneE2ETest {
         shellCommand("screencap -p /data/local/tmp/agenteverywhere-e2e/$name.png")
     }
 
-    private fun shellCommand(command: String) {
+    private fun shellCommand(command: String): String {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
-            .use { it.readBytes() }
+        return ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+            .use { it.readBytes().toString(Charsets.UTF_8) }
     }
 
     private fun onNodeWithTag(tag: String) = compose.onNodeWithTag(tag)

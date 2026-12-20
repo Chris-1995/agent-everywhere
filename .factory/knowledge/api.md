@@ -5,7 +5,10 @@
 Runs on `127.0.0.1:49374`. `/api/...` needs a login; `opencode api` carries it and costs
 0.4 to 0.5 s per call. `GET /openapi.json` is the truth.
 
-- `POST /api/session` with `{"title","agent"}` creates a session (0.5 s).
+- `POST /api/session` with `{"title","agent","location":{"directory"}}` creates a session
+  (0.5 s). `location` defaults to the server's working directory, so pass an absolute
+  `directory` to choose the project. `GET /api/session` lists across all projects unless
+  filtered by `project` or `directory`.
 - `GET /api/session`, `GET /api/session/<id>`, `DELETE /api/session/<id>`.
 - `POST /api/session/<id>/prompt` with `{"text"}` (0.45 s) stores the user message and starts
   the turn; the response is the stored user message, not the answer.
@@ -32,37 +35,58 @@ knowledge-base question about 30 s.
 
 State lives under `~/.local/share/agent-everywhere/` (override with
 `AGENT_EVERYWHERE_STATE`); one JSON file per session holds the channel card under `meta/`,
-one holds the decision card under `cards/`.
+one holds the decision card under `cards/`. New sessions target
+`AGENT_EVERYWHERE_SESSION_DIRECTORY` (default `/home/pi/code`; the service unit sets it
+explicitly), sent as `location.directory` on `POST /api/session` so creation does not
+inherit the bridge's working directory. Listing stays global across OpenCode projects.
 
 Existing routes:
 
 - `GET /health`
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
-  `channel`. `kind` is `decision` when an open card exists, `factory` when
+  `channel`. Blank-title history lookups for the title fallback run in a parallel pool
+  with up to 5 workers, no sequential per-session title loop. `kind` is `decision` when an open card exists, `factory` when
   `location.directory` lies under the software-factory workspace
   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
   opencode `agent` name when it is one of `general`, `decision`, `work`, `factory`,
   else `general`.
+  A blank opencode title stays empty (no `(untitled)` or `Voice session` placeholder);
+  stored generic titles (`Voice session`, `Voice chat`, trimmed and case-insensitive) are
+  treated as blank, and if opencode leaves the title blank after the first user message,
+  the bridge derives the title from the first non-empty user line (context card stripped,
+  at most 60 chars).
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored
-  only when `channel` is set.
+  only when `channel` is set. Creation sends the configured
+  `location.directory` (`AGENT_EVERYWHERE_SESSION_DIRECTORY`, default `/home/pi/code`).
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
-  `/api/session/<id>/prompt`, then waits with `/api/experimental/session/<id>/wait`
-  (subprocess timeout 120 s) and reads `/api/session/<id>/message?order=asc&limit=50`.
-  Returns `{"accepted": true, "answer": "...", "time": <assistant message time>, "user":
+  `/api/session/<id>/prompt`, then waits in a background thread with
+  `/api/experimental/session/<id>/wait` (subprocess timeout 120 s, retried while it times
+  out) and reads `/api/session/<id>/message?order=asc&limit=50`. The turn is saved under
+  `turns/<id>.json` in the state directory. When it finishes within `TURN_GRACE` (1 s) it
+  returns `{"accepted": true, "answer": "...", "time": <assistant message time>, "user":
   {"text", "time"}}` with the assistant text parts after the user message joined in order,
-  reasoning dropped. `time` is the last positive integer `_message_time` among assistant
-  messages, or 0 when none exists. Failed, timed-out or interrupted turns return non-200
-  with an `error` text.
+  reasoning dropped. `user.text` has the context card prefix stripped. `time` is the last
+  positive integer `_message_time` among assistant messages, or 0 when none exists.
+  Otherwise it returns 202 `{"accepted": true, "pending": true, "turn": "<id>", "user":
+  {"text", "time"}}`; `GET /sessions/<id>/turn?turn=<id>` (or `/sessions/<id>/turn/<id>`)
+  returns 202 while pending and the same 200 answer object once done, and restarts the
+  monitor for a pending turn saved before a bridge restart. Failed, timed-out or
+  interrupted turns return 502 with an `error` text. A second `say` while a turn is
+  pending or running in the same session returns 409 with `{"accepted": false, "error":
+  "a turn is already running in this session"}`. The answer is anchored on the returned
+  user message `id` (falling back to the start time, never the whole history). Client
+  disconnects during a response are swallowed (`BrokenPipeError`, `ConnectionResetError`),
+  and the server `handle_error` ignores them instead of printing a traceback.
 - `DELETE /sessions/<id>`; removes the session and its channel and card files.
 - `GET /sessions/<id>/history?limit=N`; calls
   `/api/session/<id>/message?order=desc&limit=N` (default 50), reverses the newest N
   messages and returns `{"messages": [{"role","text","time"}]}` oldest first; assistant
-  entries include `agent` when opencode provides it. Assistant text is the join of
-  `content[].text` for parts with `type == "text"`; other part types are dropped. Errors
-  from opencode keep their status.
+  entries include `agent` when opencode provides it. User text has the context card
+  prefix stripped. Assistant text is the join of `content[].text` for parts with
+  `type == "text"`; other part types are dropped. Errors from opencode keep their status.
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body
   must be a JSON object with a `questions` list, else 400. Returns the stored card.
 - `GET /sessions/<id>/card` returns the stored card as JSON, gzip-encoded with
@@ -74,8 +98,29 @@ Existing routes:
   file. A new answer posts a prompt to `/api/session/<id>/prompt` with the channel's
   context card in front of `Decision: <question label>: <option label>`. The same answer
   returns 200 without a prompt; a different option returns 409; both post nothing.
+  A new answer also needs the session's turn lock shared with `say`: while a `say` turn
+  runs the decision returns 409 `{"accepted": false, "error": ...}` and leaves the card
+  unchanged.
   `end: true` closes the card after the answer, so later `GET .../card` and decisions
-  return 404.
+  return 404. Card writes and answer updates are serialized by a per-session card lock
+  and written atomically (temp file plus `os.replace`). Malformed request bodies (not a
+  JSON object, bad `Content-Length`) and a non-numeric `limit` on `/sessions` or
+  `/history` return 400 instead of closing the connection.
+
+- User text returned by `say` and `history` has the internal `[context card ...]` prefix
+  stripped; opencode still stores the card in front of the prompt.
+- `say` turns are serialized per session with a non-blocking lock: a second `POST
+  /sessions/<id>/say` or a new `POST /sessions/<id>/decision` answer while a turn runs
+  returns 409 `{"accepted": false, "error": ...}`; every prompt send on a session shares
+  the same turn lock. The answer is anchored on the prompt response's user message id
+  (falling back to the start time, never the whole history).
+- Card writes and channel meta writes are atomic (temp file + `os.replace`); card read,
+  decision prompt and card write hold a per-session card lock so concurrent answers to one card
+  are not lost, and a decision prompt also takes the session turn lock. `POST
+  /sessions/<id>/decision` and `POST /sessions/<id>/card` share that card lock.
+- Malformed requests return 400: non-object JSON bodies, invalid `Content-Length`,
+  non-numeric `GET /sessions?limit=`, like the history route.
+- `tools/mcp` `read_knowledge` serves only `docs/**.md` and `.factory/knowledge/*.md`.
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via
 `tailscale serve`; no extra login. Port 8443 belongs to the Bewerbungen downloads. The

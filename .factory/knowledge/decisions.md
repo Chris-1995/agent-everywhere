@@ -146,6 +146,15 @@ recognition, no cached answers.
   goes straight to the create flow, and an unreachable bridge stays a `Bridge offline`
   status without an error row.
 
+- Phone initial load (#81, 2026-12-19): the initial load shows only the centered content
+  spinner (`sessions_loading`) while the header and connection status stay visible. The
+  pull-to-refresh overlay indicator is disabled (#71); an explicit pull gesture still
+  triggers the reload, which shows the `sessions_reloading` row. The
+  `initialLoad_showsOneSpinner_andKeepsHeader` E2E test checks one indeterminate spinner
+  plus the header and `VPN offline` status pill, and
+  `pullToRefresh_showsContentIndicatorOnlyDuringGesture` checks the content row and one
+  spinner while the gesture load is in flight.
+
 - Phone messaging notifications (#52, 2026-12-19): the phone reuses the car
   `MessagingStyle` notification helpers and `NotificationReplyService` through the
   `app` module's `car` dependency; channel `messages` is ensured by
@@ -171,6 +180,45 @@ recognition, no cached answers.
   on resume through the shared client, and `bridge.py` preserves a stored device/feature
   when a channel update omits them; no desktop speech pipeline yet.
 
+- Phone reload indicator (#71, 2026-12-20): the phone session list shows one
+  `Reloading sessions` row in the content flow between the header and the list during a
+  reload and disables the `PullToRefreshBox` overlay indicator, so it never covers the
+  header or `+ New Session`. The phone status pill spells out `Bridge checking` (the car
+  stays icon-only) so reconnecting, reloading and `Bridge offline` are distinguishable.
+  Debug builds accept a `vpn_connected` intent extra for the E2E status-pill screenshots.
+
+- Session creation target (#79, 2026-12-20): the bridge creates sessions in an explicit
+  OpenCode project directory (`AGENT_EVERYWHERE_SESSION_DIRECTORY`, default `/home/pi/code`,
+  set in the systemd unit) and sends it as `location.directory` on `POST /api/session`
+  instead of inheriting the bridge process's working directory. A phone session therefore
+  lands in the project the owner opens in OpenCode with the same session ID and appears in
+  the app without a restart; `GET /api/session` stays global so sessions from other
+  projects remain listable and openable. Covered by Python tests for the create payload,
+  the environment override, cross-project listing and the service unit config.
+
+- Phone delete feedback (#83, 2026-12-20): the pull-to-refresh overlay indicator is
+  disabled (#71) and reloads show the content `Reloading sessions` row, so an automatic
+  post-delete reload cannot show a pull-to-refresh spinner. Confirming delete shows
+  `Deleting…` on the affected row while the delete runs and hides its overflow menu;
+  other rows' menus stay disabled. Kept separate from #71 (indicator placement and status
+  pill separation).
+
+- Phone session titles (#75, 2026-12-20): phone session rows and the chat header show no
+  title at all while the title is blank, and shared dialogs/notifications never substitute
+  `(untitled)` or `Voice session`; `HttpBridgeClient` parses a missing title as blank.
+  The bridge keeps an empty title from opencode and, only when that stays blank after a
+  user message, derives a fallback from the first non-empty user line (context card
+  stripped, 60 chars max); a named opencode title always wins, except the old generic
+  placeholders `Voice session` / `Voice chat` (trimmed, case-insensitive), which count as
+  blank. Car templates also leave a blank title blank: blank headers omit the title and
+  use `Action.BACK` as start header action, and the delete-confirmation row is skipped,
+  because AndroidX Car App `Header`/`Row` builders reject empty titles. The phone E2E
+  fake keeps a
+  blank created title and derives its title on the first message like opencode, covering
+  the blank-before, real-title-after flow. The phone E2E `launchActivity` waits for the
+  activity window to gain focus before interacting, because Android refuses clipboard
+  (paste) and IME actions until the launch transition has settled.
+
 - Session kinds and factory runners (#76, 2026-12-20): real software-factory sessions run
   `opencode run` without a session agent, so the bridge classifies any session whose
   `location.directory` lies under the software-factory workspace
@@ -180,3 +228,25 @@ recognition, no cached answers.
   `messageSenderLabel` names assistant turns from session kind, then message agent, then
   `Agent`. Python tests cover null agent, a realistic factory runner payload, a plain
   no-agent chat outside the workspace and an open decision card on a factory session.
+
+- Long turns and quiet disconnects (#80, 2026-12-20): `/say` posts the prompt and lets a
+  background thread wait for the turn and read history, retrying a timed-out `wait` call.
+  The HTTP response returns the old 200 answer when the turn finishes within a short grace
+  period, otherwise 202 pending with a `turn` id; `GET /sessions/<id>/turn?turn=<id>` polls
+  it, and a pending turn saved under `turns/` resumes its monitor after a bridge restart.
+  The client's `say` polls automatically, so existing chat and notification-reply paths do
+  not change. Client disconnects on write (`BrokenPipeError`/`ConnectionResetError`) are
+  swallowed in `_send` and in the server's `handle_error`, so they no longer print
+  tracebacks or look like a crash.
+
+- Phone delete confirmation dialog (#82, 2026-12-20): the phone/shared delete dialog is
+  `AeDeleteSessionDialog`, a `BasicAlertDialog` around its own `Surface` styled from
+  `AeDeleteDialogStyle` instead of the default Material3 look: `Radius.Large` shape,
+  `surfaceRaised` container, no tonal elevation, `Space4` horizontal window inset,
+  `widthIn(max = 480.dp)`, `Space6` content padding, title/body in the dialog title and
+  body styles with ink/inkMuted, and a weighted action row with `OutlinedButton` Cancel
+  and `dangerSoft`/`danger` Delete at `Space3` gap. Material3 `extraLarge` maps to
+  `Radius.Large`; `Radius.Full` stays reserved for pills and round icon buttons. The
+  phone E2E delete tests assert the shape tokens and padding/wrapping directly against
+  the tagged Surface, keep the screenshots, and cover a 1.5x system font scale whose
+  previous scale is written, read back and restored with failures reported.
