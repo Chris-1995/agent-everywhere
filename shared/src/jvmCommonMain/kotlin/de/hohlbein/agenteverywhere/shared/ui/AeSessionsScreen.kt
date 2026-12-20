@@ -89,7 +89,7 @@ fun AeSessionsScreen(
                 ) {
                     Text(
                         "Sessions",
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag("sessions_header"),
                         style = AeTheme.type.title,
                         color = AeTheme.colors.ink,
                     )
@@ -165,6 +165,9 @@ fun AeSessionsScreen(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
                         ) {
+                            if (state.loading) {
+                                AeReloadRow()
+                            }
                             loadError?.let { error ->
                                 AeErrorRow(message = error, onAction = onRetryLoad)
                             }
@@ -203,6 +206,26 @@ fun AeSessionsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AeReloadRow() {
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("sessions_reloading"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
+            color = AeTheme.colors.primary,
+            strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
+        )
+        Text(
+            "Reloading sessions",
+            style = AeTheme.type.caption,
+            color = AeTheme.colors.inkMuted,
+        )
     }
 }
 

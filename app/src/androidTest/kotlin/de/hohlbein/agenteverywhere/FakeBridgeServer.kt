@@ -53,6 +53,7 @@ internal class FakeBridgeServer {
     @Volatile var sayGate: CountDownLatch? = null
     @Volatile var deleteGate: CountDownLatch? = null
     @Volatile var sessionListGate: CountDownLatch? = null
+    @Volatile var historyGate: CountDownLatch? = null
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
     @Volatile var answerText = "Answer from bridge"
@@ -171,6 +172,7 @@ internal class FakeBridgeServer {
     }
 
     private fun history(sessionId: String): Pair<Int, String> {
+        historyGate?.await(15, TimeUnit.SECONDS)
         val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
             ?: return status(404, "Unknown session")
         val messages = JSONArray()

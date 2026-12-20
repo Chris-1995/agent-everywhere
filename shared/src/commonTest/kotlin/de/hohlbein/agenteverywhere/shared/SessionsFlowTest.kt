@@ -12,19 +12,15 @@ import kotlinx.coroutines.withTimeout
 
 private class SessionsFlowFakeClient(
     private val sessionsResult: () -> List<Session> = { emptyList() },
+    private val historyResult: (String) -> List<Message> = { emptyList() },
     private val createResult: (String?, String?) -> String = { _, _ -> "ses_new" },
     private val deleteResult: (String) -> Boolean = { true },
 ) : BridgeClient {
     val createdChannels = mutableListOf<Pair<String?, String?>>()
     val deleted = mutableListOf<String>()
-    private var fetchCalls = 0
+    val histories = mutableListOf<String>()
 
     override fun sessions(limit: Int): List<Session> = sessionsResult()
-
-    override fun sessionsWithMessages(limit: Int, historyLimit: Int): List<Session> {
-        fetchCalls++
-        return sessionsResult()
-    }
 
     override fun createSession(
         title: String,
@@ -36,7 +32,10 @@ private class SessionsFlowFakeClient(
         return createResult(channel, device)
     }
 
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
+    override fun history(sessionId: String, limit: Int): List<Message> {
+        histories += sessionId
+        return historyResult(sessionId)
+    }
 
     override fun say(sessionId: String, text: String): Reply =
         Reply("", Message("user", text), 0)
@@ -124,85 +123,6 @@ class SessionsFlowTest {
 
         assertEquals(listOf("ses_one"), fake.deleted)
         assertTrue(flow.state.createDirectly)
-        assertFalse(flow.state.refreshing)
-    }
-
-    @Test
-    fun pullRefreshFlagIsSetOnlyForAPullAndClearsOnCompletion() = runBlocking {
-        val pullStarted = CompletableDeferred<Unit>()
-        val releasePull = CompletableDeferred<Unit>()
-        var calls = 0
-        val fake = SessionsFlowFakeClient(
-            sessionsResult = {
-                if (calls++ == 2) {
-                    pullStarted.complete(Unit)
-                    runBlocking { releasePull.await() }
-                }
-                listOf(existing)
-            },
-        )
-        lateinit var flow: SessionsFlow
-        flow = SessionsFlow(fake, channel = "phone", scope = this)
-
-        flow.load()
-        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
-        assertFalse(flow.state.refreshing)
-
-        flow.load()
-        awaitUntil { !flow.state.loading }
-        assertFalse(flow.state.refreshing)
-
-        flow.load(fromPull = true)
-        withTimeout(5_000) { pullStarted.await() }
-        assertTrue(flow.state.refreshing)
-        releasePull.complete(Unit)
-        awaitUntil { !flow.state.loading }
-        assertFalse(flow.state.refreshing)
-    }
-
-    @Test
-    fun queuedPullKeepsRefreshingUntilTheReloadFinishes() = runBlocking {
-        val inFlightStarted = CompletableDeferred<Unit>()
-        val releaseInFlight = CompletableDeferred<Unit>()
-        val pullStarted = CompletableDeferred<Unit>()
-        val releasePull = CompletableDeferred<Unit>()
-        val refreshed = Session("ses_refreshed", "Refreshed")
-        var calls = 0
-        val fake = SessionsFlowFakeClient(
-            sessionsResult = {
-                when (calls++) {
-                    1 -> {
-                        inFlightStarted.complete(Unit)
-                        runBlocking { releaseInFlight.await() }
-                        listOf(Session("ses_stale", "Stale"))
-                    }
-                    2 -> {
-                        pullStarted.complete(Unit)
-                        runBlocking { releasePull.await() }
-                        listOf(refreshed)
-                    }
-                    else -> listOf(existing)
-                }
-            },
-        )
-        lateinit var flow: SessionsFlow
-        flow = SessionsFlow(fake, channel = "phone", scope = this)
-
-        flow.load()
-        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
-
-        flow.load()
-        withTimeout(5_000) { inFlightStarted.await() }
-        flow.load(fromPull = true)
-        assertTrue(flow.state.refreshing)
-
-        releaseInFlight.complete(Unit)
-        withTimeout(5_000) { pullStarted.await() }
-        assertTrue(flow.state.refreshing)
-
-        releasePull.complete(Unit)
-        awaitUntil { flow.state.sessions == listOf(refreshed) && !flow.state.loading }
-        assertFalse(flow.state.refreshing)
     }
 
     @Test
@@ -262,5 +182,84 @@ class SessionsFlowTest {
         assertEquals(listOf(existing), flow.state.sessions)
         assertTrue(flow.state.unreachable)
         assertNull(flow.state.deleteError)
+    }
+
+    @Test
+    fun sessionsShowBeforeHistoriesFinishAndPreviewsFillIn() = runBlocking {
+        val historyStarted = CompletableDeferred<Unit>()
+        val releaseHistory = CompletableDeferred<Unit>()
+        val message = Message("assistant", "Latest answer", 2)
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { listOf(existing) },
+            historyResult = {
+                historyStarted.complete(Unit)
+                runBlocking { releaseHistory.await() }
+                listOf(message)
+            },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this)
+
+        flow.load()
+        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
+        assertTrue(flow.state.loaded)
+        assertNull(flow.state.loadError)
+        assertEquals(emptyList(), flow.state.sessions!!.single().messages)
+        withTimeout(5_000) { historyStarted.await() }
+
+        releaseHistory.complete(Unit)
+        awaitUntil { flow.state.sessions?.single()?.messages == listOf(message) }
+    }
+
+    @Test
+    fun aFailedHistoryLeavesTheSessionListVisible() = runBlocking {
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { listOf(existing) },
+            historyResult = { throw IllegalStateException("history failed") },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this)
+
+        flow.load()
+        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
+        awaitUntil { fake.histories == listOf("ses_one") }
+        assertTrue(flow.state.loaded)
+        assertNull(flow.state.loadError)
+        assertEquals(emptyList(), flow.state.sessions!!.single().messages)
+    }
+
+    @Test
+    fun aReloadDiscardsHistoriesFromThePreviousLoad() = runBlocking {
+        val firstHistoryStarted = CompletableDeferred<Unit>()
+        val releaseFirstHistory = CompletableDeferred<Unit>()
+        val stale = Message("assistant", "Stale preview", 1)
+        val fresh = Message("assistant", "Fresh preview", 2)
+        var loads = 0
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { listOf(existing) },
+            historyResult = {
+                if (loads == 0) {
+                    firstHistoryStarted.complete(Unit)
+                    runBlocking { releaseFirstHistory.await() }
+                    listOf(stale)
+                } else {
+                    listOf(fresh)
+                }
+            },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this)
+
+        flow.load()
+        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
+        withTimeout(5_000) { firstHistoryStarted.await() }
+
+        loads = 1
+        flow.load()
+        awaitUntil { flow.state.sessions?.single()?.messages == listOf(fresh) }
+        releaseFirstHistory.complete(Unit)
+        awaitUntil { fake.histories.size == 2 }
+        delay(50)
+        assertEquals(listOf(fresh), flow.state.sessions!!.single().messages)
     }
 }

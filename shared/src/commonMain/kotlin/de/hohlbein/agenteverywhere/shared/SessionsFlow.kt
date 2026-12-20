@@ -28,48 +28,64 @@ class SessionsFlow(
         private set
     private var loadInFlight = false
     private var reloadPending = false
+    private var generation = 0
 
     private fun update(next: PhoneSessionsState) {
         state = next
         onState(next)
     }
 
-    fun load(fromPull: Boolean = false) {
+    fun load() {
         if (loadInFlight) {
             reloadPending = true
-            if (fromPull) update(state.startLoad(fromPull = true))
             return
         }
         loadInFlight = true
-        update(state.startLoad(fromPull = fromPull))
+        generation++
+        update(state.startLoad())
+        val firstGeneration = generation
         scope.launch {
+            var currentGeneration = firstGeneration
             while (true) {
                 val result = withContext(ioDispatcher) {
-                    runCatching {
-                        client.sessionsWithMessages(
-                            limit = SESSION_LIMIT,
-                            historyLimit = HISTORY_LIMIT,
-                        )
-                    }
+                    runCatching { client.sessions(limit = SESSION_LIMIT) }
                 }
                 if (reloadPending) {
                     reloadPending = false
+                    currentGeneration = ++generation
                     update(state.startLoad())
                     continue
                 }
-                update(
-                    result.fold(
-                        onSuccess = { state.loaded(it) },
-                        onFailure = {
-                            state.loadFailed(
-                                message = it.message ?: LOAD_ERROR,
-                                unreachable = it.isBridgeUnreachable(),
-                            )
-                        },
-                    ),
-                )
+                if (currentGeneration != generation) return@launch
+                val sessions = result.getOrElse {
+                    update(
+                        state.loadFailed(
+                            message = it.message ?: LOAD_ERROR,
+                            unreachable = it.isBridgeUnreachable(),
+                        ),
+                    )
+                    loadInFlight = false
+                    return@launch
+                }
+                update(state.loaded(sessions))
                 loadInFlight = false
-                break
+                loadHistories(sessions, currentGeneration)
+                return@launch
+            }
+        }
+    }
+
+    // Rows appear after the one sessions call; each preview fills in on its own request.
+    private fun loadHistories(sessions: List<Session>, currentGeneration: Int) {
+        for (session in sessions) {
+            scope.launch {
+                val messages = withContext(ioDispatcher) {
+                    runCatching { client.history(session.id, limit = HISTORY_LIMIT) }
+                        .getOrDefault(emptyList())
+                }
+                if (currentGeneration == generation) {
+                    update(state.messagesLoaded(session.id, messages))
+                }
             }
         }
     }

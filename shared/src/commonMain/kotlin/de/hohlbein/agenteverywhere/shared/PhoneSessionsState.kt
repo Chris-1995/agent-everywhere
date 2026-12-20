@@ -6,13 +6,10 @@ package de.hohlbein.agenteverywhere.shared
  * `sessions == null` means the first load has not finished yet. A successful load of an
  * empty list sets [createDirectly], so the screen calls `createSession` once without a
  * title prompt. A failed creation clears [creating] and keeps [createError] for a retry.
- * [refreshing] is true only for a load started by an explicit pull gesture and clears
- * when that load finishes, so automatic reloads never show the pull-to-refresh spinner.
  */
 data class PhoneSessionsState(
     val sessions: List<Session>? = null,
     val loading: Boolean = true,
-    val refreshing: Boolean = false,
     val loadError: String? = null,
     val creating: Boolean = false,
     val createError: String? = null,
@@ -35,30 +32,49 @@ data class PhoneSessionsState(
             createError == null &&
             openedSessionId == null
 
-    fun startLoad(fromPull: Boolean = false): PhoneSessionsState =
+    fun startLoad(): PhoneSessionsState =
         copy(
             loading = true,
-            refreshing = refreshing || fromPull,
             loadError = null,
             createError = null,
             deleteError = null,
             unreachable = false,
         )
 
-    fun loaded(list: List<Session>): PhoneSessionsState = copy(
-        sessions = list,
-        loading = false,
-        refreshing = false,
-        loadError = null,
-        createError = null,
-        deleteError = null,
-        loaded = true,
-        unreachable = false,
-    )
+    fun loaded(list: List<Session>): PhoneSessionsState {
+        val previous = sessions.orEmpty().associateBy { it.id }
+        val merged = list.map { session ->
+            val messages = previous[session.id]?.messages
+            if (session.messages.isEmpty() && !messages.isNullOrEmpty()) {
+                session.copy(messages = messages)
+            } else {
+                session
+            }
+        }
+        return copy(
+            sessions = merged,
+            loading = false,
+            loadError = null,
+            createError = null,
+            deleteError = null,
+            loaded = true,
+            unreachable = false,
+        )
+    }
+
+    fun messagesLoaded(sessionId: String, messages: List<Message>): PhoneSessionsState =
+        if (messages.isEmpty()) {
+            this
+        } else {
+            copy(
+                sessions = sessions?.map { session ->
+                    if (session.id == sessionId) session.copy(messages = messages) else session
+                },
+            )
+        }
 
     fun loadFailed(message: String, unreachable: Boolean = false): PhoneSessionsState = copy(
         loading = false,
-        refreshing = false,
         loaded = false,
         unreachable = unreachable,
         loadError = if (unreachable) null else message,
@@ -75,7 +91,6 @@ data class PhoneSessionsState(
             if (list.any { it.id == session.id }) list else list + session
         },
         loading = false,
-        refreshing = false,
         loadError = null,
         creating = false,
         createError = null,
