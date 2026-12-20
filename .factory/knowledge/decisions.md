@@ -140,6 +140,15 @@ recognition, no cached answers.
   goes straight to the create flow, and an unreachable bridge stays a `Bridge offline`
   status without an error row.
 
+- Phone initial load (#81, 2026-12-19): the initial load shows only the centered content
+  spinner (`sessions_loading`) while the header and connection status stay visible. The
+  pull-to-refresh overlay indicator is disabled (#71); an explicit pull gesture still
+  triggers the reload, which shows the `sessions_reloading` row. The
+  `initialLoad_showsOneSpinner_andKeepsHeader` E2E test checks one indeterminate spinner
+  plus the header and `VPN offline` status pill, and
+  `pullToRefresh_showsContentIndicatorOnlyDuringGesture` checks the content row and one
+  spinner while the gesture load is in flight.
+
 - Phone messaging notifications (#52, 2026-12-19): the phone reuses the car
   `MessagingStyle` notification helpers and `NotificationReplyService` through the
   `app` module's `car` dependency; channel `messages` is ensured by
@@ -203,6 +212,13 @@ recognition, no cached answers.
   the app without a restart; `GET /api/session` stays global so sessions from other
   projects remain listable and openable. Covered by Python tests for the create payload,
   the environment override, cross-project listing and the service unit config.
+
+- Phone delete feedback (#83, 2026-12-20): the pull-to-refresh overlay indicator is
+  disabled (#71) and reloads show the content `Reloading sessions` row, so an automatic
+  post-delete reload cannot show a pull-to-refresh spinner. Confirming delete shows
+  `Deleting…` on the affected row while the delete runs and hides its overflow menu;
+  other rows' menus stay disabled. Kept separate from #71 (indicator placement and status
+  pill separation).
 
 - Phone session titles (#75, 2026-12-20): phone session rows and the chat header show no
   title at all while the title is blank, and shared dialogs/notifications never substitute

@@ -16,10 +16,10 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   allows cleartext traffic for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
   language: `sessions_header`, `sessions_reloading`, `new_session`, `sessions_list`,
-  `session_row_<id>`, `session_menu_<id>`, `session_delete_<id>`, `delete_dialog`,
-  `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`, `chat_back`,
-  `chat_input`, `chat_send`, `decision_back`, `decision_option_<question>_<option>`,
-  `decision_send`,
+  `session_row_<id>`, `session_menu_<id>`, `session_delete_<id>`, `session_deleting_<id>`,
+  `delete_dialog`, `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`,
+  `sessions_loading`, `chat_back`, `chat_input`, `chat_send`, `decision_back`,
+  `decision_option_<question>_<option>`, `decision_send`,
   `decision_send_end`.
 - Every test saves a full-screen PNG through `UiAutomation.executeShellCommand` and
   `screencap` in `/data/local/tmp/agenteverywhere-e2e`. In CI the workflow pulls the
@@ -35,17 +35,27 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `IllegalStateException` as "not there yet" and retry until the 15 s timeout instead of
   failing the test. Waiting for a tag or text after an intent must always go through
   `waitForTag`/`waitForText`/`hasTag`/`hasText`, not a bare `fetchSemanticsNodes()` call.
+- `.github/scripts/emulator-e2e.sh` sets `hide_error_dialogs 1` before the suite. A
+  Pixel Launcher ANR dialog takes window focus, and Android denies clipboard reads to an
+  unfocused app, which otherwise breaks the composer paste semantics action. Compose
+  marks indeterminate spinners with `ProgressBarRangeInfo.Indeterminate` (current `0f`,
+  range `0f..0f`), not `NaN`; the idle pull-to-refresh arrow is a determinate `0f..1f`
+  progress node.
 
 Cases in `PhoneE2ETest`:
 
 | Test | Flow |
 |---|---|
 | `sessionList_opensChat_andSendsReply` | Session list with kind icon and preview, open chat, send a reply, assert the bridge receives the exact text and shows the answer |
+| `initialLoad_showsOneSpinner_andKeepsHeader` | Delayed first list response shows exactly one indeterminate spinner, no `sessions_reloading` row, and keeps the `Sessions` header and the `VPN offline` status pill visible |
+| `pullToRefresh_showsContentIndicatorOnlyDuringGesture` | A swipe-down gesture triggers a second `GET /sessions` and shows the `sessions_reloading` content row and one indeterminate spinner until the response arrives |
 | `chat_composer_pastesShortAndLongMultilineText_atCursor` | Short and long multi-line text in the composer stays visible, keeps the cursor after the inserted text (including an insertion in the middle) and enables Send |
 | `markdown_rendersAsPlainText_inPreviewAndChat` | Markdown links, code spans and long text render as plain text in the list preview and chat bubble without raw markers |
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `delete_asksFirst_andRemovesOnlyConfirmedSession` | Open the delete dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only that session, sends DELETE) |
+| `delete_showsDeletingRow_andReloadUsesTheContentRow` | Gate the delete and the reload with fake-bridge latches: the affected row shows `Deleting…` while no reload row is visible, the post-delete reload shows the `sessions_reloading` content row, the deleted row disappears, and returning to the list shows the same content row |
+| `pullDown_refreshesAndShowsTheContentIndicator` | An explicit pull shows the `sessions_reloading` content row while the list fetch is gated, loads the new row, clears the row, and a second fast pull finishes without leaving it visible |
 | `deleteDialog_fitsLargerAccessibilityFontScale` | Delete dialog at a 1.5x system font scale: title and body wrap inside the surface padding, both actions stay visible, and the previous scale is restored and verified |
 | `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title, opens its chat without a placeholder title, then shows the content title after the first message |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |

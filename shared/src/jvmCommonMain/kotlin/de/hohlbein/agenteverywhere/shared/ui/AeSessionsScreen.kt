@@ -120,7 +120,9 @@ fun AeSessionsScreen(
                                 AePrimaryButton(label = "Retry", onClick = onRetryLoad)
                             }
                         } else {
-                            AeCenteredMessage { CircularProgressIndicator() }
+                            AeCenteredMessage {
+                                CircularProgressIndicator(modifier = Modifier.testTag("sessions_loading"))
+                            }
                         }
                     } else if (state.creating) {
                         AeCreatingMessage()
@@ -158,7 +160,9 @@ fun AeSessionsScreen(
                         } else if (state.createDirectly) {
                             AeCreatingMessage()
                         } else {
-                            AeCenteredMessage { CircularProgressIndicator() }
+                            AeCenteredMessage {
+                                CircularProgressIndicator(modifier = Modifier.testTag("sessions_loading"))
+                            }
                         }
                     } else {
                         Column(
@@ -194,7 +198,8 @@ fun AeSessionsScreen(
                                 items(sessions, key = { it.id }) { session ->
                                     AeSessionRow(
                                         session = session,
-                                        deleting = state.deletingSessionId != null,
+                                        deleting = state.deletingSessionId == session.id,
+                                        deleteEnabled = state.deletingSessionId == null,
                                         onClick = { onOpen(session) },
                                         onDelete = { onRequestDelete(session) },
                                     )
@@ -271,6 +276,7 @@ private fun AeNewSessionRow(onClick: () -> Unit) {
 private fun AeSessionRow(
     session: Session,
     deleting: Boolean,
+    deleteEnabled: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -319,37 +325,46 @@ private fun AeSessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box {
-                IconButton(
-                    onClick = { menuOpen = true },
-                    modifier = Modifier.testTag("session_menu_${session.id}"),
-                    enabled = !deleting,
-                ) {
-                    Icon(
-                        imageVector = AeIcons.Overflow,
-                        contentDescription = "More actions",
-                        modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
-                        tint = AeTheme.colors.inkMuted,
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "Delete",
-                                style = AeTheme.type.label,
-                                color = AeTheme.colors.danger,
-                            )
-                        },
-                        onClick = {
-                            menuOpen = false
-                            onDelete()
-                        },
-                        modifier = Modifier.testTag("session_delete_${session.id}"),
-                    )
+            if (deleting) {
+                Text(
+                    "Deleting…",
+                    modifier = Modifier.testTag("session_deleting_${session.id}"),
+                    style = AeTheme.type.label,
+                    color = AeTheme.colors.inkMuted,
+                )
+            } else {
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.testTag("session_menu_${session.id}"),
+                        enabled = deleteEnabled && !deleting,
+                    ) {
+                        Icon(
+                            imageVector = AeIcons.Overflow,
+                            contentDescription = "More actions",
+                            modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                            tint = AeTheme.colors.inkMuted,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Delete",
+                                    style = AeTheme.type.label,
+                                    color = AeTheme.colors.danger,
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                            modifier = Modifier.testTag("session_delete_${session.id}"),
+                        )
+                    }
                 }
             }
         }

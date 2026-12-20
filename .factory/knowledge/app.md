@@ -311,8 +311,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   session is added to the list state with a blank title and opening the chat focuses its
   input; going back reloads the list so the content title comes from opencode (or the
   bridge's first-message fallback). Phone notifications pass the session title through
-  without a placeholder. The list reloads on return and by
-  pull-to-refresh (`PullToRefreshBox`). A failed reload keeps the existing rows and shows
+  without a placeholder. The list reloads on return and by pull-to-refresh
+  (`PullToRefreshBox`). The initial load shows only the centered spinner
+  (`sessions_loading`) while the header and status stay visible; the `PullToRefreshBox`
+  overlay indicator is disabled, and the pull gesture still triggers a reload whose
+  `Reloading sessions` row (`sessions_reloading`) shows in the content column. The E2E
+  helpers count progress nodes equal to `ProgressBarRangeInfo.Indeterminate`
+  (`current = 0f`, `range = 0f..0f`; not `NaN`); the initial-load test asserts exactly one
+  indeterminate spinner plus the `Sessions` header and the `VPN offline` status pill (the
+  emulator has no VPN transport and the header shows both offline pills), and the pull
+  test asserts the `sessions_reloading` row and one indeterminate spinner while its
+  `GET /sessions` is in flight and none after. A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
   An empty list that failed to reload shows `loadError` with Retry for the load, and a
@@ -403,6 +412,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the old direct decision route. Notification replies use the same
   `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
   the notification.
+- Phone delete feedback (#83): the pull-to-refresh overlay indicator is disabled (#71)
+  and reloads show the content `Reloading sessions` row, so an automatic post-delete
+  reload cannot show a pull-to-refresh spinner. Confirming delete shows `Deleting…`
+  (`session_deleting_<id>`) on the affected row while `deletingSessionId` is set and
+  hides its overflow menu; other rows' menus stay disabled. Covered by the phone E2E
+  delete/pull tests (gated delete and list latches, plus a fast pull).
 - `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
   `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
   label/hint, marks the option whose id equals `question.recommended` with `Recommended`,
@@ -510,14 +525,20 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   `sessions_list`, session rows and delete, delete confirmation (`delete_dialog`,
   `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back
-  and decision options/buttons. Fourteen tests cover list/chat/reply, composer short and
-  long multi-line paste with cursor placement, markdown preview/chat, waiting and failed
-  send, decision selection/end, delete cancel/confirm, the delete dialog at 1.5x
-  accessibility font scale, empty-list creation, list error/retry, reload indicator
-  bounds and status-pill separation (exactly one progress node between header and
-  `+ New Session`), bridge offline without a reload indicator, a gated aggregate preview
-  request that keeps the header and rows visible before previews arrive, notification
-  and deep-link intents, and the serial/aggregate load timing comparison. The dialog
+  and decision options/buttons. Eighteen tests cover list/chat/reply, initial load
+  showing one indeterminate spinner with the header and `VPN offline` status pill visible
+  (with a `sessionListGate` on `FakeBridgeServer` delaying `GET /sessions`), a
+  pull-to-refresh gesture showing the `sessions_reloading` row while its `GET /sessions`
+  is in flight, composer short and long multi-line paste with cursor placement, markdown
+  preview/chat, waiting and failed send, decision selection/end, delete cancel/confirm,
+  the delete dialog at 1.5x accessibility font scale, the delete row's `Deleting…` state
+  and the content reload row after the delete (gated `FakeBridgeServer` delete/list
+  latches) with a deliberate pull gesture showing the same content row, empty-list
+  creation, list error/retry, reload indicator bounds and status-pill separation (exactly
+  one progress node between header and `+ New Session`), bridge offline without a reload
+  indicator, a gated history that keeps the header and rows visible before previews
+  arrive, notification/deep-link intents, and the serial/aggregate load timing
+  comparison. The dialog
   checks assert the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding,
   `Space4` inset, `Space3` button gap) and `aeShapes().extraLarge` directly, measure
   title/body/action bounds against the tagged Surface using values derived from
