@@ -431,7 +431,6 @@ class PhoneE2ETest {
     }
 
     @Test
-    @Test
     fun sessionLoadTiming_comparesLegacySerialWithAggregate() {
         val count = 10
         for (index in 0 until count) {
