@@ -51,13 +51,18 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `HttpURLConnection` and `org.json` (dependency `org.json:json:20240303`), the
   `Dispatchers.IO` actual, and from #53 the shared Compose UI source set under
   `shared/ui/`; `androidUnitTest` and `desktopTest` also declare `org.json`.
-  timeout 5 s connect / 30 s read (130 s read for `say`, the bridge waits up to 120 s),
+  timeout 5 s connect / 30 s read (including `say`, which the bridge answers promptly),
   calls `GET /sessions?limit=N`, `POST /sessions` with `{"title", "agent"}` plus non-null
   `channel` and `device`, `GET /sessions/<id>/history?limit=N`,
   `POST /sessions/<id>/say` with `{"text": text}` unchanged, `GET /sessions/<id>/card` and
   `POST /sessions/<id>/decision`. `createSession` parses `id`; invalid JSON and a missing or
   blank id throw `BridgeResponseException`, and all non-2xx responses including 404 keep the
-  bridge `error` text. `say` parses `answer`, `time` and `user`; a non-2xx
+  bridge `error` text. `say` parses `answer`, `time` and `user`; when the bridge returns
+  202 `pending` with a `turn` id it polls `GET /sessions/<id>/turn?turn=<id>` every 1 s
+  until the done response, so short and multi-minute turns share the same `Reply` path
+  and `ChatState`/notification-reply callers are unchanged. A transport `IOException`
+  during a poll is retried up to 10 times at 1 s intervals so a brief tailnet drop or
+  bridge restart resumes the same turn; a non-2xx response still ends the wait at once. A non-2xx
   `error` field becomes the `BridgeResponseException` message (with its HTTP `status`); a 404
   from card or decision returns `null` (closed/missing card), other non-2xx throws
   `BridgeResponseException`; transport failures stay `IOException`. `isBridgeUnreachable()`
@@ -142,8 +147,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   states and `chatCallback` pass-through.
 - Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message,
   time)`) is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient`
-  parses `answer`, `time` and `user`, uses a 130 s read timeout (bridge waits up to 120 s)
-  and turns a non-2xx `error` field into the `IOException` message.
+  parses `answer`, `time` and `user`, polls `/sessions/<id>/turn?turn=<id>` on a 202
+  `pending` reply, uses the 30 s read timeout and turns a non-2xx `error` field into the
+  `IOException` message.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`).
   `buildSessionListTemplate` takes sessions, `loading`, an optional error text, `status`,

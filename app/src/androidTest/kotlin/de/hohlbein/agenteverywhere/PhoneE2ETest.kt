@@ -198,6 +198,7 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("Please retry this")
         onNodeWithTag("chat_send").performClick()
         waitForText("Send failed")
+        waitForInputText("Please retry this")
         onNodeWithTag("chat_input").assertTextContains("Please retry this")
         screenshot("05-chat-send-error")
     }
@@ -614,6 +615,20 @@ class PhoneE2ETest {
 
     private fun waitForText(text: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+    }
+
+    private fun waitForInputText(text: String) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            try {
+                val node = compose.onNodeWithTag("chat_input").fetchSemanticsNode()
+                SemanticsProperties.EditableText in node.config &&
+                    node.config[SemanticsProperties.EditableText].text.contains(text)
+            } catch (_: AssertionError) {
+                false
+            } catch (_: IllegalStateException) {
+                false
+            }
+        }
     }
 
     private fun paste(text: String) {
