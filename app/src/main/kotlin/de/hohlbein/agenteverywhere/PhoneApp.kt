@@ -73,6 +73,7 @@ fun PhoneApp(
                 sessionId = session.id,
                 client = client,
                 onBack = backToList,
+                vpnConnectedOverride = vpnConnected,
             )
         } else {
             PhoneChatScreen(

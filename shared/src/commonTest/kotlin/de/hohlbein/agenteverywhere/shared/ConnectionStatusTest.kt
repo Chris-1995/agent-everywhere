@@ -67,6 +67,37 @@ class ConnectionStatusTest {
     }
 
     @Test
+    fun connectedKeepsBothIndicatorsWithSuccessTone() {
+        val status = ConnectionStatus.of(BridgeStatus.CONNECTED, vpnConnected = true)
+
+        val indicators = statusIndicators(status)
+
+        assertEquals(listOf(StatusKind.BRIDGE, StatusKind.VPN), indicators.map { it.kind })
+        assertTrue(indicators.all { it.label == null })
+        assertEquals(StatusTone.SUCCESS, indicators[0].tone)
+        assertEquals(StatusTone.SUCCESS, indicators[1].tone)
+        assertTrue(indicators.none { it.pulses })
+    }
+
+    @Test
+    fun checkingAndOfflineKeepTheirLabelsAndTones() {
+        val checking = statusIndicators(ConnectionStatus.of(BridgeStatus.CHECKING, vpnConnected = true))
+        assertEquals(listOf(StatusKind.BRIDGE, StatusKind.VPN), checking.map { it.kind })
+        assertEquals("Bridge checking", checking[0].label)
+        assertNull(checking[1].label)
+        assertEquals(StatusTone.WARNING, checking[0].tone)
+        assertEquals(StatusTone.SUCCESS, checking[1].tone)
+        assertTrue(checking[0].pulses)
+        assertFalse(checking[1].pulses)
+
+        val offline = statusIndicators(ConnectionStatus.of(BridgeStatus.CONNECTED, vpnConnected = false))
+        assertEquals(listOf(StatusKind.BRIDGE, StatusKind.VPN), offline.map { it.kind })
+        assertEquals(listOf("Bridge offline", "VPN offline"), offline.map { it.label })
+        assertEquals(listOf(StatusTone.DANGER, StatusTone.DANGER), offline.map { it.tone })
+        assertTrue(offline.none { it.pulses })
+    }
+
+    @Test
     fun vpnReconnectRetriesUnloadedOrUnreachableScreensOnly() {
         assertFalse(shouldReloadOnVpnReconnect(connected = false, loaded = false, unreachable = false))
         assertFalse(shouldReloadOnVpnReconnect(connected = false, loaded = true, unreachable = true))

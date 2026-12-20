@@ -353,12 +353,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `PhoneChatUiTest.chatMessagesRenderMarkdownAsPlainText` and the phone E2E test
   `markdown_rendersAsPlainText_inPreviewAndChat`.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
-  shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions and chat) and
-  once in `DecisionPage`; updates arrive from the network callback without a tap.
-  `PhoneStatusIndicators` renders `ConnectionStatus.of(...)`: connected is quiet, bridge
-  `CHECKING` shows the amber checking glyph with a pulse, offline shows `danger` pills with
-  the shared icon and `Bridge offline` / `VPN offline` labels (`statusIconRes` and
-  `statusTone` from shared). `PhoneSessionsState` tracks `loaded` and `unreachable`:
+  shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions, chat and
+  decision) and once in a direct `DecisionPage`; updates arrive from the network callback
+  without a tap. `AeStatusIndicators` renders `statusIndicators(ConnectionStatus.of(...))`
+  shared by phone and desktop: both `status_bridge` and `status_vpn` pills stay visible in
+  every state (#74), with labels to the left of the fixed icon pills so the icons do not
+  move when the state changes: connected has no label and uses the success tone, bridge
+  `CHECKING` shows an amber pulsing pill with `Bridge checking`, offline shows `danger`
+  pills with the shared icon and `Bridge offline` / `VPN offline` labels (`statusIconRes`
+  and `statusTone` from shared). `PhoneSessionsState` tracks `loaded` and `unreachable`:
   transport load failures leave `loadError` empty and the screen hides `createError`, so the
   status shows `Bridge offline`; HTTP failures keep their error row. `PhoneApp`, `PhoneChatScreen` and
   `DecisionPage` retry a failed load on VPN reconnect through the shared
@@ -502,11 +505,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Debug builds also accept `MainActivity.EXTRA_VPN_CONNECTED` (`vpn_connected`) to pin
-  the VPN status in E2E status-pill checks.
+  the VPN status in E2E status-pill checks; it reaches sessions, chat and decision
+  (including a direct `session_id` decision page).
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
-  `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
-  options/buttons. Seventeen tests cover list/chat/reply, initial load showing one
+  `delete_body`, `delete_cancel`, `delete_confirm`), status icons (`status_bridge`,
+  `status_vpn`), chat input/send/back and decision
+  options/buttons. Nineteen tests cover list/chat/reply, initial load showing one
   indeterminate spinner with the header and `VPN offline` status pill visible (with a
   `sessionListGate` on `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh
   gesture showing the `sessions_reloading` row while its `GET /sessions` is in flight,
@@ -517,8 +522,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   a deliberate pull gesture showing the same content row, empty-list creation, list
   error/retry, reload indicator bounds and status-pill separation (exactly one progress
   node between header and `+ New Session`), bridge offline without a reload indicator, a
-  gated history that keeps the header and rows visible before previews arrive, and
-  notification/deep-link intents. The dialog
+  gated history that keeps the header and rows visible before previews arrive,
+  notification/deep-link intents, connected status screenshots on list/chat/decision,
+  and checking/offline status checks on chat/decision with unchanged icon bounds
+  (`historyGate` and `cardGate` on `FakeBridgeServer`). The dialog
   checks assert the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding,
   `Space4` inset, `Space3` button gap) and `aeShapes().extraLarge` directly, measure
   title/body/action bounds against the tagged Surface using values derived from

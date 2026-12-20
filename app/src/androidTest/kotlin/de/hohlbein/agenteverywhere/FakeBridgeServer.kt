@@ -55,6 +55,7 @@ internal class FakeBridgeServer {
     @Volatile var deleteGate: CountDownLatch? = null
     @Volatile var sessionListGate: CountDownLatch? = null
     @Volatile var historyGate: CountDownLatch? = null
+    @Volatile var cardGate: CountDownLatch? = null
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
     @Volatile var answerText = "Answer from bridge"
@@ -198,6 +199,7 @@ internal class FakeBridgeServer {
     }
 
     private fun card(sessionId: String): Pair<Int, String> {
+        cardGate?.await(15, TimeUnit.SECONDS)
         val card = synchronized(this) { cards[sessionId] } ?: return status(404, "No card")
         if (card.closed) return status(404, "Decision closed")
         return 200 to cardJson(card).toString()

@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
                     DecisionPage(
                         sessionId = decisionId,
                         client = client,
+                        vpnConnectedOverride = vpnConnected,
                     )
                 } else {
                     PhoneApp(
