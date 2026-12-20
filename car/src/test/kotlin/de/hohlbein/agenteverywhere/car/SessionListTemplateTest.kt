@@ -170,6 +170,23 @@ class SessionListTemplateTest {
         assertEquals(SessionSelection.Ignore, sessionSelection(0, offlineRowCount = 0, hasErrorRow = true))
         assertEquals(SessionSelection.Create, sessionSelection(1, offlineRowCount = 0, hasErrorRow = true))
         assertEquals(SessionSelection.Ignore, sessionSelection(-1, offlineRowCount = 0, hasErrorRow = false))
+
+        assertEquals(
+            SessionSelection.Ignore,
+            sessionSelection(0, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
+        assertEquals(
+            SessionSelection.Retry,
+            sessionSelection(1, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
+        assertEquals(
+            SessionSelection.Create,
+            sessionSelection(2, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
+        assertEquals(
+            SessionSelection.Open(0),
+            sessionSelection(3, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
     }
 
     @Test

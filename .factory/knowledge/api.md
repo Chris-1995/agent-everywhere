@@ -105,8 +105,8 @@ Existing routes:
   (falling back to the start time, never the whole history).
 - Card writes and channel meta writes are atomic (temp file + `os.replace`); card read,
   decision prompt and card write hold a per-session card lock so concurrent answers to one card
-  are not lost, and a decision prompt also takes the session turn lock. `POST /sessions`,
-  decisions and `POST /sessions/<id>/card` share that card lock.
+  are not lost, and a decision prompt also takes the session turn lock. `POST
+  /sessions/<id>/decision` and `POST /sessions/<id>/card` share that card lock.
 - Malformed requests return 400: non-object JSON bodies, invalid `Content-Length`,
   non-numeric `GET /sessions?limit=`, like the history route.
 - `tools/mcp` `read_knowledge` serves only `docs/**.md` and `.factory/knowledge/*.md`.
