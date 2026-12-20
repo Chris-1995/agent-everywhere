@@ -1,10 +1,15 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -16,7 +21,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -96,6 +103,41 @@ class PhoneE2ETest {
         val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
         assertEquals("Hello bridge", JSONObject(say.body).getString("text"))
         screenshot("03-chat-answer")
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun chat_composer_pastesShortAndLongMultilineText_atCursor() {
+        server.addSession(FakeSession(id = "paste-1", title = "Paste draft"))
+        launchActivity()
+        waitForTag("session_row_paste-1")
+        onNodeWithTag("session_row_paste-1").performClick()
+        waitForTag("chat_input")
+        waitForText("No messages yet")
+        onNodeWithTag("chat_send").assertIsNotEnabled()
+
+        onNodeWithTag("chat_input").performClick()
+        paste("Kurz")
+        onNodeWithTag("chat_input").assertTextContains("Kurz")
+        waitForSelection("chat_input", TextRange(4))
+        onNodeWithTag("chat_send").assertIsEnabled()
+
+        val multiline = (1..8).joinToString("\n") { "Zeile $it mit Text" }
+        onNodeWithTag("chat_input").performTextInputSelection(TextRange(0, 4))
+        paste(multiline)
+        onNodeWithTag("chat_input").assertTextContains("Zeile 1 mit Text", substring = true)
+        onNodeWithTag("chat_input").assertTextContains("Zeile 8 mit Text", substring = true)
+        onNodeWithTag("chat_input").assertIsDisplayed()
+        waitForSelection("chat_input", TextRange(multiline.length))
+        onNodeWithTag("chat_send").assertIsEnabled()
+        screenshot("15-chat-composer-multiline")
+
+        onNodeWithTag("chat_input").performTextInputSelection(TextRange(6))
+        paste("short ")
+        onNodeWithTag("chat_input").assertTextContains("Zeile short 1 mit Text", substring = true)
+        waitForSelection("chat_input", TextRange(6 + "short ".length))
+        onNodeWithTag("chat_send").assertIsEnabled()
+        screenshot("16-chat-composer-inserted")
     }
 
     @Test
@@ -353,6 +395,23 @@ class PhoneE2ETest {
 
     private fun waitForText(text: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+    }
+
+    private fun paste(text: String) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("chat composer paste", text))
+        compose.onNodeWithTag("chat_input").performSemanticsAction(SemanticsActions.PasteText) { it() }
+        compose.waitForIdle()
+    }
+
+    private fun waitForSelection(tag: String, expected: TextRange) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            val nodes = compose.onAllNodesWithTag(tag).fetchSemanticsNodes()
+            nodes.isNotEmpty() &&
+                SemanticsProperties.TextSelectionRange in nodes.first().config &&
+                nodes.first().config[SemanticsProperties.TextSelectionRange] == expected
+        }
     }
 
     private fun waitUntilTagEnabled(tag: String) {

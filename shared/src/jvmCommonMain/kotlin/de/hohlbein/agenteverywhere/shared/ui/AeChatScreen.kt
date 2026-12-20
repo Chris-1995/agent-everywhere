@@ -41,7 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -86,6 +88,10 @@ fun AeChatScreen(
         onInputChange(value)
     }
     val currentOnAssistantAnswer by rememberUpdatedState(onAssistantAnswer)
+    var fieldValue by remember(session.id) {
+        mutableStateOf(TextFieldValue(input, selection = TextRange(input.length)))
+    }
+    fieldValue = composerFieldValue(fieldValue, input)
 
     val load: () -> Unit = {
         if (!loadInFlight) {
@@ -216,8 +222,11 @@ fun AeChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                 ) {
                     OutlinedTextField(
-                        value = input,
-                        onValueChange = updateInput,
+                        value = fieldValue,
+                        onValueChange = { newValue ->
+                            fieldValue = newValue
+                            updateInput(newValue.text)
+                        },
                         modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("chat_input"),
                         placeholder = { Text("Message", style = AeTheme.type.body) },
                         shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
@@ -264,6 +273,18 @@ fun AeChatScreen(
         }
     }
 }
+
+/**
+ * Keeps the selection from typing and paste while the text matches the hoisted String.
+ * An external text change (send clearing the field, speech input, failed send restore)
+ * moves the cursor to the end.
+ */
+internal fun composerFieldValue(current: TextFieldValue, input: String): TextFieldValue =
+    if (current.text == input) {
+        current
+    } else {
+        TextFieldValue(input, selection = TextRange(input.length))
+    }
 
 private class InputDraft(var value: String)
 
