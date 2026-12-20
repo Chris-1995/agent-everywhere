@@ -26,6 +26,10 @@ recognition, no cached answers.
 - E9: GitHub Actions builds Android, 2,000 minutes per month on private repositories; the Pi
   cannot build Android.
 - E10: Sideload the APK, no store review.
+- E10 correction (2026-12-20): Android Auto does not list sideloaded Car App Library apps
+  on a normal head unit; "Unknown sources" does not apply to them. The car icon needs the
+  Play internal testing track (signed with the fixed keystore) or a developer head unit
+  (AAWireless developer mode / Desktop Head Unit). See `docs/operations.md`.
 - E11: Gestures later; the card keeps an empty feature field.
 - E12: Project knowledge lives in the repository (`docs/` plus the MCP search in `tools/mcp/`).
 - E13: MIT license.

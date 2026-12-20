@@ -176,6 +176,29 @@ A later release build is prepared in `app/build.gradle.kts` (release build type 
 same signing config); the workflow then needs a matching `:app:assembleRelease` step and the
 artifact path `app/build/outputs/apk/release/app-release.apk`.
 
+### Android Auto launcher
+
+Android Auto only lists a templated app (Car App Library) in the car launcher when the
+install is trusted. The "Allow unknown sources" developer option does not apply to apps
+built with the Car App Library; Google documents this at
+https://developer.android.com/training/cars/testing. A sideloaded APK (`adb install` or the
+8446 download) therefore gives no app icon on a normal car head unit; the validator logs
+`Package DENIED; failed all other checks` for `template` / `MESSAGING` apps.
+
+Two paths to the car:
+
+- Play internal testing track (official): upload the signed build for
+  `de.hohlbein.agenteverywhere` to the Play Console with the fixed keystore, add the
+  phone's Google account as tester, install through the Play Store. Templated messaging
+  apps are allowed on internal and closed testing tracks
+  (https://developer.android.com/training/cars/communication/templated-messaging).
+- Developer head unit: AAWireless in developer mode, or the Desktop Head Unit for tests on
+  the computer (see below).
+
+The manifest side is already in place: `car` merges `AgentEverywhereCarAppService`,
+category `androidx.car.app.category.MESSAGING`, `minCarApiLevel` 7 and
+`res/xml/automotive_app_desc.xml` (`notification`, `template`) into the APK.
+
 ### State (2026-12-18)
 
 What is set up and what has not run yet:
