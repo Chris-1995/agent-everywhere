@@ -51,6 +51,8 @@ internal class FakeBridgeServer {
 
     @Volatile private var running = true
     @Volatile var sayGate: CountDownLatch? = null
+    @Volatile var deleteGate: CountDownLatch? = null
+    @Volatile var sessionListGate: CountDownLatch? = null
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
     @Volatile var answerText = "Answer from bridge"
@@ -131,6 +133,7 @@ internal class FakeBridgeServer {
         val method = request.method
         val path = request.path
         if (method == "GET" && path == "/sessions") {
+            sessionListGate?.await(15, TimeUnit.SECONDS)
             if (failNextSessionList) {
                 failNextSessionList = false
                 return status(503, "Bridge unavailable")
@@ -147,6 +150,7 @@ internal class FakeBridgeServer {
             return 200 to JSONObject().put("id", id).toString()
         }
         if (method == "DELETE" && path.startsWith("/sessions/") && path.count { it == '/' } == 2) {
+            deleteGate?.await(15, TimeUnit.SECONDS)
             val sessionId = path.removePrefix("/sessions/")
             val removed = synchronized(this) {
                 cards.remove(sessionId)

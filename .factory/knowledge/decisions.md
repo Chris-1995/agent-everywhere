@@ -162,3 +162,10 @@ recognition, no cached answers.
   host) and fall back to the default; the channel is passed on `createSession` and set
   on resume through the shared client, and `bridge.py` preserves a stored device/feature
   when a channel update omits them; no desktop speech pipeline yet.
+
+- Phone delete and pull-to-refresh (#83, 2026-12-20): the pull-to-refresh indicator is
+  tied to an explicit pull gesture in `PhoneApp` (`pullRefreshing`, cleared when the
+  shared `loading` finishes) instead of `state.loading`; `state.loading` still drives the
+  bridge checking status and automatic reloads. Confirming delete shows `Deleting…` on
+  the affected row while the delete runs; other rows' Delete buttons remain disabled.
+  Kept separate from #71 (indicator placement and status pill separation).

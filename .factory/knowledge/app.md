@@ -337,6 +337,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the old direct decision route. Notification replies use the same
   `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
   the notification.
+- Phone delete and pull-to-refresh (#83): `PhoneApp` keeps its own `pullRefreshing` flag
+  only for the `PullToRefreshBox` gesture, so automatic reloads (after delete, VPN
+  reconnect or returning from chat/decision) still set `state.loading` and the bridge
+  checking status without showing the pull-to-refresh spinner; the indicator clears when
+  `state.loading` finishes. The affected row shows `Deleting…` (`session_deleting_<id>`)
+  while `deletingSessionId` is set; other row Delete buttons stay disabled.
 - `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
   `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
   label/hint, marks the option whose id equals `question.recommended` with `Recommended`,
@@ -427,10 +433,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Nine tests cover list/chat/reply, composer short and long multi-line
+  options/buttons. Eleven tests cover list/chat/reply, composer short and long multi-line
   paste with cursor placement, markdown preview/chat, waiting and failed send, decision
-  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
-  notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  selection/end, delete cancel/confirm, empty-list creation, list error/retry,
+  notification/deep-link intents, the delete reload without a pull-to-refresh spinner
+  (gated `FakeBridgeServer` delete/list latches) and a deliberate pull gesture still
+  showing the indicator. Tests launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's

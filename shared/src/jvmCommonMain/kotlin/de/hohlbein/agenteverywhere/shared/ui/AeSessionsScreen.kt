@@ -202,7 +202,10 @@ fun AeSessionsScreen(
                                 )
                             }
                             LazyColumn(
-                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .testTag("sessions_list"),
                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                             ) {
                                 item {
@@ -211,7 +214,8 @@ fun AeSessionsScreen(
                                 items(sessions, key = { it.id }) { session ->
                                     AeSessionRow(
                                         session = session,
-                                        deleting = state.deletingSessionId != null,
+                                        deleting = state.deletingSessionId == session.id,
+                                        deleteEnabled = state.deletingSessionId == null,
                                         onClick = { onOpen(session) },
                                         onDelete = { onRequestDelete(session) },
                                     )
@@ -268,6 +272,7 @@ private fun AeNewSessionRow(onClick: () -> Unit) {
 private fun AeSessionRow(
     session: Session,
     deleting: Boolean,
+    deleteEnabled: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -313,12 +318,21 @@ private fun AeSessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("session_delete_${session.id}"),
-                enabled = !deleting,
-            ) {
-                Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
+            if (deleting) {
+                Text(
+                    "Deleting…",
+                    modifier = Modifier.testTag("session_deleting_${session.id}"),
+                    style = AeTheme.type.label,
+                    color = AeTheme.colors.inkMuted,
+                )
+            } else {
+                TextButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("session_delete_${session.id}"),
+                    enabled = deleteEnabled,
+                ) {
+                    Text("Delete", style = AeTheme.type.label, color = AeTheme.colors.danger)
+                }
             }
         }
     }
