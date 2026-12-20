@@ -49,6 +49,11 @@ Existing routes:
   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
   opencode `agent` name when it is one of `general`, `decision`, `work`, `factory`,
   else `general`.
+  A blank opencode title stays empty (no `(untitled)` or `Voice session` placeholder);
+  stored generic titles (`Voice session`, `Voice chat`, trimmed and case-insensitive) are
+  treated as blank, and if opencode leaves the title blank after the first user message,
+  the bridge derives the title from the first non-empty user line (context card stripped,
+  at most 60 chars).
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored

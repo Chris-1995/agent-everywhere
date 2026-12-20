@@ -21,7 +21,14 @@ fun statusTint(kind: StatusKind, status: ConnectionStatus): CarColor =
 // Header end actions in the car host do not carry two labelled indicators; offline text
 // goes into a status row at the top of the list instead.
 fun statusHeader(title: String, status: ConnectionStatus, context: Context?): Header {
-    val builder = Header.Builder().setTitle(title)
+    val builder = Header.Builder()
+    if (title.isNotBlank()) {
+        builder.setTitle(title)
+    } else {
+        // Header needs a title or a start action; a blank session title keeps both the
+        // header title and the placeholder empty.
+        builder.setStartHeaderAction(Action.BACK)
+    }
     if (context != null) {
         StatusKind.entries.forEach { kind ->
             builder.addEndHeaderAction(
