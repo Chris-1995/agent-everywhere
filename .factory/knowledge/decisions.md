@@ -292,3 +292,14 @@ recognition, no cached answers.
   holds it outside `messages`; the final reply replaces the preview with the complete
   answer and timestamp, and failure clears it. The car templates keep the waiting template
   (phone-only preview).
+- Phone chat history window (#105, 2026-12-20): opening a chat loads the last ten visible
+  user/assistant messages (`CHAT_TURNS = 10`), not the last ten raw opencode entries. The
+  bridge's `/history?limit=N` asks opencode for a bounded overfetched raw window
+  (`max(4*N, 20)`, doubling up to 1000 only when fewer than N visible messages result) and
+  drops a leading mid-answer assistant fragment, so ten visible messages arrive without
+  fetching the whole session history. Consecutive assistant steps of one turn are joined
+  into one complete answer message; blank tool/reasoning-only assistant steps neither
+  create a message nor consume the ten-message budget. Shared `ChatState` also filters
+  blanks before `takeLast(CHAT_TURNS)` on load and send, and `phoneChatMessages` keeps its
+  markdown/filter pass. Covered by bridge tests for overfetch, joining and long multi-step
+  growth plus `ChatStateTest`/`PhoneChatUiTest`; car `recentMessages` shares the ten limit.

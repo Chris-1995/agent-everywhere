@@ -58,31 +58,23 @@ def _fake_opencode(sessions: int, latency: float, messages: int,
             return subprocess.CompletedProcess(cmd, 0, json.dumps(data), "")
         if "/message?" in path:
             sid = path.split("/")[3]
-            if blank_titles:
-                data = {"data": [
-                    {
+            data_messages = []
+            for number in range(messages):
+                if number % 2 == 0:
+                    text = f"Plan {sid}" if blank_titles else f"question {sid} {number}"
+                    data_messages.append({
                         "type": "user",
-                        "text": f"Plan {sid}",
-                        "time": {"created": 100},
-                    },
-                ] + [
-                    {
+                        "text": text,
+                        "time": {"created": 100 + number},
+                    })
+                else:
+                    data_messages.append({
                         "type": "assistant",
-                        "time": {"created": 200 + number},
+                        "time": {"created": 100 + number},
                         "content": [{"type": "text", "text": f"{sid} {number}"}],
-                    }
-                    for number in range(messages - 1)
-                ]}
-            else:
-                data = {"data": [
-                    {
-                        "type": "assistant",
-                        "time": {"created": 200 + number},
-                        "content": [{"type": "text", "text": f"{sid} {number}"}],
-                    }
-                    for number in range(messages)
-                ]}
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(data), "")
+                    })
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": data_messages}), "")
         raise AssertionError(f"unexpected opencode call: {path}")
     return run
 

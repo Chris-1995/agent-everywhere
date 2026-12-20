@@ -5,7 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
-const val CHAT_TURNS = 5
+const val CHAT_TURNS = 10
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
@@ -41,7 +41,7 @@ class ChatState(
             runCatching { client.history(sessionId, limit = CHAT_TURNS) }
         }
         result.onSuccess {
-            messages = it.takeLast(CHAT_TURNS)
+            messages = it.filter { message -> message.text.isNotBlank() }.takeLast(CHAT_TURNS)
             error = null
             unreachable = false
             loaded = true
@@ -81,7 +81,7 @@ class ChatState(
             messages = (messages.orEmpty() + listOf(
                 reply.user,
                 Message("assistant", reply.answer, reply.time),
-            )).takeLast(CHAT_TURNS)
+            )).filter { message -> message.text.isNotBlank() }.takeLast(CHAT_TURNS)
             unreachable = false
         }.onFailure {
             partialAnswer = ""

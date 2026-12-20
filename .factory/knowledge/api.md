@@ -107,12 +107,18 @@ Existing routes:
   disconnects during a response are swallowed (`BrokenPipeError`, `ConnectionResetError`),
   and the server `handle_error` ignores them instead of printing a traceback.
 - `DELETE /sessions/<id>`; removes the session and its channel and card files.
-- `GET /sessions/<id>/history?limit=N`; calls
-  `/api/session/<id>/message?order=desc&limit=N` (default 50), reverses the newest N
-  messages and returns `{"messages": [{"role","text","time"}]}` oldest first; assistant
-  entries include `agent` when opencode provides it. User text has the context card
-  prefix stripped. Assistant text is the join of `content[].text` for parts with
-  `type == "text"`; other part types are dropped. Errors from opencode keep their status.
+- `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
+  chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
+  entries include `agent` when opencode provides it. The bridge fetches a bounded raw
+  window from `/api/session/<id>/message?order=desc&limit=M` (`M` starts at
+  `max(4*N, 20)`, capped at 1000, and doubles only while fewer than N visible messages
+  result, dropping a leading assistant fragment if the window starts mid-answer).
+  Consecutive assistant raw messages are steps of one answer and join into one assistant
+  message; blank assistant steps (tool/reasoning only) do not create or consume a
+  message. A turn's user text has the context card prefix stripped. Assistant text is the
+  join of `content[].text` for parts with `type == "text"`; other part types are dropped.
+  Errors from opencode keep their status. Session previews (`?history=K`) use the same
+  `recent_messages()` path and cache.
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body
   must be a JSON object with a `questions` list, else 400. Returns the stored card.
 - `GET /sessions/<id>/card` returns the stored card as JSON, gzip-encoded with
