@@ -67,6 +67,34 @@ class PhoneChatUiTest {
     }
 
     @Test
+    fun chatMessagesRenderMarkdownAsPlainText() = runBlocking {
+        val client = PhoneChatFakeClient(
+            historyResult = {
+                listOf(
+                    Message("user", "Is `main` green?", 1),
+                    Message(
+                        "assistant",
+                        "Yes, see [PR #65](https://example.test/pull/65) and `build.gradle.kts`.",
+                        2,
+                    ),
+                )
+            },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val ui = phoneChatUi(state, "")
+
+        assertEquals(
+            listOf(
+                "Is main green?",
+                "Yes, see PR #65 and build.gradle.kts.",
+            ),
+            ui.messages.map { it.text },
+        )
+    }
+
+    @Test
     fun canSendNeedsTextAndIgnoresTurnsWhileWaiting() = runBlocking {
         val client = PhoneChatFakeClient()
         val state = ChatState(client, "ses_one")
