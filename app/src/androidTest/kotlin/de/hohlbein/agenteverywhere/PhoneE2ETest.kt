@@ -27,7 +27,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -1249,7 +1251,15 @@ class PhoneE2ETest {
     }
 
     private fun waitForText(text: String) {
-        compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+        try {
+            compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+        } catch (error: Throwable) {
+            val tree = runCatching {
+                compose.onRoot().printToString(maxDepth = 30)
+            }.getOrElse { "no tree: $it" }
+            Log.i("E2E", "waitForText failed for '$text':\n$tree")
+            throw error
+        }
     }
 
     // The idle pull-to-refresh arrow is a determinate progress node (range 0..1).
