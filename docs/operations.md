@@ -59,7 +59,8 @@ without reasoning parts, and the assistant message's `time` (0 when none exists)
 
 A failed turn, a failed call or a timeout returns a non-200 status with an `error` text.
 `GET /sessions` adds `kind` (`general`, `decision`, `work`, `factory`) to each session
-using the rule in `design.md`.
+using the rule in `design.md` (decision card first, then software-factory workspace,
+then the agent name, else `general`).
 
 `GET /sessions/<id>/card` returns gzip when the request carries `Accept-Encoding: gzip`,
 plain JSON otherwise. A missing or closed card returns 404, a body without a `questions`

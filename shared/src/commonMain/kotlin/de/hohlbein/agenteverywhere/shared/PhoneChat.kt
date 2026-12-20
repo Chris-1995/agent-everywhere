@@ -38,6 +38,25 @@ fun phoneChatUi(
         page = page?.trim()?.takeIf { it.isNotEmpty() },
     )
 
+/** Sender label shown above a chat message. */
+fun messageSenderLabel(role: String, agent: String?, kind: SessionKind): String {
+    if (role == "user") return "Me"
+    if (kind == SessionKind.FACTORY) return "Factory"
+    val name = agent?.trim()?.lowercase().orEmpty()
+    return when (name) {
+        "factory" -> "Factory"
+        "work" -> "Work"
+        "decision" -> "Decision"
+        "", "general" -> when (kind) {
+            SessionKind.WORK -> "Work"
+            SessionKind.DECISION -> "Decision"
+            SessionKind.FACTORY -> "Factory"
+            SessionKind.GENERAL -> "Agent"
+        }
+        else -> name.substring(0, 1).uppercase() + name.substring(1)
+    }
+}
+
 /** Keeps the failed text when the user typed a draft while the turn was pending. */
 fun restoreFailedSend(failed: String, draft: String): String =
     if (draft.isBlank()) failed else failed + " " + draft.trimStart()

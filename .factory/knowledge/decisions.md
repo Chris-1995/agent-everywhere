@@ -74,8 +74,10 @@ recognition, no cached answers.
   is the design source for phone and car. `shared/DesignTokens.kt` mirrors it and the
   Python tests fail on drift; `app` builds `AgentEverywhereTheme` from it, the launcher
   is the adaptive icon from the design assets. Session kind (`general`, `decision`,
-  `work`, `factory`) is derived by the bridge (`decision` for an open card, else the
-  agent name, else `general`) and maps to the four session icons in one shared mapping.
+  `work`, `factory`) is derived by the bridge: `decision` for an open card, `factory`
+  for a session directory under the software-factory workspace (`/mnt/oc-storage/factory`;
+  factory `opencode run` sessions have no agent), else the agent name, else `general`.
+  The kind maps to the four session icons in one shared mapping.
   Car templates use token colours on icon tint where the API allows; the host draws
   the rest. Status tokens `success`/`warning`/`danger` are ready for #28.
 
@@ -171,3 +173,13 @@ recognition, no cached answers.
   the app without a restart; `GET /api/session` stays global so sessions from other
   projects remain listable and openable. Covered by Python tests for the create payload,
   the environment override, cross-project listing and the service unit config.
+
+- Session kinds and factory runners (#76, 2026-12-20): real software-factory sessions run
+  `opencode run` without a session agent, so the bridge classifies any session whose
+  `location.directory` lies under the software-factory workspace
+  (`/mnt/oc-storage/factory`; override `SOFTWARE_FACTORY_WORKSPACES`) as `factory`, after
+  the open-decision-card rule and before the explicit agent name. The shared chat header
+  shows the session kind icon; history keeps the assistant message `agent` field and
+  `messageSenderLabel` names assistant turns from session kind, then message agent, then
+  `Agent`. Python tests cover null agent, a realistic factory runner payload, a plain
+  no-agent chat outside the workspace and an open decision card on a factory session.
