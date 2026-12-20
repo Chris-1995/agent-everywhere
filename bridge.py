@@ -32,6 +32,8 @@ META = STATE / "meta"
 CARDS = STATE / "cards"
 TURNS = STATE / "turns"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
+SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "").strip() or "/home/pi/code"
+
 # Software-factory worktrees live under this root; sessions run there come from
 # `opencode run` with no agent set on the session.
 FACTORY_WORKSPACES = os.environ.get("SOFTWARE_FACTORY_WORKSPACES", "/mnt/oc-storage/factory")
@@ -185,7 +187,8 @@ def list_sessions(limit: int = 20) -> list[dict]:
 
 
 def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
-    return _api("POST", "/api/session", body={"title": title, "agent": agent})
+    body = {"title": title, "agent": agent, "location": {"directory": SESSION_DIRECTORY}}
+    return _api("POST", "/api/session", body=body)
 
 
 def send_sentence(sid: str, text: str) -> tuple[int, dict]:

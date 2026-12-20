@@ -5,7 +5,10 @@
 Runs on `127.0.0.1:49374`. `/api/...` needs a login; `opencode api` carries it and costs
 0.4 to 0.5 s per call. `GET /openapi.json` is the truth.
 
-- `POST /api/session` with `{"title","agent"}` creates a session (0.5 s).
+- `POST /api/session` with `{"title","agent","location":{"directory"}}` creates a session
+  (0.5 s). `location` defaults to the server's working directory, so pass an absolute
+  `directory` to choose the project. `GET /api/session` lists across all projects unless
+  filtered by `project` or `directory`.
 - `GET /api/session`, `GET /api/session/<id>`, `DELETE /api/session/<id>`.
 - `POST /api/session/<id>/prompt` with `{"text"}` (0.45 s) stores the user message and starts
   the turn; the response is the stored user message, not the answer.
@@ -32,7 +35,10 @@ knowledge-base question about 30 s.
 
 State lives under `~/.local/share/agent-everywhere/` (override with
 `AGENT_EVERYWHERE_STATE`); one JSON file per session holds the channel card under `meta/`,
-one holds the decision card under `cards/`.
+one holds the decision card under `cards/`. New sessions target
+`AGENT_EVERYWHERE_SESSION_DIRECTORY` (default `/home/pi/code`; the service unit sets it
+explicitly), sent as `location.directory` on `POST /api/session` so creation does not
+inherit the bridge's working directory. Listing stays global across OpenCode projects.
 
 Existing routes:
 
@@ -51,7 +57,8 @@ Existing routes:
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored
-  only when `channel` is set.
+  only when `channel` is set. Creation sends the configured
+  `location.directory` (`AGENT_EVERYWHERE_SESSION_DIRECTORY`, default `/home/pi/code`).
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
   `/api/session/<id>/prompt`, then waits in a background thread with

@@ -24,6 +24,12 @@ State lives under `~/.local/share/agent-everywhere/`, overridable with
 `AGENT_EVERYWHERE_STATE`. There is one JSON file per session with the channel card under
 `meta/` and one with the decision card under `cards/`.
 
+New sessions are created in the OpenCode project of `AGENT_EVERYWHERE_SESSION_DIRECTORY`
+(default `/home/pi/code`, absolute path); the service unit sets it explicitly so creation
+does not depend on the bridge's working directory. The bridge sends it as
+`location.directory` on `POST /api/session`. `GET /sessions` still lists sessions from all
+OpenCode projects so existing sessions stay reachable from the app.
+
 Calls:
 
 ```bash
