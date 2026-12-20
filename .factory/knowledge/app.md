@@ -375,12 +375,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
   has an overflow icon button (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that
   opens a `DropdownMenu` with the red `Delete` item (test tag `session_delete_<id>`); tapping it
-  opens a styled `AlertDialog` (test tag `delete_dialog`) before the call (#70, #82). The
-  dialog uses the design tokens: `Radius.Large` shape, `surfaceRaised` container, no
-  tonal elevation, `Space4` outer inset and `widthIn(max = 480.dp)`, title/body in the
-  title/body type styles and `ink`/`inkMuted`, and one full-width action row with
-  `OutlinedButton` Cancel (test tag `delete_cancel`) and a `dangerSoft`/`danger`
-  Button Delete (test tag `delete_confirm`) at `Space3` gap. That replaces the default
+  opens `AeDeleteSessionDialog` in `AeDeleteDialog.kt` (test tag `delete_dialog`) before
+  the call (#70, #82). It is a `BasicAlertDialog` around its own `Surface`, styled from
+  `AeDeleteDialogStyle`: `Radius.Large` shape, `surfaceRaised` container, no tonal
+  elevation, `Space4` horizontal window inset and `widthIn(max = 480.dp)`, `Space6`
+  content padding, title/body in the title/body type styles and `ink`/`inkMuted`, and
+  one full-width action row with `OutlinedButton` Cancel (test tag `delete_cancel`) and
+  a `dangerSoft`/`danger` Button Delete (test tag `delete_confirm`) at `Space3` gap.
+  Title and body carry tags `delete_title` and `delete_body`. That replaces the default
   Material3 full-radius dialog that clipped the leading title letter. After success the
   row is removed and the list reloads, so deleting the only session triggers the existing
   empty-list create rule. A reload requested while a load is in flight is queued and the
@@ -403,8 +405,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   bridge client through `jvmCommonMain`.
 - Shared Compose source set (`shared/src/jvmCommonMain/kotlin/de/hohlbein/agenteverywhere/
   shared/ui/`, Compose deps only in `jvmCommonMain`) holds the neutral screens both
-  renderers call: `AgentEverywhereTheme` / `AeTheme`, `AeIcons`, `AeStatusIndicators`,
-  `AeSessionsScreen`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
+  renderers call: `AgentEverywhereTheme` / `AeTheme` / `aeShapes`, `AeIcons`,
+  `AeStatusIndicators`, `AeSessionsScreen`, `AeDeleteSessionDialog` /
+  `AeDeleteDialogStyle`, `AeChatScreen`, `AeDecisionPage`, `AePrimaryButton`,
   `AeCenteredMessage`, `AeErrorRow`, `rememberReconnect` and `formatTime`. `app` and
   `desktop` keep only platform wrappers: Android speech/mic, WebView page overlay,
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
@@ -452,17 +455,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   builds accept `MainActivity.EXTRA_BRIDGE_URL` (`bridge_url`) and
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  session rows and delete, delete confirmation (`delete_dialog`, `delete_cancel`,
-  `delete_confirm`), chat input/send/back and decision options/buttons. Ten tests cover
+  session rows and delete, delete confirmation (`delete_dialog`, `delete_title`,
+  `delete_body`, `delete_cancel`, `delete_confirm`), chat input/send/back and decision
+  options/buttons. Ten tests cover
   list/chat/reply, composer short and long multi-line paste with cursor placement,
   markdown preview/chat, waiting and failed send, decision selection/end, delete
   cancel/confirm, the delete dialog at 1.5x accessibility font scale, empty-list
   creation, list error/retry and notification/deep-link intents. The dialog checks assert
-  title/body text inset from the dialog edge, the text layout does not overflow, and the
-  confirm/cancel buttons remain visible; the large-font test sets
-  `settings put system font_scale 1.5` through shell, waits for the activity config and
-  restores the previous scale in `finally`. Tests launch the real activity with
-  `ActivityScenario`,
+  the `AeDeleteDialogStyle` shape tokens and `aeShapes().extraLarge` directly, measure
+  title/body/action bounds against the tagged Surface with `Space6` padding and `Space3`
+  button gap, and check the text layout contains every character inside its node; the
+  large-font test sets `settings put system font_scale 1.5` through shell, reads the value
+  back to confirm the write, and reports a failed restore as a test failure. Tests launch
+  the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's

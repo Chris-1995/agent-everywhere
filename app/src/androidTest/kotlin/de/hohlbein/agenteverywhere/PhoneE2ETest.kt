@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
@@ -30,6 +31,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
+import de.hohlbein.agenteverywhere.shared.ui.aeShapes
 import java.util.concurrent.CountDownLatch
 import kotlin.math.abs
 import org.json.JSONObject
@@ -267,6 +271,7 @@ class PhoneE2ETest {
 
     @Test
     fun delete_asksFirst_andRemovesOnlyConfirmedSession() {
+        assertDeleteDialogStyleUsesDesignTokens()
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
         server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
         launchActivity()
@@ -282,12 +287,12 @@ class PhoneE2ETest {
         onNodeWithText("Delete session?").assertIsDisplayed()
         onNodeWithText("\"Temporary session\" and its history will be deleted.")
             .assertIsDisplayed()
-        assertTextInsetFromDialogEdge("Delete session?")
-        assertTextInsetFromDialogEdge("\"Temporary session\" and its history will be deleted.")
-        assertTextWrapsWithoutOverflow("Delete session?")
-        assertTextWrapsWithoutOverflow("\"Temporary session\" and its history will be deleted.")
-        onNodeWithTag("delete_cancel").assertIsDisplayed()
-        onNodeWithTag("delete_confirm").assertIsDisplayed()
+        assertDeleteDialogLayout(
+            title = "Delete session?",
+            body = "\"Temporary session\" and its history will be deleted.",
+        )
+        onNodeWithTag("delete_cancel").assertIsDisplayed().assertIsEnabled()
+        onNodeWithTag("delete_confirm").assertIsDisplayed().assertIsEnabled()
         screenshot("09-delete-dialog")
         onNodeWithTag("delete_cancel").performClick()
         waitUntil { !hasText("Delete session?") }
@@ -310,8 +315,10 @@ class PhoneE2ETest {
 
     @Test
     fun deleteDialog_fitsLargerAccessibilityFontScale() {
+        assertDeleteDialogStyleUsesDesignTokens()
         server.addSession(FakeSession(id = "large-font", title = "Large font session"))
         val previousFontScale = currentFontScale()
+        var failure: Throwable? = null
         try {
             setFontScale(1.5f)
             launchActivity()
@@ -325,28 +332,34 @@ class PhoneE2ETest {
             onNodeWithText("Delete session?").assertIsDisplayed()
             onNodeWithText("\"Large font session\" and its history will be deleted.")
                 .assertIsDisplayed()
-            assertTextInsetFromDialogEdge("Delete session?")
-            assertTextInsetFromDialogEdge(
-                "\"Large font session\" and its history will be deleted.",
+            assertDeleteDialogLayout(
+                title = "Delete session?",
+                body = "\"Large font session\" and its history will be deleted.",
             )
-            assertTextWrapsWithoutOverflow("Delete session?")
-            assertTextWrapsWithoutOverflow(
-                "\"Large font session\" and its history will be deleted.",
-            )
-            onNodeWithTag("delete_cancel").assertIsDisplayed()
-            onNodeWithTag("delete_confirm").assertIsDisplayed()
+            onNodeWithTag("delete_cancel").assertIsDisplayed().assertIsEnabled()
+            onNodeWithTag("delete_confirm").assertIsDisplayed().assertIsEnabled()
             screenshot("09-delete-dialog-large-font")
             onNodeWithTag("delete_cancel").performClick()
             waitUntil { !hasText("Delete session?") }
-        } finally {
-            setFontScale(previousFontScale)
-            try {
-                waitForFontScale(previousFontScale)
-            } catch (_: Throwable) {
-            }
-            scenario?.close()
-            scenario = null
+        } catch (error: Throwable) {
+            failure = error
         }
+        try {
+            setFontScale(previousFontScale)
+            waitForFontScale(previousFontScale)
+        } catch (restoreError: Throwable) {
+            if (failure != null) {
+                failure.addSuppressed(restoreError)
+            } else {
+                failure = AssertionError(
+                    "Could not restore font scale to $previousFontScale",
+                    restoreError,
+                )
+            }
+        }
+        scenario?.close()
+        scenario = null
+        failure?.let { throw it }
     }
 
     @Test
@@ -472,6 +485,11 @@ class PhoneE2ETest {
 
     private fun setFontScale(scale: Float) {
         shellCommand("settings put system font_scale $scale")
+        val stored = shellCommand("settings get system font_scale").trim().toFloatOrNull()
+        assertTrue(
+            "font_scale write to $scale failed, device reports $stored",
+            stored != null && abs(stored - scale) < 0.01f,
+        )
     }
 
     private fun currentFontScale(): Float {
@@ -492,23 +510,97 @@ class PhoneE2ETest {
         }
     }
 
-    private fun assertTextInsetFromDialogEdge(text: String) {
-        val dialog = compose.onNodeWithTag("delete_dialog").fetchSemanticsNode().boundsInRoot
-        val node = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
-        val inset = 16f * ApplicationProvider.getApplicationContext<Context>()
-            .resources.displayMetrics.density
-        assertTrue("$text starts inside the dialog padding", node.left - dialog.left >= inset)
-        assertTrue("$text ends inside the dialog padding", dialog.right - node.right >= inset)
+    private fun assertDeleteDialogStyleUsesDesignTokens() {
+        assertEquals(AeDeleteDialogStyle.shape, RoundedCornerShape(DesignTokens.Radius.Large.dp))
+        assertEquals(
+            AeDeleteDialogStyle.buttonShape,
+            RoundedCornerShape(DesignTokens.Radius.Small.dp),
+        )
+        assertEquals(
+            "Material3 extraLarge must not be a stadium shape",
+            RoundedCornerShape(DesignTokens.Radius.Large.dp),
+            aeShapes().extraLarge,
+        )
+        assertEquals(480f, AeDeleteDialogStyle.maxWidth.value, 0.01f)
     }
 
-    private fun assertTextWrapsWithoutOverflow(text: String) {
-        val node = compose.onNodeWithText(text).fetchSemanticsNode()
+    private fun assertDeleteDialogLayout(title: String, body: String) {
+        assertTextFullyLaidOut("delete_title", title)
+        assertTextFullyLaidOut("delete_body", body)
+        val density = ApplicationProvider.getApplicationContext<Context>()
+            .resources.displayMetrics.density
+        val padding = AeDeleteDialogStyle.padding.value * density
+        val gap = AeDeleteDialogStyle.buttonSpacing.value * density
+        val tolerance = 1.5f
+
+        val dialog = deleteDialogNode("delete_dialog").fetchSemanticsNode().boundsInRoot
+        val titleBounds = deleteDialogNode("delete_title").fetchSemanticsNode().boundsInRoot
+        val bodyBounds = deleteDialogNode("delete_body").fetchSemanticsNode().boundsInRoot
+        val cancelBounds = deleteDialogNode("delete_cancel").fetchSemanticsNode().boundsInRoot
+        val confirmBounds = deleteDialogNode("delete_confirm").fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "title starts inside the surface padding: ${titleBounds.left - dialog.left}",
+            abs((titleBounds.left - dialog.left) - padding) <= tolerance,
+        )
+        assertTrue(
+            "title ends inside the surface padding",
+            abs((dialog.right - titleBounds.right) - padding) <= tolerance,
+        )
+        assertTrue(
+            "title starts below the top padding",
+            titleBounds.top - dialog.top >= padding - tolerance,
+        )
+        assertTrue(
+            "body starts inside the surface padding",
+            abs((bodyBounds.left - dialog.left) - padding) <= tolerance,
+        )
+        assertTrue(
+            "body ends inside the surface padding",
+            abs((dialog.right - bodyBounds.right) - padding) <= tolerance,
+        )
+        assertTrue("body starts below title", bodyBounds.top >= titleBounds.bottom)
+        assertTrue("actions start below body", cancelBounds.top >= bodyBounds.bottom)
+        assertTrue(
+            "cancel starts inside the surface padding",
+            abs((cancelBounds.left - dialog.left) - padding) <= tolerance,
+        )
+        assertTrue(
+            "delete ends inside the surface padding",
+            abs((dialog.right - confirmBounds.right) - padding) <= tolerance,
+        )
+        assertTrue(
+            "actions stay inside the bottom padding",
+            dialog.bottom - cancelBounds.bottom >= padding - tolerance,
+        )
+        assertTrue(
+            "actions are separated by the token gap",
+            confirmBounds.left - cancelBounds.right >= gap - tolerance,
+        )
+        assertTrue("actions sit on the same row", abs(cancelBounds.top - confirmBounds.top) <= tolerance)
+    }
+
+    private fun deleteDialogNode(tag: String) =
+        compose.onNodeWithTag(tag, useUnmergedTree = true)
+
+    private fun assertTextFullyLaidOut(tag: String, text: String) {
+        val node = deleteDialogNode(tag).fetchSemanticsNode()
+        assertTrue("$tag has text semantics", SemanticsProperties.Text in node.config)
+        val shown = node.config[SemanticsProperties.Text].joinToString("") { it.text }
+        assertEquals("$tag shows the full text", text, shown)
         val results = mutableListOf<TextLayoutResult>()
         val action = node.config[SemanticsActions.GetTextLayoutResult].action
-        assertTrue("$text has no text layout action", action != null)
+        assertTrue("$tag has no text layout action", action != null)
         assertTrue(action!!.invoke(results))
         assertTrue(results.isNotEmpty())
-        assertFalse("$text overflows its layout bounds", results.first().hasVisualOverflow)
+        val layout = results.first()
+        assertEquals(
+            "$tag lays out every character",
+            text.length,
+            layout.getLineEnd(layout.lineCount - 1),
+        )
+        assertTrue("$tag fits its layout width", layout.size.width <= node.size.width + 1)
+        assertTrue("$tag fits its layout height", layout.size.height <= node.size.height + 1)
     }
 
     private fun waitForTag(tag: String) {
@@ -577,10 +669,10 @@ class PhoneE2ETest {
         shellCommand("screencap -p /data/local/tmp/agenteverywhere-e2e/$name.png")
     }
 
-    private fun shellCommand(command: String) {
+    private fun shellCommand(command: String): String {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
-            .use { it.readBytes() }
+        return ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+            .use { it.readBytes().toString(Charsets.UTF_8) }
     }
 
     private fun onNodeWithTag(tag: String) = compose.onNodeWithTag(tag)

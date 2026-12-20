@@ -17,15 +17,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,63 +58,10 @@ fun AeSessionsScreen(
 ) {
     val pendingDelete = state.find(state.pendingDeleteId)
     if (pendingDelete != null) {
-        AlertDialog(
-            onDismissRequest = onCancelDelete,
-            modifier = Modifier
-                .padding(horizontal = DesignTokens.Spacing.Space4.dp)
-                .widthIn(max = 480.dp)
-                .testTag("delete_dialog"),
-            shape = RoundedCornerShape(DesignTokens.Radius.Large.dp),
-            containerColor = AeTheme.colors.surfaceRaised,
-            titleContentColor = AeTheme.colors.ink,
-            textContentColor = AeTheme.colors.inkMuted,
-            tonalElevation = 0.dp,
-            title = {
-                Text(
-                    "Delete session?",
-                    style = AeTheme.type.title,
-                    color = AeTheme.colors.ink,
-                )
-            },
-            text = {
-                Text(
-                    if (pendingDelete.title.isBlank()) {
-                        "This session and its history will be deleted."
-                    } else {
-                        "\"${pendingDelete.title}\" and its history will be deleted."
-                    },
-                    style = AeTheme.type.body,
-                    color = AeTheme.colors.inkMuted,
-                )
-            },
-            confirmButton = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onCancelDelete,
-                        modifier = Modifier.weight(1f).testTag("delete_cancel"),
-                        shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = AeTheme.colors.ink,
-                        ),
-                    ) {
-                        Text("Cancel", style = AeTheme.type.label)
-                    }
-                    Button(
-                        onClick = onConfirmDelete,
-                        modifier = Modifier.weight(1f).testTag("delete_confirm"),
-                        shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AeTheme.colors.dangerSoft,
-                            contentColor = AeTheme.colors.danger,
-                        ),
-                    ) {
-                        Text("Delete", style = AeTheme.type.label)
-                    }
-                }
-            },
+        AeDeleteSessionDialog(
+            sessionTitle = pendingDelete.title,
+            onCancel = onCancelDelete,
+            onConfirm = onConfirmDelete,
         )
     }
     val status = ConnectionStatus.of(
