@@ -251,19 +251,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
   the title, the kind icon from `SessionKind.iconRes()` and `latestMessagePreview`
   (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
+  Chat history entries carry the assistant `agent` (`Message.agent`) when opencode
+  provides it; `messageSenderLabel` labels assistant turns from the session kind
+  (`Factory`, `Work`, `Decision`) then the message agent then `Agent`, and the shared
+  `AeChatScreen` header shows the session kind icon next to the title.
   Creation errors stay in the list state with a Retry action. After creating, the new
   session is added to the list state and opening the chat focuses its input; going back
   reloads the list so the title comes from opencode. The list reloads on return and by
   pull-to-refresh (`PullToRefreshBox`). Since #81 `PhoneApp` keeps a local
-  `pullRefreshing` flag set only by the pull gesture and cleared when the load ends:
-  `isRefreshing` uses that flag, not `state.loading`, so the initial and automatic
-  loads show only the centered spinner (`sessions_loading`) while the header and status
-  stay visible; the default indicator is tagged `pull_refresh_indicator` only while
-  pulling. The E2E helpers count progress nodes equal to `ProgressBarRangeInfo.Indeterminate`
+  `pullRefreshing` flag set only by the pull gesture and cleared when the load ends or
+  a session is opened: `isRefreshing` uses that flag, not `state.loading`, so the initial
+  and automatic loads show only the centered spinner (`sessions_loading`) while the header
+  and status stay visible; the default indicator is tagged `pull_refresh_indicator` only
+  while pulling. The E2E helpers count progress nodes equal to `ProgressBarRangeInfo.Indeterminate`
   (`current = 0f`, `range = 0f..0f`; not `NaN`), while the idle pull arrow is determinate
   `0f..1f`; the initial-load test asserts exactly one indeterminate spinner plus the
-  header and connection status, and the pull test asserts one tagged top indicator during
-  the gesture and none after. A failed reload keeps the existing rows and shows
+  `Sessions` header and the `VPN offline` status pill (the emulator has no VPN transport
+  and the header shows both offline pills), and the pull test asserts one tagged top
+  indicator during the gesture and none after. A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
   An empty list that failed to reload shows `loadError` with Retry for the load, and a
@@ -334,12 +339,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   external changes (send clearing, failed send restore, speech input) move the cursor to
   the end. Unit-tested in `shared/src/desktopTest/.../ComposerFieldValueTest.kt`; the
   instrumented `chat_composer_pastesShortAndLongMultilineText_atCursor` in
-  `PhoneE2ETest.kt` sets the clipboard, calls `SemanticsActions.PasteText` and checks
-  short/multi-line text, selection via `SemanticsProperties.TextSelectionRange` and
-  Send enabled. The IME's own paste gesture stays a manual emulator/phone check in
-  `docs/testing.md`. Android denies clipboard reads to an unfocused app, so
-  `.github/scripts/emulator-e2e.sh` sets `hide_error_dialogs 1` before the suite to keep
-  a Pixel Launcher ANR dialog from stealing window focus.
+  `PhoneE2ETest.kt` waits for the activity window to have focus, sets the clipboard,
+  calls `SemanticsActions.PasteText` and checks short/multi-line text, selection via
+  `SemanticsProperties.TextSelectionRange` and Send enabled. Android 10+ denies clipboard
+  reads without input focus, so `.github/scripts/emulator-e2e.sh` sets
+  `hide_error_dialogs 1` and broadcasts `CLOSE_SYSTEM_DIALOGS` to clear the boot-time
+  launcher ANR dialog. The IME's own paste gesture stays a manual emulator/phone check in
+  `docs/testing.md`.
 - Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
   shared car helper with the session kind; tapping it launches `MainActivity` with
   `session_id`, `session_title` and `session_kind`, which opens

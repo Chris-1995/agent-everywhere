@@ -159,6 +159,19 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun historyParsesTheAssistantAgent() = withStub(
+        body = """{"messages":[
+            {"role":"user","text":"Hi","time":1},
+            {"role":"assistant","text":"Hello","time":2,"agent":"factory"}
+        ]}""",
+    ) { stub ->
+        val messages = HttpBridgeClient(stub.url).history("ses_one", limit = 5)
+
+        assertEquals(null, messages[0].agent)
+        assertEquals("factory", messages[1].agent)
+    }
+
+    @Test
     fun deleteSessionCallsDeleteAndReturnsTrue() = withStub(
         body = """{"deleted":true}""",
     ) { stub ->

@@ -61,6 +61,10 @@ fun PhoneApp(
         if (!state.loading) pullRefreshing = false
     }
 
+    LaunchedEffect(openSession) {
+        if (openSession != null) pullRefreshing = false
+    }
+
     LaunchedEffect(openRequest) {
         if (initialSession != null) openSession = initialSession
     }

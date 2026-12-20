@@ -38,8 +38,11 @@ Existing routes:
 
 - `GET /health`
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
-  `channel`. `kind` is `decision` when an open card exists, else the opencode `agent`
-  name when it is one of `general`, `decision`, `work`, `factory`, else `general`.
+  `channel`. `kind` is `decision` when an open card exists, `factory` when
+  `location.directory` lies under the software-factory workspace
+  (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
+  opencode `agent` name when it is one of `general`, `decision`, `work`, `factory`,
+  else `general`.
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored
@@ -56,7 +59,8 @@ Existing routes:
 - `DELETE /sessions/<id>`; removes the session and its channel and card files.
 - `GET /sessions/<id>/history?limit=N`; calls
   `/api/session/<id>/message?order=desc&limit=N` (default 50), reverses the newest N
-  messages and returns `{"messages": [{"role","text","time"}]}` oldest first. Assistant text is the join of
+  messages and returns `{"messages": [{"role","text","time"}]}` oldest first; assistant
+  entries include `agent` when opencode provides it. Assistant text is the join of
   `content[].text` for parts with `type == "text"`; other part types are dropped. Errors
   from opencode keep their status.
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body

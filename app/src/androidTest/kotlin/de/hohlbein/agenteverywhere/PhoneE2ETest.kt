@@ -121,6 +121,8 @@ class PhoneE2ETest {
         assertEquals(1, indeterminateProgressIndicatorCount())
         onNodeWithTag("sessions_loading").assertIsDisplayed()
         onNodeWithText("Sessions").assertIsDisplayed()
+        // The emulator has no VPN transport, so the header status pills stay visible.
+        onNodeWithText("VPN offline").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithTag("pull_refresh_indicator").fetchSemanticsNodes().isEmpty())
         screenshot("00-initial-load")
 
@@ -128,6 +130,7 @@ class PhoneE2ETest {
         waitForTag("session_row_load-1")
         assertTrue(compose.onAllNodesWithTag("sessions_loading").fetchSemanticsNodes().isEmpty())
         assertEquals(0, indeterminateProgressIndicatorCount())
+        onNodeWithText("VPN offline").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithTag("pull_refresh_indicator").fetchSemanticsNodes().isEmpty())
     }
 
@@ -463,11 +466,21 @@ class PhoneE2ETest {
         }
 
     private fun paste(text: String) {
+        waitForWindowFocus()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("chat composer paste", text))
         compose.onNodeWithTag("chat_input").performSemanticsAction(SemanticsActions.PasteText) { it() }
         compose.waitForIdle()
+    }
+
+    // Android 10+ denies clipboard reads until the app's window has input focus.
+    private fun waitForWindowFocus() {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            var focused = false
+            scenario?.onActivity { focused = it.hasWindowFocus() }
+            focused
+        }
     }
 
     private fun waitForSelection(tag: String, expected: TextRange) {

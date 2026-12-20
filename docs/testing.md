@@ -45,7 +45,7 @@ Cases in `PhoneE2ETest`:
 | Test | Flow |
 |---|---|
 | `sessionList_opensChat_andSendsReply` | Session list with kind icon and preview, open chat, send a reply, assert the bridge receives the exact text and shows the answer |
-| `initialLoad_showsOneSpinner_andKeepsHeader` | Delayed first list response shows exactly one indeterminate spinner, no pull-to-refresh indicator, and keeps the `Sessions` header visible |
+| `initialLoad_showsOneSpinner_andKeepsHeader` | Delayed first list response shows exactly one indeterminate spinner, no pull-to-refresh indicator, and keeps the `Sessions` header and the `VPN offline` status pill visible |
 | `pullToRefresh_showsTopIndicatorOnlyDuringGesture` | A swipe-down gesture triggers a second `GET /sessions` and shows the tagged top indicator until the response arrives |
 | `chat_composer_pastesShortAndLongMultilineText_atCursor` | Short and long multi-line text in the composer stays visible, keeps the cursor after the inserted text (including an insertion in the middle) and enables Send |
 | `markdown_rendersAsPlainText_inPreviewAndChat` | Markdown links, code spans and long text render as plain text in the list preview and chat bubble without raw markers |
@@ -57,8 +57,11 @@ Cases in `PhoneE2ETest`:
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
 
 The composer test sets the Android clipboard and triggers `SemanticsActions.PasteText`, then
-checks the text and `SemanticsProperties.TextSelectionRange`; the IME's own paste gesture is still
-checked on the emulator or a phone:
+checks the text and `SemanticsProperties.TextSelectionRange`; it waits for the activity window
+to have focus because Android 10+ denies clipboard reads without input focus, and
+`.github/scripts/emulator-e2e.sh` hides error dialogs and closes the boot-time launcher ANR
+dialog that would otherwise hold focus. The IME's own paste gesture is still checked on the
+emulator or a phone:
 
 1. Open a chat, copy a short word and paste it into the empty composer. The word is shown and the
    cursor sits after it, with Send enabled.

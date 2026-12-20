@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -54,7 +55,9 @@ import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
@@ -171,6 +174,12 @@ fun AeChatScreen(
                     ) {
                         Text("Back", style = AeTheme.type.label)
                     }
+                    Icon(
+                        imageVector = AeIcons.session(session.kind),
+                        contentDescription = session.kind.wire,
+                        modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                        tint = AeTheme.colors.inkMuted,
+                    )
                     Text(
                         session.title.ifBlank { "(untitled)" },
                         modifier = Modifier.weight(1f),
@@ -207,7 +216,7 @@ fun AeChatScreen(
                                 )
                             }
                         }
-                        items(ui.messages) { message -> AeMessageRow(message) }
+                        items(ui.messages) { message -> AeMessageRow(message, session.kind) }
                         if (ui.waiting) {
                             item { AeWaitingRow() }
                         }
@@ -329,7 +338,7 @@ private fun AeWaitingRow() {
 }
 
 @Composable
-private fun AeMessageRow(message: Message) {
+private fun AeMessageRow(message: Message, kind: SessionKind) {
     val fromUser = message.role == "user"
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -349,7 +358,7 @@ private fun AeMessageRow(message: Message) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (fromUser) "Me" else "Agent",
+                    messageSenderLabel(message.role, message.agent, kind),
                     style = AeTheme.type.caption,
                     color = AeTheme.colors.inkMuted,
                 )
