@@ -15,6 +15,7 @@ private data class RecordedRequest(
     val method: String,
     val path: String,
     val body: String,
+    val query: String = "",
 )
 
 private class BridgeStub(
@@ -28,7 +29,12 @@ private class BridgeStub(
     init {
         server.createContext("/") { exchange ->
             val body = exchange.requestBody.bufferedReader().use { it.readText() }
-            requests += RecordedRequest(exchange.requestMethod, exchange.requestURI.path, body)
+            requests += RecordedRequest(
+                exchange.requestMethod,
+                exchange.requestURI.path,
+                body,
+                exchange.requestURI.rawQuery.orEmpty(),
+            )
             val bytes = this.body.toByteArray(Charsets.UTF_8)
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(status, bytes.size.toLong())
@@ -142,6 +148,28 @@ class HttpBridgeClientTest {
                 assertFalse(error.message.isNullOrBlank())
             }
         }
+    }
+
+    @Test
+    fun sessionsWithMessagesUsesOneAggregateRequestAndParsesPreviews() = withStub(
+        body = """{"sessions":[
+            {"id":"ses_one","title":"One","kind":"work","messages":[
+                {"role":"user","text":"hello","time":10},
+                {"role":"assistant","text":"hi","time":20}
+            ]},
+            {"id":"ses_two","title":"Two","messages":[]}
+        ]}""",
+    ) { stub ->
+        val sessions = HttpBridgeClient(stub.url).sessionsWithMessages(limit = 10, historyLimit = 5)
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions", request.path)
+        assertEquals("limit=10&history=5", request.query)
+        assertEquals(listOf("ses_one", "ses_two"), sessions.map { it.id })
+        assertEquals(listOf("hello", "hi"), sessions[0].messages.map { it.text })
+        assertEquals(20L, sessions[0].messages[1].time)
+        assertTrue(sessions[1].messages.isEmpty())
     }
 
     @Test

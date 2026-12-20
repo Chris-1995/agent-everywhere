@@ -20,7 +20,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -31,6 +33,15 @@ CARDS = STATE / "cards"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
 TIMEOUT = 30
 WAIT_TIMEOUT = 120
+HISTORY_WORKERS = 16
+
+# Per-session message previews keyed by (session updated, limit). The updated
+# timestamp comes from opencode itself, so a new turn makes the key miss.
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = {}
+# Bumped on every invalidation so an in-flight fetch cannot repopulate a
+# preview after a say, decision or delete landed.
+_HISTORY_CACHE_GEN: dict[str, int] = {}
+_HISTORY_CACHE_LOCK = threading.Lock()
 
 SESSION_KINDS = ("general", "decision", "work", "factory")
 
@@ -127,6 +138,86 @@ def list_sessions(limit: int = 20) -> list[dict]:
             "channel": get_channel(sid).get("channel"),
         })
     return result
+
+
+def _history_cache_get(sid: str, key: tuple[int, int]) -> tuple[list[dict] | None, int]:
+    with _HISTORY_CACHE_LOCK:
+        generation = _HISTORY_CACHE_GEN.get(sid, 0)
+        cached = _HISTORY_CACHE.get(sid)
+        if cached is not None and cached[0] == key:
+            return cached[1], generation
+    return None, generation
+
+
+def _history_cache_set(
+    sid: str,
+    key: tuple[int, int],
+    messages: list[dict],
+    generation: int,
+) -> None:
+    with _HISTORY_CACHE_LOCK:
+        if _HISTORY_CACHE_GEN.get(sid, 0) != generation:
+            return
+        cached = _HISTORY_CACHE.get(sid)
+        if cached is not None and cached[0][0] > key[0]:
+            return
+        _HISTORY_CACHE[sid] = (key, messages)
+
+
+def _history_cache_invalidate(sid: str) -> None:
+    with _HISTORY_CACHE_LOCK:
+        _HISTORY_CACHE.pop(sid, None)
+        _HISTORY_CACHE_GEN[sid] = _HISTORY_CACHE_GEN.get(sid, 0) + 1
+
+
+def _history_cache_prune(ids: set[str]) -> None:
+    with _HISTORY_CACHE_LOCK:
+        for sid in list(_HISTORY_CACHE):
+            if sid not in ids:
+                del _HISTORY_CACHE[sid]
+
+
+def session_messages(sid: str, updated, limit: int) -> list[dict]:
+    """Latest `limit` messages of a session for the list preview; cached by updated."""
+    key = None
+    generation = 0
+    if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
+        key = (updated, limit)
+        cached, generation = _history_cache_get(sid, key)
+        if cached is not None:
+            return cached
+    try:
+        status, response = session_history(sid, limit, latest=True)
+        if status != 200 or not isinstance(response, dict):
+            return []
+        raw = response.get("data")
+        messages = chat_turns(raw if isinstance(raw, list) else [])
+    except Exception:
+        return []
+    if key is not None:
+        _history_cache_set(sid, key, messages, generation)
+    return messages
+
+
+def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
+    """Sessions, optionally with their latest messages fetched concurrently."""
+    sessions = list_sessions(limit)
+    if history_limit <= 0:
+        return sessions
+    ids = {s["id"] for s in sessions if s.get("id")}
+    _history_cache_prune(ids)
+    if not sessions:
+        return sessions
+    with ThreadPoolExecutor(max_workers=min(len(sessions), HISTORY_WORKERS)) as pool:
+        futures = {
+            s["id"]: pool.submit(session_messages, s["id"], s.get("updated"), history_limit)
+            for s in sessions
+            if s.get("id")
+        }
+    for s in sessions:
+        future = futures.get(s.get("id"))
+        s["messages"] = future.result() if future is not None else []
+    return sessions
 
 
 def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
@@ -348,8 +439,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "state": str(STATE), "channels": list(CHANNELS)})
 
         if parts == ["sessions"]:
-            limit = int((parse_qs(path.query).get("limit") or ["20"])[0])
-            return self._send(200, {"sessions": list_sessions(limit)})
+            query = parse_qs(path.query)
+            try:
+                limit = int((query.get("limit") or ["20"])[0])
+                history_limit = int((query.get("history") or ["0"])[0])
+            except ValueError:
+                return self._send(400, {"error": "limit and history must be numbers"})
+            if history_limit < 0:
+                history_limit = 0
+            return self._send(200, {"sessions": session_overview(limit, history_limit)})
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, get_channel(parts[1]) or {"channel": None})
@@ -428,6 +526,7 @@ class Handler(BaseHTTPRequestHandler):
             answer, failure, answer_time = turn_answer(raw or [], user_time)
             if failure:
                 return self._send(502, {"accepted": False, "error": failure})
+            _history_cache_invalidate(sid)
             return self._send(200, {
                 "accepted": True,
                 "answer": answer,
@@ -486,6 +585,7 @@ class Handler(BaseHTTPRequestHandler):
             if data.get("end"):
                 card["closed"] = True
                 set_card(sid, card)
+            _history_cache_invalidate(sid)
             return self._send(200, card)
 
         return self._send(404, {"error": "unknown path"})
@@ -494,6 +594,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
         if len(parts) == 2 and parts[0] == "sessions":
             status, response = delete_session(parts[1])
+            _history_cache_invalidate(parts[1])
             for path in (_meta_path(parts[1]), _card_path(parts[1])):
                 try:
                     path.unlink(missing_ok=True)

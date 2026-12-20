@@ -100,3 +100,24 @@ keyboard-open chat test; the remaining findings are intentionally not encoded as
 behavior. The physical Poco run was stopped after MIUI blocked background activity starts;
 the CI emulator is the primary target. After the remaining findings are fixed, add
 assertions for plain-text previews and the single loading indicator.
+
+## Session load timing (#78)
+
+Baseline from the 2026-12-19 manual pass: about 13 s to the first useful rows on the phone
+with `sessionsWithMessages(limit = 10, historyLimit = 5)`, which then made one
+`GET /sessions` request and ten serial `GET /sessions/<id>/history` calls.
+
+Bridge-side harness on the Pi (same Pi, mocked opencode latency fixed at 0.47 s per CLI
+call, ten sessions, five messages each):
+
+| Path | Wall time |
+|---|---|
+| Old: `GET /sessions` + 10 serial `/history` calls | 5.2 s |
+| New: `GET /sessions?limit=10&history=5`, cold cache | 0.95 s |
+| New: same request, warm cache | 0.47 s |
+
+The phone now makes the same single aggregate request, so the ten extra HTTPS round trips
+are gone too. The local harness measures the bridge only, not the phone; a comparable
+phone before/after measurement is still to be taken on the device or emulator (the Pi
+cannot build or attach one). The E2E test asserts that the list load sends exactly the
+aggregate query and no per-session `/history` request before a chat is opened.

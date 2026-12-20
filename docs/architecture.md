@@ -73,6 +73,12 @@ session has an open decision card, otherwise the opencode agent name when it is 
 `general`, `work` or `factory`, and `general` for unknown or missing values. See
 `design.md`.
 
+With `GET /sessions?limit=10&history=5` the bridge includes each session's latest five
+messages in the same response. It fetches them concurrently (up to 16 opencode calls) and
+caches the preview by the session's opencode `updated` timestamp, so warm loads skip the
+history calls. Sending, answering a decision or deleting a session invalidates its entry;
+a late older response cannot overwrite a newer cache entry or refill an invalidated one.
+
 ## Building blocks
 
 | Block | Where | Language |

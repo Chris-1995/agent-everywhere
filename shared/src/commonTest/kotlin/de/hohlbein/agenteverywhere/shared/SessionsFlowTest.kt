@@ -162,6 +162,43 @@ class SessionsFlowTest {
     }
 
     @Test
+    fun staleLoadThatStartedBeforeCreateIsDiscarded() = runBlocking {
+        val staleStarted = CompletableDeferred<Unit>()
+        val releaseStale = CompletableDeferred<Unit>()
+        val old = Session("ses_old", "Old")
+        val fresh = Session("ses_new", "New")
+        var calls = 0
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = {
+                when (calls++) {
+                    0 -> {
+                        staleStarted.complete(Unit)
+                        runBlocking { releaseStale.await() }
+                        listOf(old)
+                    }
+                    else -> listOf(fresh)
+                }
+            },
+            createResult = { _, _ -> "ses_new" },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this)
+
+        flow.load()
+        withTimeout(5_000) { staleStarted.await() }
+        flow.create()
+        awaitUntil { flow.state.sessions?.any { it.id == "ses_new" } == true && !flow.state.creating }
+        releaseStale.complete(Unit)
+
+        awaitUntil {
+            flow.state.sessions == listOf(fresh) &&
+                flow.state.loaded &&
+                !flow.state.loading
+        }
+        assertFalse(flow.state.sessions!!.any { it.id == "ses_old" })
+    }
+
+    @Test
     fun unreachableDeleteKeepsTheListAndSetsTheFlag() = runBlocking {
         val fake = SessionsFlowFakeClient(
             sessionsResult = { listOf(existing) },

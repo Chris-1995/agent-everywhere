@@ -85,6 +85,8 @@ class SessionsFlow(
             result.onSuccess { id ->
                 val session = Session(id = id, title = "")
                 update(state.created(session).openedSessionHandled())
+                // A list fetch already in flight predates the new session; discard it.
+                if (loadInFlight) reloadPending = true
                 onOpen(session)
             }.onFailure {
                 update(

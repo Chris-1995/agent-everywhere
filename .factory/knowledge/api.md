@@ -40,6 +40,13 @@ Existing routes:
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
   `channel`. `kind` is `decision` when an open card exists, else the opencode `agent`
   name when it is one of `general`, `decision`, `work`, `factory`, else `general`.
+  Optional `history=K` (default 0, non-numeric returns 400) adds `messages` (latest K
+  oldest-first) to every item. The bridge fetches those histories concurrently (up to 16
+  workers) and caches each preview in memory keyed by the session's opencode `updated`
+  timestamp and `K`; `say`, `decision` and `delete` invalidate the session entry, a late
+  older/invalidated fetch is ignored, and the cache is pruned to the sessions in the
+  current list. Measured on the Pi with a mocked 0.47 s opencode call and 10 sessions:
+  legacy serial list + 10 histories 5.2 s, aggregate cold 0.95 s, aggregate warm 0.47 s.
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored

@@ -62,8 +62,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   from card or decision returns `null` (closed/missing card), other non-2xx throws
   `BridgeResponseException`; transport failures stay `IOException`. `isBridgeUnreachable()`
   in shared `BridgeClient.kt` treats everything except `BridgeResponseException` as
-  unreachable. `sessionsWithMessages` fills each session with its latest history messages
-  and falls back to an empty list on error.
+  unreachable. `sessionsWithMessages` sends one `GET /sessions?limit=N&history=K` request and
+  parses the per-session `messages` array; if an older bridge answers without any `messages`
+  field it falls back to per-session `history` calls (empty list on error). `sessions`
+  uses `GET /sessions?limit=N` only.
 - `androidMain` keeps the Android-only pieces: `SessionIcons.kt`, `StatusIcons.kt` and
   `VpnWatcher.kt`.
 - Shared unit tests live in `shared/src/commonTest/kotlin/...` and
@@ -242,6 +244,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 ## Phone (Compose Multiplatform)
 
+- Phone session loading (#78): the phone list (and car) load sessions plus previews in
+  one aggregate bridge request; `SessionsFlow` queues a reload requested while a fetch is
+  in flight and discards the stale response, including a load that predates a successful
+  session creation. Bridge preview cache invalidation and staleness rules are in `api.md`.
+  The phone `PhoneE2ETest` asserts the list uses `limit=10&history=5` and makes no
+  per-session `/history` calls before a chat opens.
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
   `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
   `client.sessionsWithMessages(limit = 10, historyLimit = 5)` like the car; with an empty

@@ -40,7 +40,12 @@ internal data class FakeSession(
     val messages: MutableList<FakeMessage> = mutableListOf(),
 )
 
-internal data class RecordedRequest(val method: String, val path: String, val body: String)
+internal data class RecordedRequest(
+    val method: String,
+    val path: String,
+    val body: String,
+    val query: String = "",
+)
 
 /** Loopback HTTP stand-in for the bridge. The real activity and HttpBridgeClient talk to it. */
 internal class FakeBridgeServer {
@@ -116,8 +121,10 @@ internal class FakeBridgeServer {
         val length = headers["content-length"]?.toIntOrNull() ?: 0
         val bodyBytes = readBytes(input, length)
         val body = String(bodyBytes, Charsets.UTF_8)
-        val path = parts[1].substringBefore('?')
-        val request = RecordedRequest(parts[0], path, body)
+        val target = parts[1]
+        val path = target.substringBefore('?')
+        val query = target.substringAfter('?', "")
+        val request = RecordedRequest(parts[0], path, body, query)
         requests.add(request)
         val (status, payload) = try {
             route(request)
@@ -135,7 +142,12 @@ internal class FakeBridgeServer {
                 failNextSessionList = false
                 return status(503, "Bridge unavailable")
             }
-            return 200 to sessionsJson()
+            val historyLimit = request.query
+                .split("&")
+                .firstOrNull { it.startsWith("history=") }
+                ?.removePrefix("history=")
+                ?.toIntOrNull() ?: 0
+            return 200 to sessionsJson(historyLimit)
         }
         if (method == "POST" && path == "/sessions") {
             val body = JSONObject(request.body)
@@ -228,7 +240,7 @@ internal class FakeBridgeServer {
             .toString()
     }
 
-    private fun sessionsJson(): String {
+    private fun sessionsJson(historyLimit: Int): String {
         val array = JSONArray()
         synchronized(this) {
             sessions.forEach { session ->
@@ -238,12 +250,23 @@ internal class FakeBridgeServer {
                     session.kind == "decision" -> "general"
                     else -> session.kind
                 }
-                array.put(
-                    JSONObject()
-                        .put("id", session.id)
-                        .put("title", session.title)
-                        .put("kind", kind),
-                )
+                val item = JSONObject()
+                    .put("id", session.id)
+                    .put("title", session.title)
+                    .put("kind", kind)
+                if (historyLimit > 0) {
+                    val messages = JSONArray()
+                    session.messages.takeLast(historyLimit).forEach { message ->
+                        messages.put(
+                            JSONObject()
+                                .put("role", message.role)
+                                .put("text", message.text)
+                                .put("time", message.time),
+                        )
+                    }
+                    item.put("messages", messages)
+                }
+                array.put(item)
             }
         }
         return JSONObject().put("sessions", array).toString()

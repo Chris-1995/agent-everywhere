@@ -142,6 +142,15 @@ class BridgeHttpTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+    def _delete(self, path: str):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}", method="DELETE")
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
     def test_say_waits_and_returns_answer(self):
         self.bridge.set_channel("ses_x", {"channel": "car"})
         seen = []
@@ -296,6 +305,199 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 404)
         self.assertEqual(body["_tag"], "SessionNotFoundError")
         self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=desc&limit=5")
+
+    def test_sessions_with_history_fetches_all_previews_concurrently(self):
+        ids = ["ses_0", "ses_1", "ses_2", "ses_3"]
+        barrier = threading.Barrier(len(ids), timeout=2.0)
+        seen = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            seen.append(path)
+            if path == "/api/session":
+                sessions = {"data": [
+                    {"id": sid, "title": sid, "agent": "general",
+                     "time": {"updated": 1000 - index}}
+                    for index, sid in enumerate(ids)
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+            if path.startswith("/api/session/") and "/message?" in path:
+                sid = path.split("/")[3]
+                barrier.wait()
+                messages = {"data": [
+                    {"type": "assistant", "time": {"created": 200},
+                     "content": [{"type": "text", "text": f"hi {sid}"}]},
+                    {"type": "user", "text": f"q {sid}", "time": {"created": 100}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(messages), "")
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions?limit=4&history=5")
+
+        self.assertEqual(code, 200)
+        self.assertEqual([s["id"] for s in body["sessions"]], ids)
+        for sid, session in zip(ids, body["sessions"]):
+            self.assertEqual(session["messages"], [
+                {"role": "user", "text": f"q {sid}", "time": 100},
+                {"role": "assistant", "text": f"hi {sid}", "time": 200},
+            ])
+        self.assertEqual(len(seen), 1 + len(ids))
+
+    def test_sessions_history_cache_reuses_until_session_updated_changes(self):
+        updated = [1000]
+        history_calls = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path == "/api/session":
+                sessions = {"data": [
+                    {"id": "ses_x", "title": "Probe", "agent": "general",
+                     "time": {"updated": updated[0]}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+            if "/message?" in path:
+                history_calls.append(path)
+                messages = {"data": [
+                    {"type": "user", "text": "hello", "time": {"created": 100}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(messages), "")
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            first = self._get("/sessions?limit=1&history=5")
+            second = self._get("/sessions?limit=1&history=5")
+            updated[0] = 2000
+            third = self._get("/sessions?limit=1&history=5")
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(history_calls), 2)
+        self.assertEqual(
+            third[1]["sessions"][0]["messages"],
+            [{"role": "user", "text": "hello", "time": 100}],
+        )
+
+    def test_deleting_a_session_drops_its_cached_preview(self):
+        deleted = set()
+
+        def run(cmd, **kwargs):
+            args = cmd[2:]
+            if args == ["GET", "/api/session"]:
+                sessions = {"data": [
+                    {"id": "ses_x", "title": "Probe", "agent": "general",
+                     "time": {"updated": 1000}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+            if args[0] == "DELETE":
+                deleted.add(args[1])
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if "/message?" in args[1]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": []}), "")
+            raise AssertionError(f"unexpected opencode call: {args}")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, _ = self._get("/sessions?limit=1&history=5")
+            self.assertEqual(code, 200)
+            self.assertIn("ses_x", self.bridge._HISTORY_CACHE)
+            code, _ = self._delete("/sessions/ses_x")
+            self.assertEqual(code, 200)
+            self.assertNotIn("ses_x", self.bridge._HISTORY_CACHE)
+        self.assertEqual(deleted, {"/api/session/ses_x"})
+
+    def test_sessions_rejects_non_numeric_history_limit(self):
+        code, body = self._get("/sessions?history=many")
+        self.assertEqual(code, 400)
+        self.assertIn("history", body["error"])
+
+    def test_slow_older_preview_cannot_overwrite_newer_cache_entry(self):
+        updated = [1000]
+        old_started = threading.Event()
+        release_old = threading.Event()
+        calls = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path == "/api/session":
+                sessions = {"data": [
+                    {"id": "ses_x", "title": "Probe", "agent": "general",
+                     "time": {"updated": updated[0]}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+            if "/message?" in path:
+                calls.append(path)
+                if len(calls) == 1:
+                    old_started.set()
+                    release_old.wait(2.0)
+                    text = "old"
+                else:
+                    text = "new"
+                messages = {"data": [
+                    {"type": "user", "text": text, "time": {"created": 100}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(messages), "")
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            old_result = []
+            old_thread = threading.Thread(
+                target=lambda: old_result.append(self._get("/sessions?limit=1&history=5")))
+            old_thread.start()
+            self.assertTrue(old_started.wait(2.0))
+            updated[0] = 2000
+            code, body = self._get("/sessions?limit=1&history=5")
+            self.assertEqual(code, 200)
+            self.assertEqual(body["sessions"][0]["messages"][0]["text"], "new")
+            release_old.set()
+            old_thread.join(5.0)
+            self.assertEqual(old_result[0][0], 200)
+
+            # The newer entry is still cached, so a third read makes no history call.
+            code, body = self._get("/sessions?limit=1&history=5")
+            self.assertEqual(code, 200)
+            self.assertEqual(body["sessions"][0]["messages"][0]["text"], "new")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(self.bridge._HISTORY_CACHE["ses_x"][0], (2000, 5))
+
+    def test_invalidated_preview_is_not_repopulated_by_late_fetch(self):
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+        updated = 1000
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path == "/api/session":
+                sessions = {"data": [
+                    {"id": "ses_x", "title": "Probe", "agent": "general",
+                     "time": {"updated": updated}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+            if "/message?" in path:
+                calls.append(path)
+                if len(calls) == 1:
+                    started.set()
+                    release.wait(2.0)
+                messages = {"data": [
+                    {"type": "user", "text": f"call {len(calls)}", "time": {"created": 100}},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(messages), "")
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            first = []
+            thread = threading.Thread(
+                target=lambda: first.append(self._get("/sessions?limit=1&history=5")))
+            thread.start()
+            self.assertTrue(started.wait(2.0))
+            self.bridge._history_cache_invalidate("ses_x")
+            release.set()
+            thread.join(5.0)
+            self.assertEqual(first[0][0], 200)
+            self.assertNotIn("ses_x", self.bridge._HISTORY_CACHE)
+            code, body = self._get("/sessions?limit=1&history=5")
+            self.assertEqual(code, 200)
+            self.assertEqual(body["sessions"][0]["messages"][0]["text"], "call 2")
+            self.assertEqual(len(calls), 2)
 
     def test_missing_session_returns_non_200(self):
         def run(cmd, **kwargs):

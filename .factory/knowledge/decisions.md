@@ -149,6 +149,16 @@ recognition, no cached answers.
   service wraps send and notification post in `receiveNotificationReply` so failures
   neither crash nor leave it started.
 
+- Session loading performance (#78, 2026-12-20): to cut the ~13 s phone list load, the
+  bridge got an aggregate `GET /sessions?history=N` response that fetches previews
+  concurrently and caches them by session `updated` (invalidated on say/decision/delete,
+  late older/invalidated fetches skipped, cache pruned to current list). The HTTP client
+  uses the aggregate request and falls back to per-session history only for an older
+  bridge; `SessionsFlow` still discards stale in-flight loads after a queued reload or a
+  session creation. Presentation changes stay in #69; this ticket is elapsed time only.
+  Bridge-side harness: 5.2 s legacy serial vs 0.95 s cold / 0.47 s warm for 10 sessions
+  with 0.47 s opencode latency; phone before/after measurement remains device-side work.
+
 - Desktop target (#53, 2026-12-19): a Compose Desktop module (`desktop`) uses the shared
   bridge client and state (`PhoneSessionsState`, `ChatState`, `PhoneChatUi`,
   `DecisionPageState`, `ConnectionStatus`) with the notebook channel and design tokens.

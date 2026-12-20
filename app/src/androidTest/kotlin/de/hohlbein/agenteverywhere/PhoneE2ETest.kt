@@ -78,6 +78,10 @@ class PhoneE2ETest {
 
         launchActivity()
         waitForTag("session_row_work-1")
+        val listRequests = server.requests.filter { it.method == "GET" && it.path == "/sessions" }
+        assertTrue(listRequests.isNotEmpty())
+        assertTrue(listRequests.all { it.query == "limit=10&history=5" })
+        assertFalse(server.requests.any { it.path.endsWith("/history") })
         onNodeWithText("Sessions").assertIsDisplayed()
         onNodeWithText("Prepare weekly review").assertIsDisplayed()
         onNodeWithText("Earlier agent message").assertIsDisplayed()
