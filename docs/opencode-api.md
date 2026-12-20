@@ -46,6 +46,13 @@ and `time.idle` on the session. One turn holds several assistant messages and ex
 background thread and retries it when its 120 s subprocess timeout expires, so a multi-minute
 turn is never reported as a 504.
 
+**History grows while a turn runs.** Polling
+`GET /api/session/<id>/message?order=asc&limit=50` during a running turn already returns
+the assistant message with a growing `content[type=text].text` while `time.completed` is
+still null. The bridge polls this for the live preview and filters to `type: "text"`.
+`GET /api/event` also exposes `session.text.started`, `session.text.delta` and
+`session.text.ended`, but the bridge does not use SSE.
+
 **`time.busy` is not a flag.** It is an epoch-ms timestamp for the start of the last run and
 is never cleared: 11 of 12 measured sessions were idle while `busy` was still set.
 

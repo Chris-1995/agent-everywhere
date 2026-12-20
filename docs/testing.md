@@ -8,8 +8,10 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
 
 - Source: `app/src/androidTest/kotlin/de/hohlbein/agenteverywhere/`.
 - `FakeBridgeServer` listens on `127.0.0.1` and implements the bridge calls used by the
-  phone: sessions, history, create, say, card, decision and delete. It records every
-  request so assertions can check method, path and JSON body.
+  phone: sessions, history, create, say, card, decision, delete and turn polling. It
+  records every request so assertions can check method, path and JSON body. With
+  `streamingSay` it answers `/say` with a 202 pending turn and serves the growing
+  `partial` and final answer through `/sessions/<id>/turn`.
 - Debug builds accept the intent extras `bridge_url` (`MainActivity.EXTRA_BRIDGE_URL`)
   and `vpn_connected` (`MainActivity.EXTRA_VPN_CONNECTED`, to pin the VPN/bridge status
   in status-pill assertions); release builds ignore both. `app/src/debug/AndroidManifest.xml`
@@ -52,6 +54,7 @@ Cases in `PhoneE2ETest`:
 | `chat_composer_pastesShortAndLongMultilineText_atCursor` | Short and long multi-line text in the composer stays visible, keeps the cursor after the inserted text (including an insertion in the middle) and enables Send |
 | `markdown_rendersAsPlainText_inPreviewAndChat` | Markdown links, code spans and long text render as plain text in the list preview and chat bubble without raw markers |
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
+| `chat_streamsPartialAnswer_beforeTurnEnds` | Pending turn shows the growing partial text, then the final answer replaces it once with the user message and no duplicate preview |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `delete_asksFirst_andRemovesOnlyConfirmedSession` | Open the delete dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only that session, sends DELETE) |
 | `delete_showsDeletingRow_andReloadUsesTheContentRow` | Gate the delete and the reload with fake-bridge latches: the affected row shows `Deleting…` while no reload row is visible, the post-delete reload shows the `sessions_reloading` content row, the deleted row disappears, and returning to the list shows the same content row |

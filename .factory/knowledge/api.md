@@ -17,6 +17,11 @@ Runs on `127.0.0.1:49374`. `/api/...` needs a login; `opencode api` carries it a
 - `GET /api/session/<id>/message?order=asc&limit=50` returns the history. User messages have
   `type: "user"` and `text`. Assistant messages have `content[]`: parts of `type` `reasoning`,
   `text`, `tool`; the answer is the join of `text` of the parts with `type == "text"`.
+  While a turn is still running the same call already returns the assistant message with a
+  growing `content[type=text].text` (`time.completed` still null), so the bridge polls it
+  (text parts only) for the live turn preview; `GET /api/event` also exposes
+  `session.text.started`, `session.text.delta` and `session.text.ended`, but no SSE path is
+  used.
 - `GET /api/session/<id>/message?type=idle&limit=1` gives the idle message with
   `time.created` and `outcome` (`succeeded`, `failed`, `interrupted`).
 - `POST /api/session/<id>/generate` is transient, writes nothing into the history, and
@@ -86,10 +91,14 @@ Existing routes:
   {"text", "time"}}` with the assistant text parts after the user message joined in order,
   reasoning dropped. `user.text` has the context card prefix stripped. `time` is the last
   positive integer `_message_time` among assistant messages, or 0 when none exists.
-  Otherwise it returns 202 `{"accepted": true, "pending": true, "turn": "<id>", "user":
-  {"text", "time"}}`; `GET /sessions/<id>/turn?turn=<id>` (or `/sessions/<id>/turn/<id>`)
-  returns 202 while pending and the same 200 answer object once done, and restarts the
-  monitor for a pending turn saved before a bridge restart. Failed, timed-out or
+  Otherwise it returns 202 `{"accepted": true, "pending": true, "turn": "<id>", "partial":
+  "<text so far>", "user": {"text", "time"}}`; `GET /sessions/<id>/turn?turn=<id>` (or
+  `/sessions/<id>/turn/<id>`) returns 202 with the current `partial` while pending and the
+  same 200 answer object once done, and restarts the monitor for a pending turn saved before
+  a bridge restart. The background monitor starts a poll thread (`PARTIAL_POLL`, 0.5 s)
+  that reads the anchored turn history and stores text parts only in `partial`; reasoning
+  and tool parts never enter it. Done and failed turns clear `partial`, and the done/failed
+  response shapes stay unchanged. Failed, timed-out or
   interrupted turns return 502 with an `error` text. A second `say` while a turn is
   pending or running in the same session returns 409 with `{"accepted": false, "error":
   "a turn is already running in this session"}`. The answer is anchored on the returned

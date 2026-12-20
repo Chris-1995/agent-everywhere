@@ -62,13 +62,17 @@ text parts joined in order, without reasoning parts, and the assistant message's
 A longer turn returns 202 immediately with its state for the client to poll:
 
 ```json
-{"accepted": true, "pending": true, "turn": "<id>",
+{"accepted": true, "pending": true, "turn": "<id>", "partial": "first words …",
  "user": {"text": "…", "time": 1796755116000}}
 ```
 
+`partial` is the growing text of the current assistant answer (only `type: "text"` parts;
+reasoning and tool parts are dropped), refreshed in the background while the turn runs.
+
 `GET /sessions/<id>/turn?turn=<id>` (also `GET /sessions/<id>/turn/<id>`) returns 202
-while the turn is running, then the same 200 answer object when it completes. A timed-out
-wait call is retried in the background rather than turning the HTTP request into a 504.
+with the latest `partial` while the turn is running, then the same 200 answer object when
+it completes. A timed-out wait call is retried in the background rather than turning the
+HTTP request into a 504.
 A pending turn saved before a bridge restart is picked up again by the next poll. A failed
 turn returns 502 with an `error` text. An unknown turn returns 404.
 `GET /sessions` adds `kind` (`general`, `decision`, `work`, `factory`) to each session

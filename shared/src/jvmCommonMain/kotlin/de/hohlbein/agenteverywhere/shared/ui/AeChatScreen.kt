@@ -120,7 +120,9 @@ fun AeChatScreen(
         unreachable = state.unreachable,
     ) { load() }
 
-    val messages = remember(state, state.messages) { phoneChatMessages(state) }
+    val messages = remember(state, state.messages, state.partialAnswer, state.waiting) {
+        phoneChatMessages(state)
+    }
     val ui = remember(state, messages, revision, loadInFlight, input, page) {
         phoneChatUi(messages, state, input, page)
     }
