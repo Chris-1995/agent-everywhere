@@ -1,5 +1,8 @@
 package de.hohlbein.agenteverywhere.shared
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 const val CHAT_TURNS = 10
@@ -28,6 +31,8 @@ class ChatState(
     var reloading: Boolean = false
         private set
     private var historyHash: String? = null
+    var partialAnswer: String = ""
+        private set
 
     val loading: Boolean get() = messages == null || waiting || reloading
 
@@ -105,13 +110,29 @@ class ChatState(
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
         waiting = true
+        partialAnswer = ""
         error = null
         onChanged()
-        val result = withContext(ioDispatcher) {
-            runCatching { sendReply(client, sessionId, text) }
+        val result = coroutineScope {
+            val updates = Channel<String>(Channel.UNLIMITED)
+            val reply = async(ioDispatcher) {
+                runCatching {
+                    sendReply(client, sessionId, text) { partial ->
+                        updates.trySend(partial)
+                    }
+                }.also { updates.close() }
+            }
+            for (partial in updates) {
+                if (partial != partialAnswer) {
+                    partialAnswer = partial
+                    onChanged()
+                }
+            }
+            reply.await()
         }
         if (result.isSuccess) {
             val reply = result.getOrThrow()
+            partialAnswer = ""
             // A sent turn is always newer than the cached list; append it even when
             // the bridge reuses timestamps for several turns.
             messages = (messages.orEmpty() + listOf(
@@ -121,6 +142,7 @@ class ChatState(
             unreachable = false
         } else {
             val failure = result.exceptionOrNull()!!
+            partialAnswer = ""
             error = failure.message ?: FALLBACK_ERROR
             unreachable = failure.isBridgeUnreachable()
         }

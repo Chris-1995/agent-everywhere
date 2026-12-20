@@ -61,6 +61,7 @@ _HISTORY_CACHE_GEN: dict[str, int] = {}
 _HISTORY_CACHE_LOCK = threading.Lock()
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
+PARTIAL_POLL = 0.5
 
 SESSION_KINDS = ("general", "decision", "work", "factory")
 
@@ -778,10 +779,13 @@ def set_turn(sid: str, turn: dict) -> dict:
     return turn
 
 
-def _update_turn(sid: str, turn_id: str, **fields) -> None:
+def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
+                 **fields) -> None:
     with _TURN_LOCK:
         turn = _read_turn(sid)
         if not turn or turn.get("id") != turn_id:
+            return
+        if only_state is not None and turn.get("state") != only_state:
             return
         turn.update(fields)
         _write_turn(sid, turn)
@@ -790,8 +794,26 @@ def _update_turn(sid: str, turn_id: str, **fields) -> None:
 def _monitor_turn(sid: str, turn_id: str, user_time,
                   user_id: str | None = None,
                   done: threading.Event | None = None) -> None:
-    """Wait for the turn in the background, retrying a timed-out wait call."""
+    """Wait for the turn in the background, polling its partial text meanwhile."""
     key = (sid, turn_id)
+    stop_partial = threading.Event()
+
+    def poll_partial() -> None:
+        while not stop_partial.wait(PARTIAL_POLL):
+            turn = get_turn(sid)
+            if not turn or turn.get("id") != turn_id or turn.get("state") != "pending":
+                return
+            status, response = session_history(sid)
+            if status != 200 or not isinstance(response, dict):
+                continue
+            raw = response.get("data")
+            partial, _, _ = turn_answer(
+                raw if isinstance(raw, list) else [], user_time, user_id)
+            if partial and partial != turn.get("partial"):
+                _update_turn(sid, turn_id, only_state="pending", partial=partial)
+
+    poller = threading.Thread(target=poll_partial, daemon=True)
+    poller.start()
     try:
         while True:
             turn = get_turn(sid)
@@ -803,24 +825,31 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
             if status == 504:
                 time.sleep(WAIT_RETRY)
                 continue
+            stop_partial.set()
             _update_turn(sid, turn_id, state="failed",
-                         error=_error_text(response, "turn timed out or failed"))
+                         error=_error_text(response, "turn timed out or failed"),
+                         partial="")
             return
+        stop_partial.set()
         status, response = session_history(sid)
         if status != 200:
             _update_turn(sid, turn_id, state="failed",
-                         error=_error_text(response, "history failed"))
+                         error=_error_text(response, "history failed"), partial="")
             return
         raw = response.get("data") if isinstance(response, dict) else []
         answer, failure, answer_time = turn_answer(raw or [], user_time, user_id)
         if failure:
-            _update_turn(sid, turn_id, state="failed", error=failure)
+            _update_turn(sid, turn_id, state="failed", error=failure, partial="")
             return
         _update_turn(sid, turn_id, state="done", answer=answer,
-                     time=answer_time or 0, error=None)
+                     time=answer_time or 0, error=None, partial="")
     except Exception as exc:
-        _update_turn(sid, turn_id, state="failed", error=str(exc) or "turn failed")
+        stop_partial.set()
+        _update_turn(sid, turn_id, state="failed",
+                     error=str(exc) or "turn failed", partial="")
     finally:
+        stop_partial.set()
+        poller.join(timeout=1.0)
         with _ACTIVE_LOCK:
             _ACTIVE_TURNS.discard(key)
         if done is not None:
@@ -896,6 +925,7 @@ class Handler(BaseHTTPRequestHandler):
             "accepted": True,
             "pending": True,
             "turn": turn.get("id"),
+            "partial": turn.get("partial") or "",
             "user": user_body,
         })
 

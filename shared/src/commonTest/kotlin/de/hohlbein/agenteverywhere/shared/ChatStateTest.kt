@@ -20,6 +20,7 @@ private class ChatFakeBridgeClient(
     var updateCalls = 0
     var lastHistoryLimit: Int? = null
     var lastUpdateLimit: Int? = null
+    var onProgress: ((String, (String) -> Unit) -> Reply)? = null
 
     override fun sessions(limit: Int): List<Session> = emptyList()
 
@@ -47,10 +48,12 @@ private class ChatFakeBridgeClient(
         return updateResult(sessionId, after)
     }
 
-    override fun say(sessionId: String, text: String): Reply {
+    override fun say(sessionId: String, text: String): Reply = say(sessionId, text) {}
+
+    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply {
         said += text
         onSay()
-        return sayResult(text)
+        return onProgress?.invoke(text, onPartial) ?: sayResult(text)
     }
 
     override fun card(sessionId: String): DecisionCard? = null
@@ -235,6 +238,63 @@ class ChatStateTest {
         )
         assertEquals(0, client.hashCalls)
         assertEquals(updateCalls, client.updateCalls)
+    }
+
+    @Test
+    fun sendShowsGrowingPartialAnswerAndReplacesItWithFinal() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        client.onProgress = { text, onPartial ->
+            onPartial("First")
+            onPartial("First second")
+            Reply("First second final", Message("user", text, 10L), 20L)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val previews = mutableListOf<List<Message>>()
+        val answered = state.send("Question") {
+            if (state.partialAnswer.isNotEmpty()) previews += phoneChatUi(state, "").messages
+        }
+
+        assertTrue(answered)
+        assertEquals(
+            listOf("First", "First second"),
+            previews.map { it.last().text },
+        )
+        assertTrue(previews.all { it.dropLast(1).map { message -> message.text } == listOf("Hello") })
+        assertTrue(previews.all { it.last().role == "assistant" && it.last().time == 0L })
+        assertFalse(state.waiting)
+        assertEquals("", state.partialAnswer)
+        assertEquals(listOf("Hello", "Question", "First second final"), phoneChatUi(state, "").messages.map { it.text })
+        assertEquals(listOf("user", "user", "assistant"), state.messages!!.map { it.role })
+        assertEquals("First second final", state.messages!!.last().text)
+        assertEquals(20L, state.messages!!.last().time)
+    }
+
+    @Test
+    fun failedSendClearsThePartialPreview() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        client.onProgress = { _, onPartial ->
+            onPartial("Half answer")
+            throw BridgeResponseException(502, "turn failed")
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        var previewSeen = false
+        val answered = state.send("Question") {
+            if (state.partialAnswer == "Half answer") previewSeen = true
+        }
+
+        assertTrue(answered)
+        assertTrue(previewSeen)
+        assertEquals("", state.partialAnswer)
+        assertFalse(state.waiting)
+        assertEquals("turn failed", state.error)
+        assertFalse(state.unreachable)
+        assertEquals(listOf("Hello"), phoneChatUi(state, "").messages.map { it.text })
     }
 
     @Test

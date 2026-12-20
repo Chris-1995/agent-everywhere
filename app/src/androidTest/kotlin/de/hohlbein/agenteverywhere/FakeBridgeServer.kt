@@ -41,6 +41,15 @@ internal data class FakeSession(
     val messages: MutableList<FakeMessage> = mutableListOf(),
 )
 
+internal data class FakeTurn(
+    val id: String,
+    val sessionId: String,
+    val text: String,
+    val time: Long,
+    val answer: String,
+    var completed: Boolean = false,
+)
+
 internal data class RecordedRequest(
     val method: String,
     val path: String,
@@ -54,7 +63,9 @@ internal class FakeBridgeServer {
     private val sessions = mutableListOf<FakeSession>()
     private val cards = mutableMapOf<String, FakeCard>()
     private val channels = mutableMapOf<String, String>()
+    private val turns = mutableMapOf<String, FakeTurn>()
     private val nextSessionId = AtomicInteger(0)
+    private val nextTurnId = AtomicInteger(0)
 
     @Volatile private var running = true
     @Volatile var sayGate: CountDownLatch? = null
@@ -65,6 +76,9 @@ internal class FakeBridgeServer {
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
     @Volatile var answerText = "Answer from bridge"
+    @Volatile var streamingSay = false
+    @Volatile var partialAnswer = ""
+    @Volatile var finishStreamedTurn = false
     @Volatile var historyDelayMs: Long = 0
     @Volatile var cachePreviewDelay = false
     private var previewsWarmed = false
@@ -191,7 +205,7 @@ internal class FakeBridgeServer {
         }
         val hashMatch = Regex("^/sessions/([^/]+)/history/hash$").matchEntire(path)
         if (method == "GET" && hashMatch != null) return historyHash(hashMatch.groupValues[1])
-        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel)$")
+        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel|turn)$")
             .matchEntire(path) ?: return status(404, "Not found")
         val sessionId = match.groupValues[1]
         return when (match.groupValues[2]) {
@@ -200,6 +214,7 @@ internal class FakeBridgeServer {
             "decision" -> decision(sessionId, request.body)
             "say" -> say(sessionId, request.body)
             "channel" -> channel(sessionId, request.body)
+            "turn" -> turn(sessionId, request.query)
             else -> status(404, "Not found")
         }
     }
@@ -343,6 +358,17 @@ internal class FakeBridgeServer {
             ?: return status(404, "Unknown session")
         val time = 1_700_000_000_000L
         val answer = answerText
+        if (streamingSay) {
+            val turn = FakeTurn(
+                id = "turn-${nextTurnId.incrementAndGet()}",
+                sessionId = sessionId,
+                text = text,
+                time = time,
+                answer = answer,
+            )
+            synchronized(this) { turns[sessionId] = turn }
+            return 202 to pendingTurnJson(turn)
+        }
         synchronized(this) {
             if (session.title.isBlank()) {
                 session.title = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
@@ -360,6 +386,46 @@ internal class FakeBridgeServer {
             )
             .toString()
     }
+
+    private fun turn(sessionId: String, query: String): Pair<Int, String> {
+        val turn = synchronized(this) { turns[sessionId] }
+            ?: return status(404, "No turn")
+        val wanted = query.split("&")
+            .firstOrNull { it.startsWith("turn=") }
+            ?.removePrefix("turn=")
+        if (wanted != null && wanted != turn.id) return status(404, "No turn")
+        if (!finishStreamedTurn) return 202 to pendingTurnJson(turn)
+        synchronized(this) {
+            if (!turn.completed) {
+                turn.completed = true
+                val session = sessions.firstOrNull { it.id == sessionId }
+                if (session != null) {
+                    if (session.title.isBlank()) {
+                        session.title = turn.text.lineSequence()
+                            .firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
+                    }
+                    session.messages.add(FakeMessage("user", turn.text, turn.time))
+                    session.messages.add(FakeMessage("assistant", turn.answer, turn.time))
+                    previewsWarmed = false
+                }
+            }
+        }
+        return 200 to JSONObject()
+            .put("accepted", true)
+            .put("answer", turn.answer)
+            .put("time", turn.time)
+            .put("user", JSONObject().put("text", turn.text).put("time", turn.time))
+            .toString()
+    }
+
+    private fun pendingTurnJson(turn: FakeTurn): String =
+        JSONObject()
+            .put("accepted", true)
+            .put("pending", true)
+            .put("turn", turn.id)
+            .put("partial", partialAnswer)
+            .put("user", JSONObject().put("text", turn.text).put("time", turn.time))
+            .toString()
 
     private fun sessionsJson(historyLimit: Int): String {
         val array = JSONArray()

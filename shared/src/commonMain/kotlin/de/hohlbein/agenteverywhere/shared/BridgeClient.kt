@@ -27,6 +27,10 @@ interface BridgeClient {
 
     fun say(sessionId: String, text: String): Reply
 
+    /** Same as [say], reporting growing answer text while the bridge turn is pending. */
+    fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
+        say(sessionId, text)
+
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
             session.copy(
@@ -45,8 +49,12 @@ interface BridgeClient {
 }
 
 // One send path for the conversation reply and the notification reply.
-fun sendReply(client: BridgeClient, sessionId: String, text: String): Reply =
-    client.say(sessionId, text)
+fun sendReply(
+    client: BridgeClient,
+    sessionId: String,
+    text: String,
+    onPartial: (String) -> Unit = {},
+): Reply = client.say(sessionId, text, onPartial)
 
 /** Updates the channel card when a screen opens a session; a failed update stays silent. */
 suspend fun BridgeClient.syncChannel(sessionId: String, channel: String) {

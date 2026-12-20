@@ -15,10 +15,15 @@ fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneCha
     phoneChatUi(phoneChatMessages(state), state, input, page)
 
 /** Converts the history once so callers can remember it across input changes. */
-fun phoneChatMessages(state: ChatState): List<Message> =
-    state.messages.orEmpty()
+fun phoneChatMessages(state: ChatState): List<Message> {
+    val partial = state.partialAnswer
+        .takeIf { state.waiting && it.isNotBlank() }
+        ?.let { Message(role = "assistant", text = it) }
+    val messages = if (partial == null) state.messages.orEmpty() else state.messages.orEmpty() + partial
+    return messages
         .map { it.copy(text = markdownToPlainText(it.text)) }
         .filter { it.text.isNotBlank() }
+}
 
 fun phoneChatUi(
     messages: List<Message>,

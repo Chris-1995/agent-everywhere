@@ -342,6 +342,84 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertEqual(done["time"], 2000)
             self.assertEqual(done["user"], {"text": "hello", "time": 1000})
 
+    def test_pending_turn_streams_partial_text_parts_only(self):
+        self.bridge.TURN_GRACE = 0.05
+        self.bridge.PARTIAL_POLL = 0.02
+        self.bridge.WAIT_RETRY = 0.01
+        release = threading.Event()
+        stage = {"text": "First "}
+        user = {
+            "id": "msg_u", "type": "user",
+            "time": {"created": 1000},
+            "payload": {"text": "hello"},
+        }
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                release.wait(5)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                user,
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [
+                     {"type": "reasoning", "text": "secret reasoning"},
+                     {"type": "text", "text": stage["text"]},
+                     {"type": "tool", "text": "tool output"},
+                 ]},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
+            self.assertEqual(code, 202)
+            self.assertTrue(body["pending"])
+            self.assertIsInstance(body["partial"], str)
+            turn_id = body["turn"]
+
+            pending = {}
+            for _ in range(100):
+                code, pending = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+                self.assertEqual(code, 202)
+                if pending["partial"] == "First ":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(pending["partial"], "First ")
+            self.assertNotIn("secret reasoning", json.dumps(pending))
+            self.assertNotIn("tool output", json.dumps(pending))
+
+            stage["text"] = "First and second"
+            for _ in range(100):
+                code, pending = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+                if pending.get("partial") == "First and second":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(pending["partial"], "First and second")
+
+            writes = []
+            real_write = self.bridge._write_turn
+
+            def counted(sid, turn):
+                writes.append(turn.get("partial"))
+                real_write(sid, turn)
+
+            with unittest.mock.patch.object(self.bridge, "_write_turn", side_effect=counted):
+                time.sleep(0.15)
+            self.assertEqual(writes, [])
+
+            release.set()
+            for _ in range(200):
+                code, done = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+                if code == 200:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(code, 200)
+            self.assertEqual(done["answer"], "First and second")
+            self.assertEqual(done["time"], 2000)
+            self.assertNotIn("partial", done)
+
     def test_pending_turn_resumes_after_bridge_restart(self):
         self.bridge.set_turn("ses_x", {
             "id": "turn_1",

@@ -111,7 +111,10 @@ class HttpBridgeClient(
         )
     }
 
-    override fun say(sessionId: String, text: String): Reply {
+    override fun say(sessionId: String, text: String): Reply =
+        say(sessionId, text) {}
+
+    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply {
         val body = JSONObject().put("text", text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
         val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
@@ -122,21 +125,38 @@ class HttpBridgeClient(
         } else {
             "/sessions/$sessionId/turn?turn=$turn"
         }
+        var shown = ""
+        fun update(raw: JSONObject) {
+            val partial = raw.optString("partial")
+            if (partial != shown) {
+                shown = partial
+                onPartial(partial)
+            }
+        }
+        update(response)
         while (true) {
             Thread.sleep(TURN_POLL_MS)
-            val polled = parseObject(pollTurn(path))
+            val polled = parseObject(pollTurn(path) {
+                // A dropped connection must not leave a stale preview on screen.
+                if (shown.isNotEmpty()) {
+                    shown = ""
+                    onPartial("")
+                }
+            })
             if (!polled.optBoolean("pending", false)) return parseReply(polled, text)
+            update(polled)
         }
     }
 
     // A brief tailnet drop or bridge restart must resume the same turn, not fail the send.
-    private fun pollTurn(path: String): String {
+    private fun pollTurn(path: String, onConnectionLost: () -> Unit): String {
         var retries = 0
         while (true) {
             try {
                 return request("GET", path)
             } catch (e: IOException) {
                 if (retries >= TURN_POLL_RETRIES) throw e
+                onConnectionLost()
                 retries++
                 Thread.sleep(TURN_POLL_MS)
             }
