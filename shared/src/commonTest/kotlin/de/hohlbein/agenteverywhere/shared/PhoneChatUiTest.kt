@@ -44,8 +44,15 @@ private class PhoneChatFakeClient(
 class PhoneChatUiTest {
     @Test
     fun mapsAllMessagesOldestFirstAndDropsBlanks() = runBlocking {
-        val history = (1..7).map { index ->
-            Message(if (index % 2 == 0) "assistant" else "user", "message $index", index.toLong())
+        val history = (1..14).map { index ->
+            when (index) {
+                5, 10 -> Message("assistant", "   ", index.toLong())
+                else -> Message(
+                    if (index % 2 == 0) "assistant" else "user",
+                    "message $index",
+                    index.toLong(),
+                )
+            }
         }
         val client = PhoneChatFakeClient(historyResult = { history })
         val state = ChatState(client, "ses_one")
@@ -56,11 +63,9 @@ class PhoneChatUiTest {
         val ui = phoneChatUi(state, "")
 
         assertFalse(ui.loading)
-        assertEquals(
-            (1..7).map { "message $it" },
-            ui.messages.map { it.text },
-        )
-        assertEquals((1L..7L).toList(), ui.messages.map { it.time })
+        val expected = listOf(1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14)
+        assertEquals(expected.map { "message $it" }, ui.messages.map { it.text })
+        assertEquals(expected.map { it.toLong() }, ui.messages.map { it.time })
         assertFalse(ui.waiting)
         assertNull(ui.error)
         assertFalse(ui.bridgeOffline)

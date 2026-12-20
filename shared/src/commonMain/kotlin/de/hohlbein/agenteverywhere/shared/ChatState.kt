@@ -2,7 +2,7 @@ package de.hohlbein.agenteverywhere.shared
 
 import kotlinx.coroutines.withContext
 
-const val CHAT_TURNS = 5
+const val CHAT_TURNS = 10
 
 /** Messages loaded and kept per chat; the cache keeps all of them, not only the visible tail. */
 const val CHAT_HISTORY_LIMIT = 100
@@ -34,7 +34,7 @@ class ChatState(
     init {
         val cached = runCatching { cache?.load(sessionId) }.getOrNull()
         if (cached != null) {
-            messages = cached.messages
+            messages = cached.messages.filter { it.text.isNotBlank() }
             historyHash = cached.hash
             loaded = true
         }
@@ -51,9 +51,10 @@ class ChatState(
             runCatching { fetchUpdate() }
         }
         result.onSuccess { update ->
+            val incoming = update.messages.filter { it.text.isNotBlank() }
             messages = when {
-                update.reset && update.messages.isEmpty() -> emptyList()
-                update.changed -> mergeChatMessages(messages.orEmpty(), update.messages)
+                update.reset && incoming.isEmpty() -> emptyList()
+                update.changed -> mergeChatMessages(messages.orEmpty(), incoming)
                 else -> messages ?: emptyList()
             }
             update.hash?.let { historyHash = it }
@@ -113,8 +114,10 @@ class ChatState(
             val reply = result.getOrThrow()
             // A sent turn is always newer than the cached list; append it even when
             // the bridge reuses timestamps for several turns.
-            messages = messages.orEmpty() +
-                listOf(reply.user, Message("assistant", reply.answer, reply.time))
+            messages = (messages.orEmpty() + listOf(
+                reply.user,
+                Message("assistant", reply.answer, reply.time),
+            )).filter { it.text.isNotBlank() }
             unreachable = false
         } else {
             val failure = result.exceptionOrNull()!!
@@ -123,11 +126,11 @@ class ChatState(
         }
         waiting = false
         onChanged()
-        if (result.isSuccess) {
-            withContext(ioDispatcher) {
-                runCatching { client.historyHash(sessionId) }.getOrNull()?.let { historyHash = it }
-                saveCache()
-            }
+        if (result.isSuccess && cache != null) {
+            // Keep the old hash: the next open fetches the new tail and merges it,
+            // including other channels' messages sent around this turn. No hash
+            // round trip on the answer/notification path.
+            withContext(ioDispatcher) { saveCache() }
         }
         return true
     }

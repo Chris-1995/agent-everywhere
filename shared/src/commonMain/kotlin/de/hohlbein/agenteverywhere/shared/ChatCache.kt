@@ -33,10 +33,22 @@ fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Mess
     if (incoming.isEmpty()) return cached
     val maxOverlap = minOf(cached.size, incoming.size)
     for (overlap in maxOverlap downTo 1) {
-        val matches = (0 until overlap).all { index ->
-            messageKey(cached[cached.size - overlap + index]) == messageKey(incoming[index])
+        val cachedStart = cached.size - overlap
+        for (incomingStart in 0..(incoming.size - overlap)) {
+            val matches = (0 until overlap).all { offset ->
+                messagesMatch(cached[cachedStart + offset], incoming[incomingStart + offset])
+            }
+            if (matches) return cached.take(cachedStart) + incoming
         }
-        if (matches) return cached.dropLast(overlap) + incoming
     }
     return cached + incoming
 }
+
+/** Same turn; an assistant turn may also continue and replace its cached partial answer. */
+private fun messagesMatch(cached: Message, incoming: Message): Boolean =
+    messageKey(cached) == messageKey(incoming) ||
+        (cached.role == "assistant" &&
+            incoming.role == "assistant" &&
+            cached.text.isNotBlank() &&
+            cached.time <= incoming.time &&
+            incoming.text.startsWith(cached.text))

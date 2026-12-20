@@ -310,11 +310,11 @@ def session_messages(sid: str, updated, limit: int) -> list[dict]:
         if cached is not None:
             return cached
     try:
-        status, response = session_history(sid, limit, latest=True)
+        status, response = recent_messages(sid, limit)
         if status != 200 or not isinstance(response, dict):
             return []
-        raw = response.get("data")
-        messages = chat_turns(raw if isinstance(raw, list) else [])
+        messages = response.get("messages")
+        messages = messages if isinstance(messages, list) else []
     except Exception:
         return []
     if key is not None:
@@ -374,6 +374,37 @@ def session_history(sid: str, limit: int = 50, latest: bool = False) -> tuple[in
     return status, response
 
 
+HISTORY_OVERFETCH = 4
+HISTORY_RAW_MIN = 20
+HISTORY_RAW_MAX = 1000
+
+
+def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
+    """Latest `limit` visible chat messages, oldest first.
+
+    opencode counts raw history entries, including blank assistant steps and idle
+    messages, so fetch a bounded window and grow it only while fewer visible
+    messages than requested were found.
+    """
+    wanted = max(1, limit)
+    raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+    while True:
+        status, response = session_history(sid, raw_limit, latest=True)
+        if status != 200 or not isinstance(response, dict):
+            return status, response
+        raw = response.get("data")
+        raw = raw if isinstance(raw, list) else []
+        truncated = len(raw) >= raw_limit
+        messages = chat_turns(raw)
+        # A window cut inside a multi-step answer starts with an incomplete assistant turn.
+        if truncated:
+            while messages and messages[0].get("role") == "assistant":
+                messages.pop(0)
+        if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
+            return 200, {"messages": messages[-wanted:]}
+        raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
+
+
 def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
     return _api("POST", f"/api/experimental/session/{sid}/wait", timeout=WAIT_TIMEOUT)
 
@@ -384,12 +415,9 @@ def _message_time(msg: dict):
 
 
 def _history_fingerprint(msg) -> str:
-    if not isinstance(msg, dict):
-        return json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str)
-    mid = msg.get("id")
-    if isinstance(mid, str) and mid:
-        return f"id:{mid}|time:{_message_time(msg)}"
-    return json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str)
+    # Include the whole message so in-place updates (text, completed time,
+    # streamed steps) change the hash even when id and time.created stay equal.
+    return json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
 def _history_prefix_hashes(raw: list) -> list[str]:
@@ -416,6 +444,21 @@ def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
         return status, response, None
     raw = response.get("data") if isinstance(response, dict) else []
     return 200, response, raw if isinstance(raw, list) else []
+
+
+def _is_assistant(msg) -> bool:
+    return isinstance(msg, dict) and msg.get("type") == "assistant"
+
+
+def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dict]:
+    messages = chat_turns(raw)
+    # A window cut inside a multi-step answer starts with an incomplete assistant turn.
+    if truncated:
+        while messages and messages[0].get("role") == "assistant":
+            messages.pop(0)
+    if limit <= 0:
+        return []
+    return messages[-limit:]
 
 
 def turn_answer(raw: list, since: int | None = None,
@@ -449,12 +492,7 @@ def turn_answer(raw: list, since: int | None = None,
                 err = err.get("message") or err.get("type")
             return "", str(err or f"turn {msg.get('outcome')}"), None
     assistant = [msg for msg in messages if msg.get("type") == "assistant"]
-    answer = "".join(
-        part.get("text") or ""
-        for msg in assistant
-        for part in (msg.get("content") or [])
-        if isinstance(part, dict) and part.get("type") == "text"
-    )
+    answer = "".join(_assistant_text(msg) for msg in assistant)
     times = [
         t for t in (_message_time(msg) for msg in assistant)
         if isinstance(t, int) and not isinstance(t, bool) and t > 0
@@ -476,14 +514,28 @@ def _error_text(response, fallback: str) -> str:
     return fallback
 
 
+def _assistant_text(msg: dict) -> str:
+    return "".join(
+        part.get("text") or ""
+        for part in (msg.get("content") or [])
+        if isinstance(part, dict) and part.get("type") == "text"
+    )
+
+
 def chat_turns(raw: list) -> list[dict]:
-    """User and assistant turns oldest first: role, text, time, assistant agent."""
+    """User and assistant turns oldest first: role, text, time, assistant agent.
+
+    Consecutive assistant messages are steps of one answer and join into one
+    turn; steps without answer text (tool/reasoning only) do not create one.
+    """
     turns = []
+    previous_assistant = False
     for msg in raw:
         if not isinstance(msg, dict):
             continue
         kind = msg.get("type")
         if kind == "user":
+            previous_assistant = False
             text = msg.get("text")
             if text is None:
                 text = (msg.get("payload") or {}).get("text") or ""
@@ -493,16 +545,25 @@ def chat_turns(raw: list) -> list[dict]:
                 "time": _message_time(msg),
             })
         elif kind == "assistant":
-            text = "".join(
-                part.get("text") or ""
-                for part in (msg.get("content") or [])
-                if isinstance(part, dict) and part.get("type") == "text"
-            )
-            turn = {"role": "assistant", "text": text, "time": _message_time(msg)}
+            text = _assistant_text(msg)
+            turn_time = _message_time(msg)
             agent = msg.get("agent")
-            if isinstance(agent, str) and agent.strip():
-                turn["agent"] = agent.strip()
-            turns.append(turn)
+            agent = agent.strip() if isinstance(agent, str) and agent.strip() else None
+            if previous_assistant and turns and turns[-1].get("role") == "assistant":
+                if text.strip():
+                    turns[-1]["text"] += text
+                if turn_time is not None:
+                    turns[-1]["time"] = turn_time
+                if agent:
+                    turns[-1]["agent"] = agent
+            elif text.strip():
+                turn = {"role": "assistant", "text": text, "time": turn_time}
+                if agent:
+                    turn["agent"] = agent
+                turns.append(turn)
+            previous_assistant = True
+        else:
+            previous_assistant = False
     return turns
 
 
@@ -884,27 +945,31 @@ class Handler(BaseHTTPRequestHandler):
                         if digest == after
                     ), None)
                 if index is not None:
-                    tail = raw[index + 1:]
-                    if limit > 0:
+                    start = index + 1
+                    # Keep a joined assistant answer whole when the cached hash ends mid-answer.
+                    if (start < len(raw) and _is_assistant(raw[start])
+                            and _is_assistant(raw[index])):
+                        while start > 0 and _is_assistant(raw[start - 1]):
+                            start -= 1
+                    tail = chat_turns(raw[start:]) if limit > 0 else []
+                    if len(tail) > limit:
                         tail = tail[-limit:]
                     return self._send(200, {
                         "changed": True,
                         "hash": current,
                         "reset": False,
-                        "messages": chat_turns(tail),
+                        "messages": tail,
                     })
-                window = raw[-limit:] if limit > 0 else []
+                window = _visible_history(
+                    raw, limit, truncated=len(raw) >= HISTORY_HASH_LIMIT)
                 return self._send(200, {
                     "changed": True,
                     "hash": current,
                     "reset": True,
-                    "messages": chat_turns(window),
+                    "messages": window,
                 })
-            status, response = session_history(parts[1], limit, latest=True)
-            if status != 200:
-                return self._send(status, response)
-            raw = response.get("data") if isinstance(response, dict) else []
-            return self._send(200, {"messages": chat_turns(raw or [])})
+            status, response = recent_messages(parts[1], limit)
+            return self._send(status, response)
 
         return self._send(404, {"error": "unknown path"})
 

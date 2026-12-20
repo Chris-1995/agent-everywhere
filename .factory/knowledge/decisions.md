@@ -283,6 +283,20 @@ recognition, no cached answers.
   the tagged Surface, keep the screenshots, and cover a 1.5x system font scale whose
   previous scale is written, read back and restored with failures reported.
 
+- Phone chat history window (#105, 2026-12-20): opening a chat loads the last ten visible
+  user/assistant messages (`CHAT_TURNS = 10`), not the last ten raw opencode entries. The
+  bridge's `/history?limit=N` asks opencode for a bounded overfetched raw window
+  (`max(4*N, 20)`, doubling up to 1000 only when fewer than N visible messages result) and
+  drops a leading mid-answer assistant fragment, so ten visible messages arrive without
+  fetching the whole session history. Consecutive assistant steps of one turn are joined
+  into one complete answer message; blank tool/reasoning-only assistant steps neither
+  create a message nor consume the ten-message budget. Shared `ChatState` filters blanks
+  on load and send, and `phoneChatMessages` keeps its markdown/filter pass. Covered by
+  bridge tests for overfetch, joining and long multi-step growth plus
+  `ChatStateTest`/`PhoneChatUiTest`; car `recentMessages` shares the ten limit. #107 below
+  widens the phone fetch to 100 cached messages and keeps all loaded pages; the car still
+  requests `CHAT_TURNS = 10`.
+
 - Phone chat cache (#107, 2026-12-20): `ChatCacheStore` (commonMain) with a JSON file per
   session in `FileChatCacheStore` (jvmCommonMain) keeps all loaded chat messages and the
   bridge history hash across restarts; phone uses `filesDir/chat-cache`, desktop uses
@@ -292,13 +306,20 @@ recognition, no cached answers.
   via `mergeChatMessages`; a failed refresh keeps the cached copy, corrupt files fall back
   to the bridge, and a successful session delete removes the cache. Without a cached hash
   the first open skips the hash endpoint and uses one reset request (`after=`) that returns
-  the window and its hash; a successful send refreshes the stored hash before saving; a
-  reset with an empty window clears the cached tail. Messages match by role and time, not
-  text or agent, so edited text and bridge-added agent metadata replace the cached entry
-  instead of duplicating it, and `send` appends its turn directly. Chat loads up to
-  `CHAT_HISTORY_LIMIT = 100` messages and shows all loaded messages (`ChatState` takes a
-  `historyLimit`; the car passes `CHAT_TURNS = 5`). The bridge hash is a SHA-256 chain over
-  message ids and times (fallback canonical JSON) on a fixed 1000-message window, so
-  `/history?after=<hash>` can return only the messages after the cached prefix. Phone E2E
-  clears `filesDir/chat-cache` around each test and covers reopen-from-cache plus a
-  new-tail refresh without duplicates.
+  the window and its hash; a reset with an empty window clears the cached tail. Messages
+  match by role and time, not text or agent, so edited text and bridge-added agent metadata
+  replace the cached entry instead of duplicating it; a continued assistant turn (same
+  role, later time, text extending the cached partial) also replaces it instead of
+  duplicating. `send` appends its turn directly and saves the cache while keeping the old
+  hash, so the next open fetches and merges the tail (including other channels' messages
+  around the turn); without a cache `send` makes no hash or history request, keeping the
+  answer/notification path free of an extra round trip. Chat loads up to
+  `CHAT_HISTORY_LIMIT = 100` messages and shows all loaded non-blank messages (`ChatState`
+  takes a `historyLimit`; the car passes `CHAT_TURNS = 10`). The bridge hash is a SHA-256
+  chain over the canonical full message JSON (id, full time including completed/streamed
+  and content) on a fixed 1000-message window, so in-place assistant text/time updates
+  change the hash; `/history?after=<hash>` returns only messages after the cached prefix
+  and follows the #105 visible rules (joined assistant turns, leading fragment dropped on
+  a reset window, an assistant run included whole when the prefix ends mid-answer, empty
+  messages for `limit=0`). Phone E2E clears `filesDir/chat-cache` around each test and
+  covers reopen-from-cache plus a new-tail refresh without duplicates.

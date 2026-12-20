@@ -89,6 +89,54 @@ class ChatCacheTest {
     }
 
     @Test
+    fun mergeReplacesAnAssistantTurnThatContinuesAfterTheCache() {
+        val question = Message("user", "Question", 1)
+        val partial = Message("assistant", "Part", 2)
+        val complete = Message("assistant", "Part done", 3)
+        val next = Message("user", "Next", 4)
+
+        val merged = mergeChatMessages(
+            listOf(question, partial),
+            listOf(complete, next),
+        )
+
+        assertEquals(listOf(question, complete, next), merged)
+    }
+
+    @Test
+    fun mergeInsertsOtherChannelMessagesBeforeALocallySentTurn() {
+        val hello = Message("user", "Hello", 1)
+        val reply = Message("assistant", "Hi", 2)
+        val otherUser = Message("user", "Other device", 3)
+        val otherAnswer = Message("assistant", "Other answer", 4)
+        val ownUser = Message("user", "Next", 5)
+        val ownAnswer = Message("assistant", "Answer", 6)
+
+        val merged = mergeChatMessages(
+            listOf(hello, reply, ownUser, ownAnswer),
+            listOf(otherUser, otherAnswer, ownUser, ownAnswer),
+        )
+
+        assertEquals(listOf(hello, reply, otherUser, otherAnswer, ownUser, ownAnswer), merged)
+    }
+
+    @Test
+    fun mergeReplacesCachedTrailingTurnWithAnAuthoritativeTail() {
+        val older = Message("user", "One", 1)
+        val cachedOwn = Message("user", "Next", 5)
+        val cachedAnswer = Message("assistant", "Answer", 6)
+        val other = Message("user", "Other device", 3)
+        val otherAnswer = Message("assistant", "Other answer", 4)
+
+        val merged = mergeChatMessages(
+            listOf(older, cachedOwn, cachedAnswer),
+            listOf(other, otherAnswer, cachedOwn, cachedAnswer),
+        )
+
+        assertEquals(listOf(older, other, otherAnswer, cachedOwn, cachedAnswer), merged)
+    }
+
+    @Test
     fun storeRemovesASessionCache() {
         val store = MemoryChatCacheStore()
         store.save("ses_one", ChatCache("h1", listOf(Message("user", "Hi", 1))))
