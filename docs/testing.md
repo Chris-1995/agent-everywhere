@@ -16,11 +16,11 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   allows cleartext traffic for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
   language: `sessions_header`, `sessions_reloading`, `new_session`, `sessions_list`,
-  `session_row_<id>`, `session_menu_<id>`, `session_delete_<id>`, `session_deleting_<id>`,
-  `delete_dialog`, `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`,
-  `sessions_loading`, `chat_back`, `chat_input`, `chat_send`, `decision_back`,
-  `decision_option_<question>_<option>`, `decision_send`,
-  `decision_send_end`.
+  `session_row_<id>`, `session_menu_<id>`, `session_delete_<id>`,
+  `session_deleting_<id>`, `delete_dialog`, `delete_title`, `delete_body`,
+  `delete_cancel`, `delete_confirm`, `sessions_loading`, `status_bridge`, `status_vpn`,
+  `chat_back`, `chat_input`, `chat_send`, `decision_back`, `decision_option_<question>_<option>`,
+  `decision_send`, `decision_send_end`.
 - Every test saves a full-screen PNG through `UiAutomation.executeShellCommand` and
   `screencap` in `/data/local/tmp/agenteverywhere-e2e`. In CI the workflow pulls the
   directory with the test XML, Gradle reports and `logcat.txt` as artifact
@@ -61,6 +61,8 @@ Cases in `PhoneE2ETest`:
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `reload_usesContentIndicator_andKeepsStatusPillDistinct` | A held list reload shows the in-content `Reloading sessions` row below the header and above `+ New Session`; exactly one progress indicator sits between them and intersects neither, alongside the amber `Bridge checking` pill |
 | `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge shows the `Bridge offline` pill and Retry without any reload indicator |
+| `statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision` | Connected session list, chat and decision screens show both status icons without state labels and capture screenshots |
+| `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
 | `sessionLoadTiming_comparesLegacySerialWithAggregate` | Compares legacy serial list/history with the aggregate load and records emulator/phone timings to `session-load-timings.txt` |
 | `slowHistory_showsHeaderAndRowsBeforePreviews` | With history requests blocked the header and rows show `No messages yet`, then the preview fills in when history returns |

@@ -19,6 +19,7 @@ data class ConnectionStatus(
 
     companion object {
         const val BRIDGE_OFFLINE = "Bridge offline"
+        const val BRIDGE_CHECKING = "Bridge checking"
         const val VPN_OFFLINE = "VPN offline"
 
         fun of(bridge: BridgeStatus, vpnConnected: Boolean): ConnectionStatus =
@@ -48,6 +49,35 @@ fun statusTone(kind: StatusKind, status: ConnectionStatus): StatusTone = when (k
         VpnStatus.OFFLINE -> StatusTone.DANGER
     }
 }
+
+data class StatusIndicator(
+    val kind: StatusKind,
+    val label: String?,
+    val tone: StatusTone,
+    val pulses: Boolean,
+)
+
+// Both indicators stay visible in every state; connected has no label and shows success tone.
+fun statusIndicators(status: ConnectionStatus): List<StatusIndicator> =
+    StatusKind.entries.map { kind ->
+        val label = when (kind) {
+            StatusKind.BRIDGE -> when (status.bridge) {
+                BridgeStatus.CONNECTED -> null
+                BridgeStatus.CHECKING -> ConnectionStatus.BRIDGE_CHECKING
+                BridgeStatus.OFFLINE -> ConnectionStatus.BRIDGE_OFFLINE
+            }
+            StatusKind.VPN -> when (status.vpn) {
+                VpnStatus.CONNECTED -> null
+                VpnStatus.OFFLINE -> ConnectionStatus.VPN_OFFLINE
+            }
+        }
+        StatusIndicator(
+            kind = kind,
+            label = label,
+            tone = statusTone(kind, status),
+            pulses = kind == StatusKind.BRIDGE && status.bridgePulses,
+        )
+    }
 
 // A VPN reconnect retries a load that failed before, and clears a stale offline state
 // left by a failed send or decision on an already loaded screen.

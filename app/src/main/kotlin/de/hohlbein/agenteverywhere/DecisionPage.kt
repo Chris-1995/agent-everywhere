@@ -12,8 +12,9 @@ fun DecisionPage(
     sessionId: String?,
     client: BridgeClient,
     onBack: (() -> Unit)? = null,
+    vpnConnectedOverride: Boolean? = null,
 ) {
-    val vpnConnected = rememberVpnConnection()
+    val vpnConnected = vpnConnectedOverride ?: rememberVpnConnection()
     LaunchedEffect(sessionId) {
         sessionId?.let { client.syncChannel(it, "phone") }
     }
