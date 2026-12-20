@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "de.hohlbein.agenteverywhere.car"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 26

@@ -55,8 +55,17 @@ cannot handle an Android build. Going public remains an option if the minutes do
 
 ## E10 · Install the package directly (29.11.2026)
 
-No store, no review. For Android Auto, developer mode and unknown sources have to be on
-once. Play Store later, once other people should use the app.
+No store for the phone, no review. Corrected 2026-12-20: Android Auto does not list a
+sideloaded Car App Library app on a normal car head unit. Its validator denies
+`template`/`messaging` apps whatever the "Unknown sources" developer option says; Google
+documents that the option does not apply to apps built with the Car App Library
+(https://developer.android.com/training/cars/testing). For the car icon there are two paths:
+the Play internal testing track (Play Console account, signed with the same fixed keystore;
+templated messaging apps are allowed on internal and closed testing tracks) or a developer
+head unit (AAWireless in developer mode; Desktop Head Unit for tests on the computer). See
+`operations.md`, "Android Auto launcher". Chosen on 2026-12-20: the Play internal testing
+track. The repo builds the signed release AAB with API 36 and documents the console steps;
+the owner sets up the Play Console account and app. Play Store for everyone later.
 
 ## E11 · Gestures later (29.11.2026)
 

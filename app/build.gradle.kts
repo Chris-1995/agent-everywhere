@@ -6,16 +6,17 @@ plugins {
 }
 
 val fixedKeystore = System.getenv("KEYSTORE_PATH")
+val appVersionCode = providers.gradleProperty("appVersionCode").getOrElse("1").toInt()
 
 android {
     namespace = "de.hohlbein.agenteverywhere"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "de.hohlbein.agenteverywhere"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
+        targetSdk = 36
+        versionCode = appVersionCode
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

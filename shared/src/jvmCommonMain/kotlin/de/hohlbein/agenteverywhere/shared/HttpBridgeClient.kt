@@ -13,10 +13,31 @@ private const val TURN_POLL_RETRIES = 10
 class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
 ) : BridgeClient {
-    override fun sessions(limit: Int): List<Session> {
-        val array = parseObject(request("GET", "/sessions?limit=$limit"))
+    override fun sessions(limit: Int): List<Session> =
+        parseSessions(
+            parseObject(request("GET", "/sessions?limit=$limit"))
+                .optJSONArray("sessions") ?: JSONArray(),
+        )
+
+    override fun sessionsWithMessages(limit: Int, historyLimit: Int): List<Session> {
+        val array = parseObject(request("GET", "/sessions?limit=$limit&history=$historyLimit"))
             .optJSONArray("sessions") ?: JSONArray()
-        return (0 until array.length()).mapNotNull { index ->
+        val hasPreviews = (0 until array.length()).any { index ->
+            array.optJSONObject(index)?.has("messages") == true
+        }
+        val sessions = parseSessions(array)
+        if (hasPreviews || sessions.isEmpty()) return sessions
+        // An older bridge ignores `history`; fall back to per-session history calls.
+        return sessions.map { session ->
+            session.copy(
+                messages = runCatching { history(session.id, historyLimit) }
+                    .getOrDefault(emptyList()),
+            )
+        }
+    }
+
+    private fun parseSessions(array: JSONArray): List<Session> =
+        (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             val id = item.optString("id")
             if (id.isEmpty()) {
@@ -25,12 +46,27 @@ class HttpBridgeClient(
                 Session(
                     id = id,
                     title = item.optString("title", ""),
+                    messages = parseMessages(item.optJSONArray("messages")),
                     kind = SessionKind.fromWire(optionalString(item, "kind")),
                     page = optionalString(item, "page"),
                 )
             }
         }
-    }
+
+    private fun parseMessages(array: JSONArray?): List<Message> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                Message(
+                    role = item.optString("role"),
+                    text = item.optString("text"),
+                    time = item.optLong("time", 0L),
+                    agent = optionalString(item, "agent"),
+                )
+            }
+        }
 
     override fun createSession(
         title: String,
@@ -54,17 +90,6 @@ class HttpBridgeClient(
             .optJSONArray("messages") ?: JSONArray()
         return parseMessages(array)
     }
-
-    private fun parseMessages(array: JSONArray): List<Message> =
-        (0 until array.length()).mapNotNull { index ->
-            val item = array.optJSONObject(index) ?: return@mapNotNull null
-            Message(
-                role = item.optString("role"),
-                text = item.optString("text"),
-                time = item.optLong("time", 0L),
-                agent = optionalString(item, "agent"),
-            )
-        }
 
     override fun say(sessionId: String, text: String): Reply {
         val body = JSONObject().put("text", text).toString()

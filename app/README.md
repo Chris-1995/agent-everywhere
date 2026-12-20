@@ -40,7 +40,8 @@ against the same HTTP connection.
 
 - Android first, desktop after (`docs/decisions.md`, E7)
 - Kotlin with Compose Multiplatform (E8)
-- install the package directly, no store (E10)
+- install the package directly, no store (E10); the Android Auto launcher needs the Play
+  internal testing track or a developer head unit (`docs/operations.md`)
 - build on GitHub Actions (E9)
 - one source, two renderers: the phone page and the car list render the same card
   (`docs/decisions.md`, #3)
@@ -50,6 +51,7 @@ against the same HTTP connection.
 | Call | Purpose |
 |---|---|
 | `GET /sessions` | list |
+| `GET /sessions?history=N` | list with each session's latest N messages in one response (falls back to per-session history on older bridges) |
 | `POST /sessions` | new session, title from the first sentence |
 | `POST /sessions/<id>/say` | send a sentence and wait for the answer |
 | `GET /sessions/<id>/history` | recent messages of a session |

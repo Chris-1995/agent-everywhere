@@ -26,6 +26,12 @@ recognition, no cached answers.
 - E9: GitHub Actions builds Android, 2,000 minutes per month on private repositories; the Pi
   cannot build Android.
 - E10: Sideload the APK, no store review.
+- E10 correction (2026-12-20): Android Auto does not list sideloaded Car App Library apps
+  on a normal head unit; "Unknown sources" does not apply to them. The car icon needs the
+  Play internal testing track (signed with the fixed keystore) or a developer head unit
+  (AAWireless developer mode / Desktop Head Unit). See `docs/operations.md`.
+- E10 chosen path (2026-12-20): Google Play internal testing track; the workflow builds the
+  signed release AAB with API 36, the owner sets up the Play Console account and app.
 - E11: Gestures later; the card keeps an empty feature field.
 - E12: Project knowledge lives in the repository (`docs/` plus the MCP search in `tools/mcp/`).
 - E13: MIT license.
@@ -158,6 +164,29 @@ recognition, no cached answers.
   a legacy `session_id` without kind still opens the decision page directly. The
   service wraps send and notification post in `receiveNotificationReply` so failures
   neither crash nor leave it started.
+
+- Session loading performance (#78, 2026-12-20): to cut the ~13 s phone list load, the
+  bridge got an aggregate `GET /sessions?history=N` response that fetches previews
+  concurrently and caches them by session `updated` (invalidated on say/decision/delete,
+  late older/invalidated fetches skipped, cache pruned to current list). The HTTP client
+  uses the aggregate request and falls back to per-session history only for an older
+  bridge; `SessionsFlow` discards stale list and preview responses by generation after a
+  queued reload or a session creation, and `previewsLoaded` never drops a row created
+  while the aggregate request was in flight. The phone shows rows from the list request
+  (#69) and fills all previews from the aggregate request (#78), so no per-session
+  `/history` calls remain; presentation changes stay in #69 and elapsed time is #78.
+  Derived titles for blank/generic sessions are cached by `updated` in the same cache
+  and fetched in the same pool, so blank-title lists no longer pay one serial history
+  call per session. Bridge-side harness is committed at `tools/session_load_timing.py`
+  (2026-12-20: 5.26 s list + 10 serial `/history` vs 0.95 s aggregate cold / 0.48 s warm
+  and 1.42 s phone two-phase cold for 10 sessions at 0.47 s opencode latency;
+  `--blank-titles`: 5.76 s vs 1.42 s cold / 0.48 s warm and 1.92 s two-phase;
+  `SessionLoadTimingTest` checks both with a shorter delay). The same 10-session/470 ms fixture through the real
+  `HttpBridgeClient` against a loopback fake bridge measured on the Pi 2026-12-20:
+  5.04-5.09 s legacy serial vs 476 ms aggregate cold and 7 ms warm. The instrumented
+  `PhoneE2ETest.sessionLoadTiming_comparesLegacySerialWithAggregate` records legacy,
+  aggregate cold/warm and UI first-row/all-preview timings on the emulator or phone and
+  writes `session-load-timings.txt` into the E2E results artifact.
 
 - Desktop target (#53, 2026-12-19): a Compose Desktop module (`desktop`) uses the shared
   bridge client and state (`PhoneSessionsState`, `ChatState`, `PhoneChatUi`,

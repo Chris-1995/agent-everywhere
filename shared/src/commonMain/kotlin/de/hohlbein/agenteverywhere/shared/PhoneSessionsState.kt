@@ -62,16 +62,20 @@ data class PhoneSessionsState(
         )
     }
 
-    fun messagesLoaded(sessionId: String, messages: List<Message>): PhoneSessionsState =
-        if (messages.isEmpty()) {
-            this
-        } else {
-            copy(
-                sessions = sessions?.map { session ->
-                    if (session.id == sessionId) session.copy(messages = messages) else session
-                },
-            )
-        }
+    /** Fill previews from an aggregate list onto rows that are still in the current state. */
+    fun previewsLoaded(list: List<Session>): PhoneSessionsState {
+        val previews = list.associateBy { it.id }
+        return copy(
+            sessions = sessions?.map { session ->
+                val preview = previews[session.id]
+                if (preview == null || preview.messages.isEmpty()) {
+                    session
+                } else {
+                    session.copy(messages = preview.messages)
+                }
+            },
+        )
+    }
 
     fun loadFailed(message: String, unreachable: Boolean = false): PhoneSessionsState = copy(
         loading = false,
