@@ -257,24 +257,29 @@ Application ID: `de.hohlbein.agenteverywhere`.
 
 ## Phone (Compose Multiplatform)
 
-- Phone session loading (#78): the phone list (and car) load sessions plus previews in
-  one aggregate bridge request; `SessionsFlow` queues a reload requested while a fetch is
-  in flight and discards the stale response, including a load that predates a successful
-  session creation. Bridge preview cache invalidation and staleness rules are in `api.md`.
-  The phone `PhoneE2ETest` asserts the list uses `limit=10&history=5` and makes no
-  per-session `/history` calls before a chat opens. It also has
-  `sessionLoadTiming_comparesLegacySerialWithAggregate`, which measures legacy serial vs
-  aggregate cold/warm through the real client and loopback fake bridge (470 ms per-history
-  delay) plus UI cold time to first row and all previews, and writes
+- Phone session loading (#78): the phone shows rows from `client.sessions(limit = 10)`
+  first (#69), then fills all previews with one aggregate `sessionsWithMessages(limit =
+  10, historyLimit = 5)` request through `PhoneSessionsState.previewsLoaded`; the car
+  still makes the single aggregate request. `previewsLoaded` only updates rows still in
+  state, so a late aggregate response cannot drop a session created meanwhile. `SessionsFlow`
+  queues a reload requested while the list fetch is in flight and discards stale list or
+  preview responses by generation, including a load that predates a successful session
+  creation. Bridge preview cache invalidation and staleness rules are in `api.md`.
+  The phone `PhoneE2ETest` asserts the list uses `limit=10` followed by
+  `limit=10&history=5` and makes no per-session `/history` calls before a chat opens. It
+  also has `sessionLoadTiming_comparesLegacySerialWithAggregate`, which measures legacy
+  serial vs aggregate cold/warm through the real client and loopback fake bridge (470 ms
+  per-history delay) plus UI cold time to first row and all previews, and writes
   `session-load-timings.txt` to the E2E results directory. The session `LazyColumn` carries
   test tag `sessions_list` so that test can scroll to the last preview row; without the
   scroll a ten-row list does not compose its last row on shorter screens.
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
   `session_id` extra is present, otherwise the decision page. `PhoneApp` uses
   `SessionsFlow`: it loads `client.sessions(limit = 10)` first and publishes the rows, then
-  fetches each session's `client.history(id, limit = 5)` in parallel and fills the preview
-  through `PhoneSessionsState.messagesLoaded` (a failed history leaves the row empty, no
-  load error; a reload invalidates earlier history results by generation). With an empty
+  requests all previews with one aggregate `sessionsWithMessages(limit = 10, historyLimit
+  = 5)` call and fills them through `PhoneSessionsState.previewsLoaded` (a failed preview
+  request leaves the rows empty, no load error; a reload invalidates earlier preview
+  results by generation). With an empty
   list it immediately calls `client.createSession(title = "", channel = "phone")` (no
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
@@ -486,8 +491,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   long multi-line paste with cursor placement, markdown preview/chat, waiting and failed
   send, decision selection/end, delete cancel/confirm, the delete dialog at 1.5x
   accessibility font scale, empty-list creation, list error/retry, notification/deep-link
-  intents, a gated history that keeps the header and rows visible before previews arrive,
-  and the legacy/aggregate load timing comparison. The dialog checks assert
+  intents, a gated aggregate preview request that keeps the header and rows visible
+  before previews arrive, and the serial/aggregate load timing comparison. The dialog checks assert
   the `AeDeleteDialogStyle` shape and spacing tokens (`Space6` padding, `Space4` inset,
   `Space3` button gap) and `aeShapes().extraLarge` directly, measure title/body/action
   bounds against the tagged Surface using values derived from `DesignTokens`, and check the text

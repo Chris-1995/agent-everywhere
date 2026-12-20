@@ -62,10 +62,14 @@ Existing routes:
   timestamp and `K`; `say`, `decision` and `delete` invalidate the session entry, a late
   older/invalidated fetch is ignored, and the cache is pruned to the sessions in the
   current list. Measured on the Pi with
-  `python3 tools/session_load_timing.py` (mocked 0.47 s opencode call, 10 sessions):
-  legacy serial list + 10 histories 5.25 s, aggregate cold 0.96 s, aggregate warm 0.48 s;
-  with `--blank-titles` legacy 5.73 s, aggregate cold 0.95 s, warm 0.48 s;
-  `tests/test_project.py` runs the harness with a shorter delay as a regression check.
+  `python3 tools/session_load_timing.py` (mocked 0.47 s opencode call, 10 sessions,
+  2026-12-20): list + 10 serial `/history` 5.26 s (blank titles 5.76 s), aggregate cold
+  0.95 s / warm 0.48 s (blank titles cold 1.42 s, warm 0.48 s), phone two-phase list +
+  aggregate cold 1.42 s (blank titles 1.92 s). With `--blank-titles` the serial-histories
+  row is the current bridge's list (which derives titles concurrently) plus serial
+  `/history` calls, not the old serial-title path. `tests/test_project.py` runs the
+  harness with a shorter delay as a regression check. `session_title()` was removed as
+  dead code; callers use `_stored_title()` and `_derive_title()`.
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored

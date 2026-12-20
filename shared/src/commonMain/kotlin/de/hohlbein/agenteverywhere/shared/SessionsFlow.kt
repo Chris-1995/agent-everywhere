@@ -69,23 +69,25 @@ class SessionsFlow(
                 }
                 update(state.loaded(sessions))
                 loadInFlight = false
-                loadHistories(sessions, currentGeneration)
+                loadPreviews(currentGeneration)
                 return@launch
             }
         }
     }
 
-    // Rows appear after the one sessions call; each preview fills in on its own request.
-    private fun loadHistories(sessions: List<Session>, currentGeneration: Int) {
-        for (session in sessions) {
-            scope.launch {
-                val messages = withContext(ioDispatcher) {
-                    runCatching { client.history(session.id, limit = HISTORY_LIMIT) }
-                        .getOrDefault(emptyList())
-                }
-                if (currentGeneration == generation) {
-                    update(state.messagesLoaded(session.id, messages))
-                }
+    // Rows appear after the list request; one aggregate request fills every preview.
+    private fun loadPreviews(currentGeneration: Int) {
+        scope.launch {
+            val previews = withContext(ioDispatcher) {
+                runCatching {
+                    client.sessionsWithMessages(
+                        limit = SESSION_LIMIT,
+                        historyLimit = HISTORY_LIMIT,
+                    )
+                }.getOrNull()
+            }
+            if (currentGeneration == generation && previews != null) {
+                update(state.previewsLoaded(previews))
             }
         }
     }

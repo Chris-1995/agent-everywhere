@@ -5,7 +5,11 @@ Runs the real bridge HTTP handler against a mocked opencode CLI whose calls cost
 a fixed delay, then measures:
 
 - legacy: GET /sessions?limit=N followed by N serial GET /sessions/<id>/history
+  (through the current bridge, so with `--blank-titles` the list derives titles
+  concurrently first; it is not the old serial title path)
 - aggregate: GET /sessions?limit=N&history=K cold, then warm from the cache
+- two-phase: GET /sessions?limit=N for the rows, then the aggregate request for
+  all previews, as the phone does to show rows before previews finish
 
 `--blank-titles` uses sessions whose opencode title is empty, so derived titles
 are fetched too.
@@ -90,6 +94,12 @@ def _get(port: int, path: str) -> tuple[float, dict]:
     return time.perf_counter() - start, body
 
 
+def _clear_caches(bridge) -> None:
+    with bridge._HISTORY_CACHE_LOCK:
+        bridge._HISTORY_CACHE.clear()
+        bridge._TITLE_CACHE.clear()
+
+
 def benchmark(sessions: int = 10, latency: float = 0.47, messages: int = 5,
               blank_titles: bool = False) -> dict[str, float]:
     with tempfile.TemporaryDirectory() as tmp:
@@ -114,16 +124,26 @@ def benchmark(sessions: int = 10, latency: float = 0.47, messages: int = 5,
                     _get(port, f"/sessions/{session['id']}/history?limit={messages}")
                 legacy = time.perf_counter() - legacy_start
 
+                _clear_caches(bridge)
                 cold, body = _get(port, f"/sessions?limit={sessions}&history={messages}")
                 if any(len(session["messages"]) != messages for session in body["sessions"]):
                     raise AssertionError("aggregate response is missing previews")
                 if blank_titles and any(not session["title"] for session in body["sessions"]):
                     raise AssertionError("aggregate response is missing derived titles")
                 warm, _ = _get(port, f"/sessions?limit={sessions}&history={messages}")
+
+                _clear_caches(bridge)
+                two_phase_start = time.perf_counter()
+                _get(port, f"/sessions?limit={sessions}")
+                _, body = _get(
+                    port, f"/sessions?limit={sessions}&history={messages}")
+                two_phase = time.perf_counter() - two_phase_start
+                if any(len(session["messages"]) != messages for session in body["sessions"]):
+                    raise AssertionError("two-phase response is missing previews")
         finally:
             server.shutdown()
             server.server_close()
-        return {"legacy": legacy, "cold": cold, "warm": warm}
+        return {"legacy": legacy, "cold": cold, "warm": warm, "two_phase": two_phase}
 
 
 def main() -> int:
@@ -137,9 +157,10 @@ def main() -> int:
     print(f"{args.sessions} sessions, {args.messages} previews, "
           f"{args.latency:.2f} s per opencode call, "
           f"{'blank' if args.blank_titles else 'preset'} titles")
-    print(f"legacy serial:  {result['legacy']:.2f} s")
-    print(f"aggregate cold: {result['cold']:.2f} s")
-    print(f"aggregate warm: {result['warm']:.2f} s")
+    print(f"serial histories (list + one /history per session): {result['legacy']:.2f} s")
+    print(f"aggregate cold:                              {result['cold']:.2f} s")
+    print(f"aggregate warm:                              {result['warm']:.2f} s")
+    print(f"two-phase cold (list + aggregate):           {result['two_phase']:.2f} s")
     return 0
 
 

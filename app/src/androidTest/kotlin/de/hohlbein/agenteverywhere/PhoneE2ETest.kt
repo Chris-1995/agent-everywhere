@@ -97,13 +97,14 @@ class PhoneE2ETest {
 
         launchActivity()
         waitForTag("session_row_work-1")
+        waitForText("Earlier agent message")
         val listRequests = server.requests.filter { it.method == "GET" && it.path == "/sessions" }
         assertTrue(listRequests.isNotEmpty())
-        assertTrue(listRequests.all { it.query == "limit=10&history=5" })
+        assertTrue(listRequests.all { it.query == "limit=10" || it.query == "limit=10&history=5" })
+        assertTrue(listRequests.any { it.query == "limit=10&history=5" })
         assertFalse(server.requests.any { it.path.endsWith("/history") })
         onNodeWithText("Sessions").assertIsDisplayed()
         onNodeWithText("Prepare weekly review").assertIsDisplayed()
-        waitForText("Earlier agent message")
         onNodeWithText("Earlier agent message").assertIsDisplayed()
         onNodeWithContentDescription("work").assertIsDisplayed()
         screenshot("01-session-list")
@@ -476,6 +477,7 @@ class PhoneE2ETest {
         assertTrue(cold.second.all { it.messages.isNotEmpty() })
         assertTrue("legacy $legacyMs ms vs aggregate $aggregateColdMs ms", legacyMs > aggregateColdMs * 2)
         assertTrue("cold $aggregateColdMs ms vs warm $aggregateWarmMs ms", aggregateWarmMs < aggregateColdMs)
+        assertTrue(uiRequests.any { it.method == "GET" && it.path == "/sessions" && it.query == "limit=10" })
         assertTrue(uiRequests.any { it.method == "GET" && it.path == "/sessions" && it.query == "limit=10&history=5" })
         assertFalse(uiRequests.any { it.path.endsWith("/history") })
     }

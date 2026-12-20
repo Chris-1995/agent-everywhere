@@ -12,15 +12,20 @@ import kotlinx.coroutines.withTimeout
 
 private class SessionsFlowFakeClient(
     private val sessionsResult: () -> List<Session> = { emptyList() },
-    private val historyResult: (String) -> List<Message> = { emptyList() },
+    private val previewsResult: (Int, Int) -> List<Session> = { _, _ -> emptyList() },
     private val createResult: (String?, String?) -> String = { _, _ -> "ses_new" },
     private val deleteResult: (String) -> Boolean = { true },
 ) : BridgeClient {
     val createdChannels = mutableListOf<Pair<String?, String?>>()
     val deleted = mutableListOf<String>()
-    val histories = mutableListOf<String>()
+    val previewCalls = mutableListOf<Pair<Int, Int>>()
 
     override fun sessions(limit: Int): List<Session> = sessionsResult()
+
+    override fun sessionsWithMessages(limit: Int, historyLimit: Int): List<Session> {
+        previewCalls += limit to historyLimit
+        return previewsResult(limit, historyLimit)
+    }
 
     override fun createSession(
         title: String,
@@ -32,10 +37,7 @@ private class SessionsFlowFakeClient(
         return createResult(channel, device)
     }
 
-    override fun history(sessionId: String, limit: Int): List<Message> {
-        histories += sessionId
-        return historyResult(sessionId)
-    }
+    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
 
     override fun say(sessionId: String, text: String): Reply =
         Reply("", Message("user", text), 0)
@@ -222,16 +224,16 @@ class SessionsFlowTest {
     }
 
     @Test
-    fun sessionsShowBeforeHistoriesFinishAndPreviewsFillIn() = runBlocking {
-        val historyStarted = CompletableDeferred<Unit>()
-        val releaseHistory = CompletableDeferred<Unit>()
+    fun sessionsShowBeforePreviewsFinishAndPreviewsFillIn() = runBlocking {
+        val previewStarted = CompletableDeferred<Unit>()
+        val releasePreview = CompletableDeferred<Unit>()
         val message = Message("assistant", "Latest answer", 2)
         val fake = SessionsFlowFakeClient(
             sessionsResult = { listOf(existing) },
-            historyResult = {
-                historyStarted.complete(Unit)
-                runBlocking { releaseHistory.await() }
-                listOf(message)
+            previewsResult = { _, _ ->
+                previewStarted.complete(Unit)
+                runBlocking { releasePreview.await() }
+                listOf(existing.copy(messages = listOf(message)))
             },
         )
         lateinit var flow: SessionsFlow
@@ -242,45 +244,47 @@ class SessionsFlowTest {
         assertTrue(flow.state.loaded)
         assertNull(flow.state.loadError)
         assertEquals(emptyList(), flow.state.sessions!!.single().messages)
-        withTimeout(5_000) { historyStarted.await() }
+        withTimeout(5_000) { previewStarted.await() }
 
-        releaseHistory.complete(Unit)
+        releasePreview.complete(Unit)
         awaitUntil { flow.state.sessions?.single()?.messages == listOf(message) }
+        assertEquals(listOf(10 to 5), fake.previewCalls)
     }
 
     @Test
-    fun aFailedHistoryLeavesTheSessionListVisible() = runBlocking {
+    fun aFailedPreviewLeavesTheSessionListVisible() = runBlocking {
         val fake = SessionsFlowFakeClient(
             sessionsResult = { listOf(existing) },
-            historyResult = { throw IllegalStateException("history failed") },
+            previewsResult = { _, _ -> throw IllegalStateException("previews failed") },
         )
         lateinit var flow: SessionsFlow
         flow = SessionsFlow(fake, channel = "phone", scope = this)
 
         flow.load()
         awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
-        awaitUntil { fake.histories == listOf("ses_one") }
+        awaitUntil { fake.previewCalls == listOf(10 to 5) }
+        delay(50)
         assertTrue(flow.state.loaded)
         assertNull(flow.state.loadError)
         assertEquals(emptyList(), flow.state.sessions!!.single().messages)
     }
 
     @Test
-    fun aReloadDiscardsHistoriesFromThePreviousLoad() = runBlocking {
-        val firstHistoryStarted = CompletableDeferred<Unit>()
-        val releaseFirstHistory = CompletableDeferred<Unit>()
+    fun aReloadDiscardsPreviewsFromThePreviousLoad() = runBlocking {
+        val firstPreviewStarted = CompletableDeferred<Unit>()
+        val releaseFirstPreview = CompletableDeferred<Unit>()
         val stale = Message("assistant", "Stale preview", 1)
         val fresh = Message("assistant", "Fresh preview", 2)
         var loads = 0
         val fake = SessionsFlowFakeClient(
             sessionsResult = { listOf(existing) },
-            historyResult = {
+            previewsResult = { _, _ ->
                 if (loads == 0) {
-                    firstHistoryStarted.complete(Unit)
-                    runBlocking { releaseFirstHistory.await() }
-                    listOf(stale)
+                    firstPreviewStarted.complete(Unit)
+                    runBlocking { releaseFirstPreview.await() }
+                    listOf(existing.copy(messages = listOf(stale)))
                 } else {
-                    listOf(fresh)
+                    listOf(existing.copy(messages = listOf(fresh)))
                 }
             },
         )
@@ -289,14 +293,42 @@ class SessionsFlowTest {
 
         flow.load()
         awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
-        withTimeout(5_000) { firstHistoryStarted.await() }
+        withTimeout(5_000) { firstPreviewStarted.await() }
 
         loads = 1
         flow.load()
         awaitUntil { flow.state.sessions?.single()?.messages == listOf(fresh) }
-        releaseFirstHistory.complete(Unit)
-        awaitUntil { fake.histories.size == 2 }
+        releaseFirstPreview.complete(Unit)
+        awaitUntil { fake.previewCalls.size == 2 }
         delay(50)
         assertEquals(listOf(fresh), flow.state.sessions!!.single().messages)
+    }
+
+    @Test
+    fun latePreviewsDoNotDropASessionCreatedWhileTheyLoad() = runBlocking {
+        val previewStarted = CompletableDeferred<Unit>()
+        val releasePreview = CompletableDeferred<Unit>()
+        val message = Message("assistant", "Latest answer", 2)
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { listOf(existing) },
+            previewsResult = { _, _ ->
+                previewStarted.complete(Unit)
+                runBlocking { releasePreview.await() }
+                listOf(existing.copy(messages = listOf(message)))
+            },
+            createResult = { _, _ -> "ses_new" },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this)
+
+        flow.load()
+        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
+        withTimeout(5_000) { previewStarted.await() }
+
+        flow.create()
+        awaitUntil { flow.state.sessions?.any { it.id == "ses_new" } == true && !flow.state.creating }
+        releasePreview.complete(Unit)
+        awaitUntil { flow.state.find("ses_one")?.messages == listOf(message) }
+        assertEquals(listOf("ses_one", "ses_new"), flow.state.sessions!!.map { it.id })
     }
 }

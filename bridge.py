@@ -22,7 +22,6 @@ import subprocess
 import sys
 import threading
 import time
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
@@ -195,13 +194,6 @@ def _derive_title(sid: str, updated) -> str:
                 if cached is None or cached[0] <= key:
                     _TITLE_CACHE[sid] = (key, title)
     return title
-
-
-def session_title(sid: str, session: dict) -> str:
-    title = _stored_title(session)
-    if title or not sid:
-        return title
-    return _derive_title(sid, (session.get("time") or {}).get("updated"))
 
 
 def list_sessions(limit: int = 20) -> list[dict]:

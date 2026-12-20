@@ -156,14 +156,18 @@ recognition, no cached answers.
   concurrently and caches them by session `updated` (invalidated on say/decision/delete,
   late older/invalidated fetches skipped, cache pruned to current list). The HTTP client
   uses the aggregate request and falls back to per-session history only for an older
-  bridge; `SessionsFlow` still discards stale in-flight loads after a queued reload or a
-  session creation. Presentation changes stay in #69; this ticket is elapsed time only.
+  bridge; `SessionsFlow` discards stale list and preview responses by generation after a
+  queued reload or a session creation, and `previewsLoaded` never drops a row created
+  while the aggregate request was in flight. The phone shows rows from the list request
+  (#69) and fills all previews from the aggregate request (#78), so no per-session
+  `/history` calls remain; presentation changes stay in #69 and elapsed time is #78.
   Derived titles for blank/generic sessions are cached by `updated` in the same cache
   and fetched in the same pool, so blank-title lists no longer pay one serial history
   call per session. Bridge-side harness is committed at `tools/session_load_timing.py`
-  (`python3 tools/session_load_timing.py`: 5.25 s legacy serial vs 0.96 s cold / 0.48 s
-  warm for 10 sessions with 0.47 s opencode latency; `--blank-titles`: 5.73 s vs 0.95 s /
-  0.48 s; `SessionLoadTimingTest` checks both with a shorter delay). The same 10-session/470 ms fixture through the real
+  (2026-12-20: 5.26 s list + 10 serial `/history` vs 0.95 s aggregate cold / 0.48 s warm
+  and 1.42 s phone two-phase cold for 10 sessions at 0.47 s opencode latency;
+  `--blank-titles`: 5.76 s vs 1.42 s cold / 0.48 s warm and 1.92 s two-phase;
+  `SessionLoadTimingTest` checks both with a shorter delay). The same 10-session/470 ms fixture through the real
   `HttpBridgeClient` against a loopback fake bridge measured on the Pi 2026-12-20:
   5.04-5.09 s legacy serial vs 476 ms aggregate cold and 7 ms warm. The instrumented
   `PhoneE2ETest.sessionLoadTiming_comparesLegacySerialWithAggregate` records legacy,

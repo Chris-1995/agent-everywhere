@@ -157,7 +157,10 @@ internal class FakeBridgeServer {
                 .firstOrNull { it.startsWith("history=") }
                 ?.removePrefix("history=")
                 ?.toIntOrNull() ?: 0
-            if (historyLimit > 0) delayPreviewLoad()
+            if (historyLimit > 0) {
+                historyGate?.await(15, TimeUnit.SECONDS)
+                delayPreviewLoad()
+            }
             return 200 to sessionsJson(historyLimit)
         }
         if (method == "POST" && path == "/sessions") {
