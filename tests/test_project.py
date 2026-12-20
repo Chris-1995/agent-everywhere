@@ -456,6 +456,74 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body["_tag"], "SessionNotFoundError")
         self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=desc&limit=5")
 
+    def test_history_hash_and_after_tail(self):
+        messages = [
+            {"id": "msg_u", "type": "user", "text": "hello",
+             "time": {"created": 1000}},
+        ]
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": list(reversed(messages))}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            self.assertIn("hash", first)
+            hash_one = first["hash"]
+
+            messages.append({
+                "id": "msg_a", "type": "assistant",
+                "content": [{"type": "text", "text": "New answer"}],
+                "time": {"created": 2000},
+            })
+            code, second = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            hash_two = second["hash"]
+            self.assertNotEqual(hash_one, hash_two)
+
+            code, tail = self._get(
+                f"/sessions/ses_x/history?limit=100&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertTrue(tail["changed"])
+            self.assertEqual(hash_two, tail["hash"])
+            self.assertFalse(tail["reset"])
+            self.assertEqual(tail["messages"], [
+                {"role": "assistant", "text": "New answer", "time": 2000},
+            ])
+
+            code, unchanged = self._get(
+                f"/sessions/ses_x/history?limit=100&after={hash_two}")
+            self.assertEqual(code, 200)
+            self.assertFalse(unchanged["changed"])
+            self.assertEqual(unchanged["messages"], [])
+
+            code, window = self._get(
+                "/sessions/ses_x/history?limit=1&after=unknown-hash")
+            self.assertEqual(code, 200)
+            self.assertTrue(window["changed"])
+            self.assertTrue(window["reset"])
+            self.assertEqual(window["messages"], [
+                {"role": "assistant", "text": "New answer", "time": 2000},
+            ])
+
+            code, legacy = self._get("/sessions/ses_x/history")
+            self.assertEqual(code, 200)
+            self.assertEqual(set(legacy.keys()), {"messages"})
+            self.assertEqual(len(legacy["messages"]), 2)
+
+    def test_history_hash_unknown_session_returns_non_200(self):
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 1,
+                '{"_tag":"SessionNotFoundError","message":"Session not found: ses_x"}',
+                "HTTP 404 Not Found\n",
+            )
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history/hash")
+        self.assertEqual(code, 404)
+
     def test_sessions_with_history_fetches_all_previews_concurrently(self):
         ids = ["ses_0", "ses_1", "ses_2", "ses_3"]
         barrier = threading.Barrier(len(ids), timeout=2.0)

@@ -136,6 +136,14 @@ Existing routes:
   /sessions/<id>/decision` and `POST /sessions/<id>/card` share that card lock.
 - Malformed requests return 400: non-object JSON bodies, invalid `Content-Length`,
   non-numeric `GET /sessions?limit=`, like the history route.
+- Chat history hash (#107): `GET /sessions/<id>/history/hash` returns
+  `{"hash": "<sha256>"}` over the latest history window (message ids and times, canonical
+  JSON fallback). `GET /sessions/<id>/history?after=<hash>&limit=N` returns
+  `{"changed": false, "hash", "messages": []}` when the prefix still matches,
+  `{"changed": true, "hash", "reset": false, "messages": [...]}` with only messages after
+  that prefix, or `reset: true` with the latest `N` messages when the hash is unknown.
+  Without `after` the route keeps the legacy `{"messages": [...]}` shape. The client uses
+  the hash to avoid any `/history` call when nothing changed.
 - `tools/mcp` `read_knowledge` serves only `docs/**.md` and `.factory/knowledge/*.md`.
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via

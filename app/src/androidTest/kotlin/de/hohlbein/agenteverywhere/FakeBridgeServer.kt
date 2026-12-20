@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -188,11 +189,13 @@ internal class FakeBridgeServer {
             }
             return if (removed) 200 to "{}" else status(404, "Unknown session")
         }
+        val hashMatch = Regex("^/sessions/([^/]+)/history/hash$").matchEntire(path)
+        if (method == "GET" && hashMatch != null) return historyHash(hashMatch.groupValues[1])
         val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel)$")
             .matchEntire(path) ?: return status(404, "Not found")
         val sessionId = match.groupValues[1]
         return when (match.groupValues[2]) {
-            "history" -> history(sessionId)
+            "history" -> history(sessionId, request.query)
             "card" -> card(sessionId)
             "decision" -> decision(sessionId, request.body)
             "say" -> say(sessionId, request.body)
@@ -224,23 +227,88 @@ internal class FakeBridgeServer {
         return 200 to JSONObject().put("channel", channel).toString()
     }
 
-    private fun history(sessionId: String): Pair<Int, String> {
+    private fun historyHash(sessionId: String): Pair<Int, String> {
+        val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
+            ?: return status(404, "Unknown session")
+        val snapshot = synchronized(this) { session.messages.toList() }
+        return 200 to JSONObject().put("hash", historyHashOf(snapshot)).toString()
+    }
+
+    private fun history(sessionId: String, query: String): Pair<Int, String> {
         historyGate?.await(15, TimeUnit.SECONDS)
         val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
             ?: return status(404, "Unknown session")
         if (historyDelayMs > 0) Thread.sleep(historyDelayMs)
-        val messages = JSONArray()
-        synchronized(this) {
-            session.messages.forEach { message ->
-                messages.put(
-                    JSONObject()
-                        .put("role", message.role)
-                        .put("text", message.text)
-                        .put("time", message.time),
-                )
+        val snapshot = synchronized(this) { session.messages.toList() }
+        val after = query.split("&")
+            .firstOrNull { it.startsWith("after=") }
+            ?.removePrefix("after=")
+        if (after != null) {
+            val current = historyHashOf(snapshot)
+            if (after == current) {
+                return 200 to JSONObject()
+                    .put("changed", false)
+                    .put("hash", current)
+                    .put("messages", JSONArray())
+                    .toString()
             }
+            val prefixes = historyPrefixHashes(snapshot)
+            val index = prefixes.indexOf(after)
+            val limit = query.split("&")
+                .firstOrNull { it.startsWith("limit=") }
+                ?.removePrefix("limit=")
+                ?.toIntOrNull() ?: 50
+            if (index >= 0) {
+                return 200 to JSONObject()
+                    .put("changed", true)
+                    .put("hash", current)
+                    .put("reset", false)
+                    .put("messages", messagesJson(snapshot.drop(index + 1)))
+                    .toString()
+            }
+            val window = if (limit > 0) snapshot.takeLast(limit) else emptyList()
+            return 200 to JSONObject()
+                .put("changed", true)
+                .put("hash", current)
+                .put("reset", true)
+                .put("messages", messagesJson(window))
+                .toString()
         }
-        return 200 to JSONObject().put("messages", messages).toString()
+        return 200 to JSONObject()
+            .put("messages", messagesJson(snapshot))
+            .toString()
+    }
+
+    private fun messagesJson(messages: List<FakeMessage>): JSONArray {
+        val array = JSONArray()
+        messages.forEach { message ->
+            array.put(
+                JSONObject()
+                    .put("role", message.role)
+                    .put("text", message.text)
+                    .put("time", message.time),
+            )
+        }
+        return array
+    }
+
+    private fun historyPrefixHashes(messages: List<FakeMessage>): List<String> {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return messages.map { message ->
+            val line = "${message.role}|${message.time}|${message.text}\n"
+            digest.update(line.toByteArray(Charsets.UTF_8))
+            val copy = digest.clone() as MessageDigest
+            copy.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        }
+    }
+
+    private fun historyHashOf(messages: List<FakeMessage>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        messages.forEach { message ->
+            val line = "${message.role}|${message.time}|${message.text}\n"
+            digest.update(line.toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     private fun card(sessionId: String): Pair<Int, String> {

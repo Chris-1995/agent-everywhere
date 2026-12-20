@@ -12,6 +12,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
@@ -72,7 +73,8 @@ private fun DesktopScreens(
     var state by remember(client) { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember(client) { mutableStateOf<Session?>(null) }
     val scope = rememberCoroutineScope()
-    val flow = remember(client) {
+    val chatCache = remember { FileChatCacheStore(defaultDesktopChatCacheDir()) }
+    val flow = remember(client, chatCache, settings.channel) {
         SessionsFlow(
             client = client,
             channel = settings.channel,
@@ -80,6 +82,7 @@ private fun DesktopScreens(
             scope = scope,
             onState = { state = it },
             onOpen = { openSession = it },
+            cache = chatCache,
         )
     }
 
@@ -114,6 +117,7 @@ private fun DesktopScreens(
                 session = session,
                 client = client,
                 onBack = backToList,
+                cache = chatCache,
             )
         }
     } else {

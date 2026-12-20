@@ -19,7 +19,6 @@ fun phoneChatMessages(state: ChatState): List<Message> =
     state.messages.orEmpty()
         .map { it.copy(text = markdownToPlainText(it.text)) }
         .filter { it.text.isNotBlank() }
-        .takeLast(CHAT_TURNS)
 
 fun phoneChatUi(
     messages: List<Message>,
@@ -29,7 +28,8 @@ fun phoneChatUi(
 ): PhoneChatUi =
     PhoneChatUi(
         messages = messages,
-        loading = state.messages == null || state.reloading,
+        // Cached messages stay visible while the hash check runs; no empty loading screen.
+        loading = state.messages == null,
         waiting = state.waiting,
         // An unreachable bridge belongs in the status indicator, not an error row.
         error = state.error?.takeIf { !state.unreachable },

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
@@ -77,8 +78,9 @@ fun AeChatScreen(
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
     inputAccessory: @Composable (PhoneChatUi) -> Unit = {},
     onAssistantAnswer: (Message) -> Unit = {},
+    cache: ChatCacheStore? = null,
 ) {
-    val state = remember(session.id) { ChatState(client, session.id) }
+    val state = remember(session.id) { ChatState(client, session.id, cache) }
     var revision by remember(session.id) { mutableStateOf(0) }
     var loadInFlight by remember(session.id) { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }

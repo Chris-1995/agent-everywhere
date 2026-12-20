@@ -11,13 +11,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.SessionsFlow
 import de.hohlbein.agenteverywhere.shared.ui.AeSessionsScreen
 import de.hohlbein.agenteverywhere.shared.ui.rememberReconnect
+import java.io.File
 
 private const val PHONE_CHANNEL = "phone"
 
@@ -32,13 +35,18 @@ fun PhoneApp(
     var state by remember { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember { mutableStateOf(initialSession) }
     val scope = rememberCoroutineScope()
-    val flow = remember(client) {
+    val context = LocalContext.current
+    val chatCache = remember(context) {
+        FileChatCacheStore(File(context.filesDir, "chat-cache").toPath())
+    }
+    val flow = remember(client, chatCache) {
         SessionsFlow(
             client = client,
             channel = PHONE_CHANNEL,
             scope = scope,
             onState = { state = it },
             onOpen = { openSession = it },
+            cache = chatCache,
         )
     }
 
@@ -81,6 +89,7 @@ fun PhoneApp(
                 client = client,
                 vpnConnected = vpnConnected,
                 onBack = backToList,
+                cache = chatCache,
             )
         }
     } else {

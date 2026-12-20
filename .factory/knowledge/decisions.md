@@ -282,3 +282,16 @@ recognition, no cached answers.
   phone E2E delete tests assert the shape tokens and padding/wrapping directly against
   the tagged Surface, keep the screenshots, and cover a 1.5x system font scale whose
   previous scale is written, read back and restored with failures reported.
+
+- Phone chat cache (#107, 2026-12-20): `ChatCacheStore` (commonMain) with a JSON file per
+  session in `FileChatCacheStore` (jvmCommonMain) keeps all loaded chat messages and the
+  bridge history hash across restarts; phone uses `filesDir/chat-cache`, desktop uses
+  `$XDG_DATA_HOME/agent-everywhere/chat-cache`. `ChatState` shows cached messages before
+  the hash check, calls `GET /sessions/<id>/history/hash`, skips `/history` when the hash
+  matches, and otherwise merges the returned new tail (or reset window) without duplicates
+  via `mergeChatMessages`; a failed refresh keeps the cached copy, corrupt files fall back
+  to the bridge, and a successful session delete removes the cache. Chat loads up to
+  `CHAT_HISTORY_LIMIT = 100` messages and shows all loaded messages (the car still caps
+  its preview at `CHAT_TURNS = 5`). The bridge hash is a SHA-256 chain over message ids
+  and times (fallback canonical JSON), so `/history?after=<hash>` can return only the
+  messages after the cached prefix.

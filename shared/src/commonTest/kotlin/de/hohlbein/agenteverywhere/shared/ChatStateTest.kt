@@ -10,9 +10,14 @@ import kotlinx.coroutines.runBlocking
 private class ChatFakeBridgeClient(
     var historyResult: () -> List<Message> = { emptyList() },
     var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
+    var hashResult: (String) -> String? = { null },
+    var updateResult: (String, String?) -> HistoryUpdate? = { _, _ -> null },
 ) : BridgeClient {
     val said = mutableListOf<String>()
     var onSay: () -> Unit = {}
+    var historyCalls = 0
+    var hashCalls = 0
+    var updateCalls = 0
 
     override fun sessions(limit: Int): List<Session> = emptyList()
 
@@ -23,7 +28,20 @@ private class ChatFakeBridgeClient(
         agent: String,
     ): String = "ses_new"
 
-    override fun history(sessionId: String, limit: Int): List<Message> = historyResult()
+    override fun history(sessionId: String, limit: Int): List<Message> {
+        historyCalls++
+        return historyResult()
+    }
+
+    override fun historyHash(sessionId: String): String? {
+        hashCalls++
+        return hashResult(sessionId)
+    }
+
+    override fun historyUpdate(sessionId: String, after: String?, limit: Int): HistoryUpdate? {
+        updateCalls++
+        return updateResult(sessionId, after)
+    }
 
     override fun say(sessionId: String, text: String): Reply {
         said += text
@@ -150,7 +168,7 @@ class ChatStateTest {
     }
 
     @Test
-    fun keepsOnlyTheLatestFiveMessages() = runBlocking {
+    fun keepsAllLoadedAndSentMessages() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
             sayResult = {
@@ -163,12 +181,12 @@ class ChatStateTest {
 
         repeat(3) { state.send("msg$it") }
 
-        assertEquals(5, state.messages!!.size)
+        assertEquals(7, state.messages!!.size)
         assertEquals(
-            listOf("Answer 0", "msg1", "Answer 1", "msg2", "Answer 2"),
+            listOf("Hello", "msg0", "Answer 0", "msg1", "Answer 1", "msg2", "Answer 2"),
             state.messages!!.map { it.text },
         )
-        assertEquals(listOf(20L, 10L, 20L, 10L, 20L), state.messages!!.map { it.time })
+        assertEquals(listOf(1L, 10L, 20L, 10L, 20L, 10L, 20L), state.messages!!.map { it.time })
     }
 
     @Test
@@ -251,4 +269,142 @@ class ChatStateTest {
         assertEquals("model unavailable", state.error)
         assertFalse(state.unreachable)
     }
+    @Test
+    fun cachedMessagesShowImmediatelyAndUnchangedHashSkipsHistory() = runBlocking {
+        val cached = ChatCache(
+            hash = "hash-1",
+            messages = listOf(Message("user", "Hello", 1), Message("assistant", "Hi", 2)),
+        )
+        val store = MemoryChatCacheStore(mapOf("ses_one" to cached))
+        val client = ChatFakeBridgeClient(
+            hashResult = { "hash-1" },
+            historyResult = { error("history must not be fetched when the hash matches") },
+        )
+        val state = ChatState(client, "ses_one", store)
+
+        assertEquals(cached.messages, state.messages)
+        assertTrue(state.loaded)
+        assertFalse(state.loading)
+
+        state.load()
+
+        assertEquals(cached.messages, state.messages)
+        assertEquals(1, client.hashCalls)
+        assertEquals(0, client.historyCalls)
+        assertEquals(0, client.updateCalls)
+        assertNull(state.error)
+    }
+
+    @Test
+    fun changedHashFetchesAndMergesOnlyTheNewTail() = runBlocking {
+        val first = Message("user", "Hello", 1)
+        val second = Message("assistant", "Hi", 2)
+        val third = Message("user", "Next", 3)
+        val store = MemoryChatCacheStore(
+            mapOf("ses_one" to ChatCache("hash-1", listOf(first, second))),
+        )
+        val client = ChatFakeBridgeClient(
+            hashResult = { "hash-2" },
+            updateResult = { _, after ->
+                assertEquals("hash-1", after)
+                HistoryUpdate(changed = true, hash = "hash-2", messages = listOf(second, third))
+            },
+        )
+        val state = ChatState(client, "ses_one", store)
+
+        state.load()
+
+        assertEquals(listOf(first, second, third), state.messages)
+        assertEquals(1, client.hashCalls)
+        assertEquals(1, client.updateCalls)
+        assertEquals(0, client.historyCalls)
+        assertEquals(ChatCache("hash-2", listOf(first, second, third)), store.load("ses_one"))
+    }
+
+    @Test
+    fun resetWindowMergesWithCachedOlderPagesWithoutDuplicates() = runBlocking {
+        val first = Message("user", "One", 1)
+        val second = Message("assistant", "Two", 2)
+        val third = Message("user", "Three", 3)
+        val fourth = Message("assistant", "Four", 4)
+        val store = MemoryChatCacheStore(
+            mapOf("ses_one" to ChatCache("hash-1", listOf(first, second, third))),
+        )
+        val client = ChatFakeBridgeClient(
+            hashResult = { "hash-2" },
+            updateResult = { _, _ ->
+                HistoryUpdate(
+                    changed = true,
+                    hash = "hash-2",
+                    messages = listOf(third, fourth),
+                    reset = true,
+                )
+            },
+        )
+        val state = ChatState(client, "ses_one", store)
+
+        state.load()
+
+        assertEquals(listOf(first, second, third, fourth), state.messages)
+    }
+
+    @Test
+    fun failedRefreshKeepsTheCachedCopy() = runBlocking {
+        val cached = ChatCache("hash-1", listOf(Message("user", "Hello", 1)))
+        val store = MemoryChatCacheStore(mapOf("ses_one" to cached))
+        val client = ChatFakeBridgeClient(
+            hashResult = { throw IllegalStateException("Bridge down") },
+            historyResult = { throw IllegalStateException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one", store)
+
+        state.load()
+
+        assertEquals(cached.messages, state.messages)
+        assertEquals("Bridge down", state.error)
+        assertTrue(state.unreachable)
+        assertEquals(cached, store.load("ses_one"))
+    }
+
+    @Test
+    fun corruptCacheFallsBackToTheBridge() = runBlocking {
+        val store = MemoryChatCacheStore(
+            mapOf("ses_one" to ChatCache("hash-1", listOf(Message("user", "Broken", 1)))),
+        )
+        store.failLoad = true
+        val client = ChatFakeBridgeClient(
+            hashResult = { "hash-2" },
+            historyResult = { listOf(Message("user", "Fresh", 2)) },
+        )
+        val state = ChatState(client, "ses_one", store)
+
+        assertNull(state.messages)
+        store.failLoad = false
+        state.load()
+
+        assertFalse(state.unreachable)
+        assertEquals(listOf("Fresh"), state.messages!!.map { it.text })
+        assertEquals(ChatCache("hash-2", listOf(Message("user", "Fresh", 2))), store.load("ses_one"))
+    }
+
+    @Test
+    fun loadAndSendPersistCacheForReopen() = runBlocking {
+        val store = MemoryChatCacheStore()
+        val client = ChatFakeBridgeClient(
+            hashResult = { "hash-1" },
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { Reply("Answer", Message("user", it, 2), 3) },
+        )
+        val state = ChatState(client, "ses_one", store)
+        state.load()
+        state.send("Next")
+
+        val persisted = store.load("ses_one")!!
+        assertEquals("hash-1", persisted.hash)
+        assertEquals(listOf("Hello", "Next", "Answer"), persisted.messages.map { it.text })
+
+        val reopened = ChatState(client, "ses_one", store)
+        assertEquals(persisted.messages, reopened.messages)
+    }
+
 }

@@ -23,6 +23,7 @@ class SessionsFlow(
     private val scope: CoroutineScope,
     private val onState: (PhoneSessionsState) -> Unit = {},
     private val onOpen: (Session) -> Unit = {},
+    private val cache: ChatCacheStore? = null,
 ) {
     var state: PhoneSessionsState = PhoneSessionsState()
         private set
@@ -132,7 +133,9 @@ class SessionsFlow(
         update(state.startDelete(sessionId))
         scope.launch {
             val result = withContext(ioDispatcher) {
-                runCatching { client.deleteSession(sessionId) }
+                val deleted = runCatching { client.deleteSession(sessionId) }
+                if (deleted.isSuccess) runCatching { cache?.remove(sessionId) }
+                deleted
             }
             result.onSuccess {
                 update(state.deleted(sessionId))

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import subprocess
@@ -42,6 +43,8 @@ FACTORY_WORKSPACES = os.environ.get("SOFTWARE_FACTORY_WORKSPACES", "/mnt/oc-stor
 TIMEOUT = 30
 WAIT_TIMEOUT = 120
 HISTORY_WORKERS = 16
+# Window used for history hashes and after-hash tail detection.
+HISTORY_HASH_LIMIT = 1000
 
 # Per-session message previews keyed by (session updated, limit). The updated
 # timestamp comes from opencode itself, so a new turn makes the key miss.
@@ -378,6 +381,41 @@ def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
 def _message_time(msg: dict):
     ts = msg.get("time")
     return ts.get("created") if isinstance(ts, dict) else ts
+
+
+def _history_fingerprint(msg) -> str:
+    if not isinstance(msg, dict):
+        return json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str)
+    mid = msg.get("id")
+    if isinstance(mid, str) and mid:
+        return f"id:{mid}|time:{_message_time(msg)}"
+    return json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _history_prefix_hashes(raw: list) -> list[str]:
+    hashes = []
+    digest = hashlib.sha256()
+    for msg in raw:
+        digest.update(_history_fingerprint(msg).encode("utf-8"))
+        digest.update(b"\n")
+        hashes.append(digest.copy().hexdigest())
+    return hashes
+
+
+def history_hash(raw: list) -> str:
+    digest = hashlib.sha256()
+    for msg in raw:
+        digest.update(_history_fingerprint(msg).encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
+    status, response = session_history(sid, limit, latest=True)
+    if status != 200:
+        return status, response, None
+    raw = response.get("data") if isinstance(response, dict) else []
+    return 200, response, raw if isinstance(raw, list) else []
 
 
 def turn_answer(raw: list, since: int | None = None,
@@ -812,11 +850,50 @@ class Handler(BaseHTTPRequestHandler):
                 start_turn_monitor(parts[1], turn)
             return self._send_turn(turn)
 
+        if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "history" and parts[3] == "hash":
+            status, response, raw = history_window(parts[1])
+            if status != 200:
+                return self._send(status, response)
+            return self._send(200, {"hash": history_hash(raw)})
+
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
+            query = parse_qs(path.query)
             try:
-                limit = int((parse_qs(path.query).get("limit") or ["50"])[0])
+                limit = int((query.get("limit") or ["50"])[0])
             except ValueError:
                 return self._send(400, {"error": "limit must be a number"})
+            if limit < 0:
+                limit = 0
+            after = (query.get("after") or [None])[0]
+            if after:
+                status, response, raw = history_window(parts[1], max(limit, HISTORY_HASH_LIMIT))
+                if status != 200:
+                    return self._send(status, response)
+                current = history_hash(raw)
+                if after == current:
+                    return self._send(200, {
+                        "changed": False,
+                        "hash": current,
+                        "messages": [],
+                    })
+                index = next((
+                    i for i, digest in enumerate(_history_prefix_hashes(raw))
+                    if digest == after
+                ), None)
+                if index is not None:
+                    return self._send(200, {
+                        "changed": True,
+                        "hash": current,
+                        "reset": False,
+                        "messages": chat_turns(raw[index + 1:]),
+                    })
+                window = raw[-limit:] if limit > 0 else []
+                return self._send(200, {
+                    "changed": True,
+                    "hash": current,
+                    "reset": True,
+                    "messages": chat_turns(window),
+                })
             status, response = session_history(parts[1], limit, latest=True)
             if status != 200:
                 return self._send(status, response)
