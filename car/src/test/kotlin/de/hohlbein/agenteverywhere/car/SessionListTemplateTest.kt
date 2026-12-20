@@ -195,6 +195,22 @@ class SessionListTemplateTest {
     }
 
     @Test
+    fun failedFirstLoadShowsErrorAndRetryInsteadOfTheSpinner() {
+        val state = CarSessionsState().loadStarted()
+            .loadFailed("model unavailable", unreachable = false)
+
+        val template = buildSessionListTemplate(
+            sessions = state.sessions.orEmpty(),
+            loading = state.sessions == null,
+            error = state.error,
+        )
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertFalse(template.isLoading)
+        assertEquals(listOf("model unavailable", "Retry"), titles)
+    }
+
+    @Test
     fun reachableHttpErrorKeepsAFailureRowAndOffersRetry() {
         val failed = buildSessionListTemplate(emptyList(), error = "model unavailable")
         val titles = failed.singleList!!.items.map { (it as Row).title.toString() }

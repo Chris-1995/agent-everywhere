@@ -39,7 +39,8 @@ Existing routes:
 - `GET /health`
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
   `channel`, and `messages` (the latest five turns oldest first, context card stripped;
-  histories are fetched in parallel inside the bridge with up to 5 workers). `kind` is `decision` when an open card exists, `factory` when
+  histories and the title fallback history are fetched through the same parallel pool
+  with up to 5 workers, no sequential per-session title loop). `kind` is `decision` when an open card exists, `factory` when
   `location.directory` lies under the software-factory workspace
   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
   opencode `agent` name when it is one of `general`, `decision`, `work`, `factory`,
@@ -83,6 +84,9 @@ Existing routes:
   file. A new answer posts a prompt to `/api/session/<id>/prompt` with the channel's
   context card in front of `Decision: <question label>: <option label>`. The same answer
   returns 200 without a prompt; a different option returns 409; both post nothing.
+  A new answer also needs the session's turn lock shared with `say`: while a `say` turn
+  runs the decision returns 409 `{"accepted": false, "error": ...}` and leaves the card
+  unchanged.
   `end: true` closes the card after the answer, so later `GET .../card` and decisions
   return 404. Card writes and answer updates are serialized by a per-session card lock
   and written atomically (temp file plus `os.replace`). Malformed request bodies (not a
@@ -95,12 +99,14 @@ Existing routes:
 - User text returned by `say` and `history` has the internal `[context card ...]` prefix
   stripped; opencode still stores the card in front of the prompt.
 - `say` turns are serialized per session with a non-blocking lock: a second `POST
-  /sessions/<id>/say` while a turn runs returns 409 `{"accepted": false, "error": ...}`.
-  The answer is anchored on the prompt response's user message id (falling back to the
-  start time, never the whole history).
+  /sessions/<id>/say` or a new `POST /sessions/<id>/decision` answer while a turn runs
+  returns 409 `{"accepted": false, "error": ...}`; every prompt send on a session shares
+  the same turn lock. The answer is anchored on the prompt response's user message id
+  (falling back to the start time, never the whole history).
 - Card writes and channel meta writes are atomic (temp file + `os.replace`); card read,
-  decision prompt and card write hold a per-session lock so concurrent answers to one card
-  are not lost. `POST /sessions`, decisions and `POST /sessions/<id>/card` share that lock.
+  decision prompt and card write hold a per-session card lock so concurrent answers to one card
+  are not lost, and a decision prompt also takes the session turn lock. `POST /sessions`,
+  decisions and `POST /sessions/<id>/card` share that card lock.
 - Malformed requests return 400: non-object JSON bodies, invalid `Content-Length`,
   non-numeric `GET /sessions?limit=`, like the history route.
 - `tools/mcp` `read_knowledge` serves only `docs/**.md` and `.factory/knowledge/*.md`.

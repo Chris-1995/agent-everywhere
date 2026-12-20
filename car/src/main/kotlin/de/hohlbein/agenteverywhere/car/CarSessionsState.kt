@@ -51,6 +51,7 @@ data class CarSessionsState(
     )
 
     fun loadFailed(message: String, unreachable: Boolean): CarSessionsState = copy(
+        sessions = sessions ?: emptyList(),
         loading = false,
         loaded = false,
         unreachable = unreachable,

@@ -97,7 +97,7 @@ class CarSessionsStateTest {
 
         assertTrue(state.unreachable)
         assertNull(state.error)
-        assertNull(state.sessions)
+        assertEquals(emptyList<Session>(), state.sessions)
         assertFalse(state.createDirectly)
     }
 
@@ -119,7 +119,7 @@ class CarSessionsStateTest {
 
         assertFalse(state.unreachable)
         assertEquals("model unavailable", state.error)
-        assertNull(state.sessions)
+        assertEquals(emptyList<Session>(), state.sessions)
         assertFalse(state.createDirectly)
     }
 

@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyIntent(intent)
-        NotificationReplyService.bridgeUrl = debugBridgeUrl(intent) ?: DEFAULT_BRIDGE_URL
+        debugBridgeUrl(intent)?.let { NotificationReplyService.bridgeUrl = it }
     }
 
     private fun debugBridgeUrl(intent: Intent): String? {

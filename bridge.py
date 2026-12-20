@@ -183,6 +183,11 @@ def _session_messages(sid: str) -> list[dict]:
     return chat_turns(raw if isinstance(raw, list) else [])
 
 
+def _needs_title(session: dict) -> bool:
+    title = (session.get("title") or "").strip()
+    return not title or title.lower() in GENERIC_TITLES
+
+
 def list_sessions(limit: int = 20) -> list[dict]:
     status, data = _api("GET", "/api/session")
     if status != 200 or not isinstance(data, dict):
@@ -191,18 +196,30 @@ def list_sessions(limit: int = 20) -> list[dict]:
     raw.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
     chosen = raw[:limit]
     sids = [s.get("id") or "" for s in chosen]
-    if sids:
-        with ThreadPoolExecutor(max_workers=min(5, len(sids))) as pool:
-            histories = list(pool.map(_session_messages, sids))
+    summaries = []
+    if chosen:
+        with ThreadPoolExecutor(max_workers=min(5, len(chosen))) as pool:
+            for s, sid in zip(chosen, sids):
+                messages_future = pool.submit(_session_messages, sid)
+                title_future = pool.submit(session_title, sid, s) if _needs_title(s) else None
+                summaries.append((messages_future, title_future, s))
+            resolved = [
+                (
+                    messages_future.result(),
+                    title_future.result() if title_future is not None
+                    else (s.get("title") or "").strip(),
+                )
+                for messages_future, title_future, s in summaries
+            ]
     else:
-        histories = []
+        resolved = []
     result = []
-    for s, messages in zip(chosen, histories):
+    for s, (messages, title) in zip(chosen, resolved):
         ts = s.get("time") or {}
         sid = s.get("id") or ""
         result.append({
             "id": s.get("id"),
-            "title": session_title(sid, s),
+            "title": title,
             "agent": s.get("agent"),
             "kind": session_kind(sid, s),
             "updated": ts.get("updated"),
@@ -634,19 +651,28 @@ class Handler(BaseHTTPRequestHandler):
                     if answers[question_id] != option_id:
                         return self._send(409, {"error": "question already answered"})
                 else:
-                    sentence = (f"Decision: {question.get('label') or question_id}: "
-                                f"{option.get('label') or option_id}")
-                    context = context_card(sid)
-                    prompt = f"{context}\n\n{sentence}" if context else sentence
-                    status, response = send_sentence(sid, prompt)
-                    if status not in (200, 201):
-                        return self._send(status, {
+                    turn_lock = _session_lock(sid, "turn")
+                    if not turn_lock.acquire(blocking=False):
+                        return self._send(409, {
                             "accepted": False,
-                            "error": _error_text(response, "prompt failed"),
+                            "error": "a turn is already running in this session",
                         })
-                    answers[question_id] = option_id
-                    card["answers"] = answers
-                    set_card(sid, card)
+                    try:
+                        sentence = (f"Decision: {question.get('label') or question_id}: "
+                                    f"{option.get('label') or option_id}")
+                        context = context_card(sid)
+                        prompt = f"{context}\n\n{sentence}" if context else sentence
+                        status, response = send_sentence(sid, prompt)
+                        if status not in (200, 201):
+                            return self._send(status, {
+                                "accepted": False,
+                                "error": _error_text(response, "prompt failed"),
+                            })
+                        answers[question_id] = option_id
+                        card["answers"] = answers
+                        set_card(sid, card)
+                    finally:
+                        turn_lock.release()
                 if data.get("end"):
                     card["closed"] = True
                     set_card(sid, card)

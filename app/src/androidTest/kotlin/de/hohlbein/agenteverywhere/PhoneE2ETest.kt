@@ -29,6 +29,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import de.hohlbein.agenteverywhere.car.NotificationReplyService
 import java.util.concurrent.CountDownLatch
 import org.json.JSONObject
 import org.junit.After
@@ -94,6 +95,15 @@ class PhoneE2ETest {
         onNodeWithTag("session_row_work-1").performClick()
         waitForTag("chat_input")
         waitForText("Earlier agent message")
+        waitUntil {
+            server.requests.any {
+                it.method == "POST" && it.path == "/sessions/work-1/channel"
+            }
+        }
+        val channel = server.requests.last {
+            it.method == "POST" && it.path == "/sessions/work-1/channel"
+        }
+        assertEquals("phone", JSONObject(channel.body).getString("channel"))
         screenshot("02-chat")
 
         onNodeWithTag("chat_input").performTextInput("Hello bridge")
@@ -364,9 +374,11 @@ class PhoneE2ETest {
             title = "Deep_linked_decision",
             kind = "decision",
             reuseTask = true,
+            withBridgeUrl = false,
         )
         waitForTag("decision_send")
         onNodeWithText("Proceed?").assertIsDisplayed()
+        assertEquals(server.baseUrl, NotificationReplyService.bridgeUrl)
         screenshot("14-deep-link-decision")
     }
 
@@ -375,10 +387,11 @@ class PhoneE2ETest {
         title: String? = null,
         kind: String? = null,
         reuseTask: Boolean = false,
+        withBridgeUrl: Boolean = true,
     ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val intent = Intent(context, MainActivity::class.java).apply {
-            putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
+            if (withBridgeUrl) putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
             if (sessionId != null) putExtra("session_id", sessionId)
             if (title != null) putExtra("session_title", title)
             if (kind != null) putExtra("session_kind", kind)
