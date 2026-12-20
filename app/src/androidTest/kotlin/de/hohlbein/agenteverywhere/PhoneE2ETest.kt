@@ -403,11 +403,9 @@ class PhoneE2ETest {
                 it.method == "GET" && it.path == "/sessions"
             } > getsBeforeFastPull
         }
-        compose.waitForIdle()
-        assertTrue(hasTag("pull_refresh_idle"))
+        compose.waitUntil(timeoutMillis = 15_000) { hasTag("pull_refresh_idle") }
     }
 
-    @Test
     @Test
     fun deleteDialog_fitsLargerAccessibilityFontScale() {
         assertDeleteDialogStyleUsesDesignTokens()
@@ -455,8 +453,6 @@ class PhoneE2ETest {
         scenario?.close()
         scenario = null
         failure?.let { throw it }
-    }
-
     }
 
     @Test

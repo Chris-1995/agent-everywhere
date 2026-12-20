@@ -161,6 +161,51 @@ class SessionsFlowTest {
     }
 
     @Test
+    fun queuedPullKeepsRefreshingUntilTheReloadFinishes() = runBlocking {
+        val inFlightStarted = CompletableDeferred<Unit>()
+        val releaseInFlight = CompletableDeferred<Unit>()
+        val pullStarted = CompletableDeferred<Unit>()
+        val releasePull = CompletableDeferred<Unit>()
+        val refreshed = Session("ses_refreshed", "Refreshed")
+        var calls = 0
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = {
+                when (calls++) {
+                    1 -> {
+                        inFlightStarted.complete(Unit)
+                        runBlocking { releaseInFlight.await() }
+                        listOf(Session("ses_stale", "Stale"))
+                    }
+                    2 -> {
+                        pullStarted.complete(Unit)
+                        runBlocking { releasePull.await() }
+                        listOf(refreshed)
+                    }
+                    else -> listOf(existing)
+                }
+            },
+        )
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(fake, channel = "phone", scope = this)
+
+        flow.load()
+        awaitUntil { flow.state.sessions == listOf(existing) && !flow.state.loading }
+
+        flow.load()
+        withTimeout(5_000) { inFlightStarted.await() }
+        flow.load(fromPull = true)
+        assertTrue(flow.state.refreshing)
+
+        releaseInFlight.complete(Unit)
+        withTimeout(5_000) { pullStarted.await() }
+        assertTrue(flow.state.refreshing)
+
+        releasePull.complete(Unit)
+        awaitUntil { flow.state.sessions == listOf(refreshed) && !flow.state.loading }
+        assertFalse(flow.state.refreshing)
+    }
+
+    @Test
     fun reloadRequestedDuringAFetchDiscardsTheStaleResponse() = runBlocking {
         val staleStarted = CompletableDeferred<Unit>()
         val releaseStale = CompletableDeferred<Unit>()

@@ -337,6 +337,7 @@ private fun AeSessionRow(
                             },
                             modifier = Modifier.testTag("session_delete_${session.id}"),
                         )
+                    }
                 }
             }
         }
