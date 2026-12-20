@@ -217,7 +217,7 @@ fun AeChatScreen(
                         value = fieldValue,
                         onValueChange = { newValue ->
                             fieldValue = newValue
-                            if (newValue.text != input) onInputChange(newValue.text)
+                            onInputChange(newValue.text)
                         },
                         modifier = Modifier.weight(1f).focusRequester(focusRequester).testTag("chat_input"),
                         placeholder = { Text("Message", style = AeTheme.type.body) },
