@@ -373,7 +373,7 @@ class PhoneE2ETest {
         val firstRowMs = elapsedMs(uiStart)
         // The list is a LazyColumn: the last row is only composed after scrolling to it.
         compose.onNodeWithTag("sessions_list")
-            .performScrollToNode(hasText("Timing preview ${count - 1}"))
+            .performScrollToNode(androidx.compose.ui.test.hasText("Timing preview ${count - 1}"))
         waitForText("Timing preview ${count - 1}")
         val allPreviewsMs = elapsedMs(uiStart)
         val uiRequests = server.requests.drop(beforeUi)
