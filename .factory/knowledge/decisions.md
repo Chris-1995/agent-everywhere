@@ -121,10 +121,9 @@ recognition, no cached answers.
   drawables moved into `shared/androidMain` (`StatusIcons.kt`, `statusTone` in
   `ConnectionStatus.kt`) so car and phone share one status model, colour tone mapping and
   icon set; car header behaviour is unchanged. The phone uses a persistent
-  `rememberVpnConnection` watcher, shows quiet when connected, a pulsing amber checking
-  glyph, and danger-coloured `Bridge offline` / `VPN offline` pills from
-  `ConnectionStatus.of` (no VPN forces both offline). Transport-failed phone screens show
-  the offline status instead of an error row; VPN reconnect runs the shared
+  `rememberVpnConnection` watcher and danger-coloured `Bridge offline` / `VPN offline`
+  pills from `ConnectionStatus.of` (no VPN forces both offline). Transport-failed phone
+  screens show the offline status instead of an error row; VPN reconnect runs the shared
   `shouldReloadOnVpnReconnect` rule to retry a failed load and clear stale unreachable
   flags without replaying a failed send or decision; a retry shows checking while the
   load runs, and a decision card reload keeps the user's pending selections.
@@ -261,6 +260,16 @@ recognition, no cached answers.
   not change. Client disconnects on write (`BrokenPipeError`/`ConnectionResetError`) are
   swallowed in `_send` and in the server's `handle_error`, so they no longer print
   tracebacks or look like a crash.
+
+- Phone permanent status icons (#74, 2026-12-20): both bridge and VPN indicators stay
+  visible in the top-right corner of the session list, chat and decision screens in every
+  state. `statusIndicators(status)` in `ConnectionStatus.kt` always returns both kinds
+  with label, tone and pulse flag; connected has no label and uses the success tone,
+  checking shows `Bridge checking` (warning), offline shows `Bridge offline` /
+  `VPN offline` (danger). `AeStatusIndicators` renders labels to the left of fixed-size
+  icon pills, so labels grow leftwards and the two icons keep their bounds when the state
+  changes. `DecisionPage` passes the debug `vpn_connected` override through to the shared
+  decision screen so E2E can check the connected state there too.
 
 - Phone delete confirmation dialog (#82, 2026-12-20): the phone/shared delete dialog is
   `AeDeleteSessionDialog`, a `BasicAlertDialog` around its own `Surface` styled from

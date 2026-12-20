@@ -23,6 +23,11 @@ The assets are SVG originals.
   `shared/src/androidMain/res/drawable/` (`ic_status_*`); `StatusIcons.kt` maps each state
   to its drawable. The checking glyph is static because car template hosts render header
   action icons without starting animated drawables; the phone pulses the same glyph.
+- The phone shows both status icons permanently in the top-right corner of the session
+  list, chat and decision screens (#74). Connected uses the success tone without a label,
+  checking adds the amber `Bridge checking` label and offline adds the danger-coloured
+  `Bridge offline` / `VPN offline` labels. Labels sit to the left of the fixed icon
+  pills, so the icons keep their positions when the state changes.
 
 ## Assets and icons
 

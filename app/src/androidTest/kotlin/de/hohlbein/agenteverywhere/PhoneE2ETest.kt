@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -80,6 +81,7 @@ class PhoneE2ETest {
         server.sessionListGate?.countDown()
         server.sessionListGate?.countDown()
         server.historyGate?.countDown()
+        server.cardGate?.countDown()
         scenario?.close()
         scenario = null
         server.stop()
@@ -651,6 +653,8 @@ class PhoneE2ETest {
         launchActivity(vpnConnected = true)
         waitForTag("session_row_reload-1")
         assertFalse(hasTag("sessions_reloading"))
+        assertStatusIconsVisible()
+        val connectedBounds = statusBounds()
 
         onNodeWithTag("session_row_reload-1").performClick()
         waitForTag("chat_input")
@@ -661,6 +665,8 @@ class PhoneE2ETest {
         waitForText("Bridge checking")
         onNodeWithText("Reloading sessions").assertIsDisplayed()
         onNodeWithText("Bridge checking").assertIsDisplayed()
+        assertStatusIconsVisible()
+        assertSameStatusBounds(connectedBounds, statusBounds())
         val header = compose.onNodeWithTag("sessions_header").fetchSemanticsNode().boundsInRoot
         val indicator = compose.onNodeWithTag("sessions_reloading").fetchSemanticsNode().boundsInRoot
         val newSession = compose.onNodeWithTag("new_session").fetchSemanticsNode().boundsInRoot
@@ -681,6 +687,8 @@ class PhoneE2ETest {
         waitUntil { !hasTag("sessions_reloading") }
         waitUntil { !hasText("Bridge checking") }
         onNodeWithTag("new_session").assertIsDisplayed()
+        assertStatusIconsVisible()
+        assertSameStatusBounds(connectedBounds, statusBounds())
         screenshot("18-sessions-reloaded")
     }
 
@@ -691,9 +699,131 @@ class PhoneE2ETest {
         launchActivity(vpnConnected = true)
         waitForText("Bridge offline")
         onNodeWithText("Bridge offline").assertIsDisplayed()
+        assertStatusIconsVisible()
         assertFalse(hasTag("sessions_reloading"))
         onNodeWithText("Retry").assertIsDisplayed()
         screenshot("19-bridge-offline")
+    }
+
+    @Test
+    fun statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision() {
+        server.addSession(FakeSession(id = "status-chat", title = "Status chat"))
+        server.addSession(
+            FakeSession(id = "status-decision", title = "Status decision", kind = "decision"),
+        ).setCard(
+            "status-decision",
+            FakeCard(
+                title = "Status card",
+                questions = listOf(
+                    FakeQuestion(
+                        id = "q1",
+                        label = "Continue?",
+                        options = listOf(FakeOption("yes", "Yes"), FakeOption("no", "No")),
+                    ),
+                ),
+            ),
+        )
+
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_status-chat")
+        assertStatusIconsVisible()
+        assertFalse(hasText("Bridge checking"))
+        assertFalse(hasText("Bridge offline"))
+        assertFalse(hasText("VPN offline"))
+        screenshot("20-status-connected-list")
+
+        onNodeWithTag("session_row_status-chat").performClick()
+        waitForTag("chat_input")
+        waitUntil { !hasText("Bridge checking") }
+        assertStatusIconsVisible()
+        screenshot("21-status-connected-chat")
+
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_status-decision")
+        onNodeWithTag("session_row_status-decision").performClick()
+        waitForText("Status card")
+        assertStatusIconsVisible()
+        screenshot("22-status-connected-decision")
+    }
+
+    @Test
+    fun statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision() {
+        server.addSession(FakeSession(id = "state-chat", title = "State chat"))
+        server.addSession(
+            FakeSession(id = "state-decision", title = "State decision", kind = "decision"),
+        ).setCard(
+            "state-decision",
+            FakeCard(
+                title = "State card",
+                questions = listOf(
+                    FakeQuestion(
+                        id = "q1",
+                        label = "Continue?",
+                        options = listOf(FakeOption("yes", "Yes")),
+                    ),
+                ),
+            ),
+        )
+
+        server.historyGate = CountDownLatch(1)
+        launchActivity(
+            sessionId = "state-chat",
+            title = "State chat",
+            kind = "general",
+            vpnConnected = true,
+        )
+        waitForText("Bridge checking")
+        assertStatusIconsVisible()
+        val chatCheckingBounds = statusBounds()
+        screenshot("23-status-chat-checking")
+
+        server.historyGate?.countDown()
+        waitUntil { !hasText("Bridge checking") }
+        assertStatusIconsVisible()
+        val chatConnectedBounds = statusBounds()
+        assertSameStatusBounds(chatCheckingBounds, chatConnectedBounds)
+
+        server.cardGate = CountDownLatch(1)
+        launchActivity(
+            sessionId = "state-decision",
+            title = "State decision",
+            kind = "decision",
+            vpnConnected = true,
+        )
+        waitForText("Bridge checking")
+        assertStatusIconsVisible()
+        val decisionCheckingBounds = statusBounds()
+        screenshot("24-status-decision-checking")
+
+        server.cardGate?.countDown()
+        waitUntil { !hasText("Bridge checking") }
+        waitForText("State card")
+        assertStatusIconsVisible()
+        val decisionConnectedBounds = statusBounds()
+        assertSameStatusBounds(decisionCheckingBounds, decisionConnectedBounds)
+
+        server.stop()
+        launchActivity(
+            sessionId = "state-chat",
+            title = "State chat",
+            kind = "general",
+            vpnConnected = true,
+        )
+        waitForText("Bridge offline")
+        assertStatusIconsVisible()
+        assertSameStatusBounds(chatConnectedBounds, statusBounds())
+        screenshot("25-status-chat-offline")
+
+        launchActivity(
+            sessionId = "state-decision",
+            title = "State decision",
+            kind = "decision",
+            vpnConnected = true,
+        )
+        waitForText("Bridge offline")
+        assertStatusIconsVisible()
+        assertSameStatusBounds(decisionConnectedBounds, statusBounds())
+        screenshot("26-status-decision-offline")
     }
 
     @Test
@@ -926,6 +1056,26 @@ class PhoneE2ETest {
         assertTrue("$tag fits its layout width", layout.size.width <= node.size.width + 1)
         assertTrue("$tag fits its layout height", layout.size.height <= node.size.height + 1)
         assertFalse("$tag has no visual overflow", layout.hasVisualOverflow)
+    }
+
+    private fun assertStatusIconsVisible() {
+        onNodeWithTag("status_bridge").assertIsDisplayed()
+        onNodeWithTag("status_vpn").assertIsDisplayed()
+    }
+
+    private fun statusBounds(): Pair<Rect, Rect> =
+        compose.onNodeWithTag("status_bridge").fetchSemanticsNode().boundsInRoot to
+            compose.onNodeWithTag("status_vpn").fetchSemanticsNode().boundsInRoot
+
+    private fun assertSameStatusBounds(expected: Pair<Rect, Rect>, actual: Pair<Rect, Rect>) {
+        for ((name, pair) in listOf("bridge" to (expected.first to actual.first), "vpn" to (expected.second to actual.second))) {
+            val (before, after) = pair
+            val tolerance = 0.5f
+            assertEquals("$name icon left jumped", before.left, after.left, tolerance)
+            assertEquals("$name icon top jumped", before.top, after.top, tolerance)
+            assertEquals("$name icon right moved", before.right, after.right, tolerance)
+            assertEquals("$name icon bottom moved", before.bottom, after.bottom, tolerance)
+        }
     }
 
     private fun waitForTag(tag: String) {
