@@ -140,6 +140,15 @@ recognition, no cached answers.
   goes straight to the create flow, and an unreachable bridge stays a `Bridge offline`
   status without an error row.
 
+- Phone initial load (#81, 2026-12-19): the initial load shows only the centered content
+  spinner (`sessions_loading`) while the header and connection status stay visible. The
+  pull-to-refresh overlay indicator is disabled (#71); an explicit pull gesture still
+  triggers the reload, which shows the `sessions_reloading` row. The
+  `initialLoad_showsOneSpinner_andKeepsHeader` E2E test checks one indeterminate spinner
+  plus the header and `VPN offline` status pill, and
+  `pullToRefresh_showsContentIndicatorOnlyDuringGesture` checks the content row and one
+  spinner while the gesture load is in flight.
+
 - Phone messaging notifications (#52, 2026-12-19): the phone reuses the car
   `MessagingStyle` notification helpers and `NotificationReplyService` through the
   `app` module's `car` dependency; channel `messages` is ensured by

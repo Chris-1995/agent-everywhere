@@ -120,7 +120,9 @@ fun AeSessionsScreen(
                                 AePrimaryButton(label = "Retry", onClick = onRetryLoad)
                             }
                         } else {
-                            AeCenteredMessage { CircularProgressIndicator() }
+                            AeCenteredMessage {
+                                CircularProgressIndicator(modifier = Modifier.testTag("sessions_loading"))
+                            }
                         }
                     } else if (state.creating) {
                         AeCreatingMessage()
@@ -158,7 +160,9 @@ fun AeSessionsScreen(
                         } else if (state.createDirectly) {
                             AeCreatingMessage()
                         } else {
-                            AeCenteredMessage { CircularProgressIndicator() }
+                            AeCenteredMessage {
+                                CircularProgressIndicator(modifier = Modifier.testTag("sessions_loading"))
+                            }
                         }
                     } else {
                         Column(

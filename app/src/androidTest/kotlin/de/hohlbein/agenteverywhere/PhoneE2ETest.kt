@@ -7,12 +7,13 @@ import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -128,6 +129,57 @@ class PhoneE2ETest {
         val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
         assertEquals("Hello bridge", JSONObject(say.body).getString("text"))
         screenshot("03-chat-answer")
+    }
+
+    @Test
+    fun initialLoad_showsOneSpinner_andKeepsHeader() {
+        server.addSession(FakeSession(id = "load-1", title = "Loaded session"))
+        server.sessionListGate = CountDownLatch(1)
+        launchActivity()
+
+        waitForTag("sessions_loading")
+        assertEquals(1, compose.onAllNodesWithTag("sessions_loading").fetchSemanticsNodes().size)
+        assertEquals(1, indeterminateProgressIndicatorCount())
+        onNodeWithTag("sessions_loading").assertIsDisplayed()
+        onNodeWithText("Sessions").assertIsDisplayed()
+        // The emulator has no VPN transport, so the header status pills stay visible.
+        onNodeWithText("VPN offline").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+        screenshot("00-initial-load")
+
+        server.sessionListGate?.countDown()
+        waitForTag("session_row_load-1")
+        assertTrue(compose.onAllNodesWithTag("sessions_loading").fetchSemanticsNodes().isEmpty())
+        assertEquals(0, indeterminateProgressIndicatorCount())
+        onNodeWithText("VPN offline").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+    }
+
+    @Test
+    fun pullToRefresh_showsContentIndicatorOnlyDuringGesture() {
+        server.addSession(FakeSession(id = "pull-1", title = "Pull session"))
+        launchActivity()
+        waitForTag("session_row_pull-1")
+        assertEquals(1, server.requests.count { it.method == "GET" && it.path == "/sessions" })
+        assertEquals(0, indeterminateProgressIndicatorCount())
+        assertFalse(hasTag("sessions_reloading"))
+
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("session_row_pull-1").performTouchInput {
+            swipeDown(startY = centerY, endY = centerY + 800f, durationMillis = 500)
+        }
+        waitUntil {
+            server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
+        }
+        waitForTag("sessions_reloading")
+        onNodeWithTag("sessions_reloading").assertIsDisplayed()
+        assertEquals(1, indeterminateProgressIndicatorCount())
+        screenshot("17-pull-refresh")
+
+        server.sessionListGate?.countDown()
+        waitUntil { !hasTag("sessions_reloading") && indeterminateProgressIndicatorCount() == 0 }
+        waitForTag("session_row_pull-1")
+        assertEquals(0, indeterminateProgressIndicatorCount())
     }
 
     @Test
@@ -803,6 +855,20 @@ class PhoneE2ETest {
     private fun waitForText(text: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
     }
+
+    // The idle pull-to-refresh arrow is a determinate progress node (range 0..1).
+    // Indeterminate spinners use ProgressBarRangeInfo.Indeterminate (current 0f, range 0f..0f);
+    // counting them catches a second spinner driven by state.loading.
+    private fun indeterminateProgressIndicatorCount(): Int =
+        try {
+            compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+                .fetchSemanticsNodes()
+                .count {
+                    it.config[SemanticsProperties.ProgressBarRangeInfo] == ProgressBarRangeInfo.Indeterminate
+                }
+        } catch (_: IllegalStateException) {
+            0
+        }
 
     private fun waitForInputText(text: String) {
         compose.waitUntil(timeoutMillis = 15_000) {
