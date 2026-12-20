@@ -8,7 +8,7 @@ The command `opencode api` brings the login along and is the way the bridge uses
 | Call | Effect | Measured |
 |---|---|---|
 | `GET /api/session` | all sessions with title, agent, time | 0.47 s |
-| `POST /api/session` | create a session, `{"title","agent"}` | 0.5 s |
+| `POST /api/session` | create a session, `{"title","agent","location":{"directory"}}`; `location` defaults to the server's working directory | 0.5 s |
 | `GET /api/session/<id>` | one session with state (`time.busy`) | 0.4 s |
 | `GET /api/session/<id>/message` | history of the session | 0.4 s |
 | `POST /api/session/<id>/prompt` | put a sentence into the session, `{"text"}` | 0.45 s |
@@ -21,6 +21,13 @@ The full description is available at any time with `opencode api GET /openapi.js
 the truth, not this file.
 
 ## Pitfalls
+
+**`POST /api/session` inherits the server's working directory unless told otherwise.**
+A session created without `location` lands in the project of whatever directory the
+`opencode` process runs in, which may be a different project than the one the owner
+views. Pass `"location": {"directory": "<absolute path>"}` to create it in the intended
+project. `GET /api/session` lists sessions across all projects unless filtered by
+`project` or `directory`.
 
 **`prompt` starts the turn but returns no answer.** The call stores the sentence and starts
 the agent; what comes back is the user message. The answer is read from the history: an
