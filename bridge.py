@@ -149,12 +149,10 @@ def list_sessions(limit: int = 20) -> list[dict]:
     return result
 
 
-def create_session(title: str, agent: str = "general",
-                   directory: str | None = None) -> tuple[int, dict]:
+def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
     body = {"title": title, "agent": agent}
-    target = SESSION_DIRECTORY if directory is None else directory
-    if target:
-        body["location"] = {"directory": target}
+    if SESSION_DIRECTORY:
+        body["location"] = {"directory": SESSION_DIRECTORY}
     return _api("POST", "/api/session", body=body)
 
 
