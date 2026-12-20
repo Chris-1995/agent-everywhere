@@ -69,6 +69,7 @@ class PhoneE2ETest {
     fun tearDown() {
         server.sayGate?.countDown()
         server.sessionListGate?.countDown()
+        server.historyGate?.countDown()
         scenario?.close()
         scenario = null
         server.stop()
@@ -96,6 +97,7 @@ class PhoneE2ETest {
         waitForTag("session_row_work-1")
         onNodeWithText("Sessions").assertIsDisplayed()
         onNodeWithText("Prepare weekly review").assertIsDisplayed()
+        waitForText("Earlier agent message")
         onNodeWithText("Earlier agent message").assertIsDisplayed()
         onNodeWithContentDescription("work").assertIsDisplayed()
         screenshot("01-session-list")
@@ -168,6 +170,7 @@ class PhoneE2ETest {
 
         launchActivity()
         waitForTag("session_row_markdown-1")
+        waitForText(plain)
         onNodeWithText(plain).assertIsDisplayed()
         assertFalse(hasText("](", substring = true))
         screenshot("15-markdown-preview")
@@ -200,6 +203,7 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("Please retry this")
         onNodeWithTag("chat_send").performClick()
         waitForText("Send failed")
+        waitForInputText("Please retry this")
         onNodeWithTag("chat_input").assertTextContains("Please retry this")
         screenshot("05-chat-send-error")
     }
@@ -493,6 +497,30 @@ class PhoneE2ETest {
         screenshot("14-deep-link-decision")
     }
 
+    @Test
+    fun slowHistory_showsHeaderAndRowsBeforePreviews() {
+        val gate = CountDownLatch(1)
+        server.historyGate = gate
+        server.addSession(
+            FakeSession(
+                id = "slow-1",
+                title = "Slow preview",
+                messages = mutableListOf(FakeMessage("assistant", "Loaded later")),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_slow-1")
+        onNodeWithText("Sessions").assertIsDisplayed()
+        onNodeWithText("Slow preview").assertIsDisplayed()
+        onNodeWithText("No messages yet").assertIsDisplayed()
+        screenshot("17-slow-history-shell")
+
+        gate.countDown()
+        waitForText("Loaded later")
+        onNodeWithText("Loaded later").assertIsDisplayed()
+    }
+
     private fun launchActivity(
         sessionId: String? = null,
         title: String? = null,
@@ -669,6 +697,20 @@ class PhoneE2ETest {
 
     private fun waitForText(text: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+    }
+
+    private fun waitForInputText(text: String) {
+        compose.waitUntil(timeoutMillis = 15_000) {
+            try {
+                val node = compose.onNodeWithTag("chat_input").fetchSemanticsNode()
+                SemanticsProperties.EditableText in node.config &&
+                    node.config[SemanticsProperties.EditableText].text.contains(text)
+            } catch (_: AssertionError) {
+                false
+            } catch (_: IllegalStateException) {
+                false
+            }
+        }
     }
 
     private fun paste(text: String) {

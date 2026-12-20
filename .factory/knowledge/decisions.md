@@ -207,6 +207,16 @@ recognition, no cached answers.
   `Agent`. Python tests cover null agent, a realistic factory runner payload, a plain
   no-agent chat outside the workspace and an open decision card on a factory session.
 
+- Long turns and quiet disconnects (#80, 2026-12-20): `/say` posts the prompt and lets a
+  background thread wait for the turn and read history, retrying a timed-out `wait` call.
+  The HTTP response returns the old 200 answer when the turn finishes within a short grace
+  period, otherwise 202 pending with a `turn` id; `GET /sessions/<id>/turn?turn=<id>` polls
+  it, and a pending turn saved under `turns/` resumes its monitor after a bridge restart.
+  The client's `say` polls automatically, so existing chat and notification-reply paths do
+  not change. Client disconnects on write (`BrokenPipeError`/`ConnectionResetError`) are
+  swallowed in `_send` and in the server's `handle_error`, so they no longer print
+  tracebacks or look like a crash.
+
 - Phone delete confirmation dialog (#82, 2026-12-20): the phone/shared delete dialog is
   `AeDeleteSessionDialog`, a `BasicAlertDialog` around its own `Surface` styled from
   `AeDeleteDialogStyle` instead of the default Material3 look: `Radius.Large` shape,

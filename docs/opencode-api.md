@@ -42,7 +42,9 @@ assistant message carries `content[]`, and the answer is the part with `type: "t
 agent goes idle: 0.44 s on an idle session, 1.13 s for a short turn, 8.50 s on a turn with a
 `sleep 5` tool call. The fallback is the `idle` message in the history with its `outcome`,
 and `time.idle` on the session. One turn holds several assistant messages and exactly one
-`idle` message; `finish: "stop"` is per step, not per turn.
+`idle` message; `finish: "stop"` is per step, not per turn. The bridge runs this call in a
+background thread and retries it when its 120 s subprocess timeout expires, so a multi-minute
+turn is never reported as a 504.
 
 **`time.busy` is not a flag.** It is an epoch-ms timestamp for the start of the last run and
 is never cleared: 11 of 12 measured sessions were idle while `busy` was still set.
