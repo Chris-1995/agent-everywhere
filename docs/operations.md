@@ -47,17 +47,30 @@ curl -X POST localhost:8787/sessions/<id>/decision -d '{"question":"q1","option"
 curl -X DELETE localhost:8787/sessions/<id>
 ```
 
-`POST /sessions/<id>/say` prepends the context card, posts the prompt, waits for the turn
-to finish (`/api/experimental/session/<id>/wait`, subprocess timeout 120 s) and reads the
-history (`order=asc&limit=50`). It returns the assistant text parts joined in order,
-without reasoning parts, and the assistant message's `time` (0 when none exists):
+`POST /sessions/<id>/say` prepends the context card and posts the prompt. The wait
+(`/api/experimental/session/<id>/wait`, subprocess timeout 120 s) and history read
+(`order=asc&limit=50`) run in a background thread, stored under `turns/` in the state
+directory. When the turn finishes within about a second the response is the assistant
+text parts joined in order, without reasoning parts, and the assistant message's `time`
+(0 when none exists):
 
 ```json
 {"accepted": true, "answer": "…", "time": 1796755116879,
  "user": {"text": "…", "time": 1796755116000}}
 ```
 
-A failed turn, a failed call or a timeout returns a non-200 status with an `error` text.
+A longer turn returns 202 immediately with its state for the client to poll:
+
+```json
+{"accepted": true, "pending": true, "turn": "<id>",
+ "user": {"text": "…", "time": 1796755116000}}
+```
+
+`GET /sessions/<id>/turn?turn=<id>` (also `GET /sessions/<id>/turn/<id>`) returns 202
+while the turn is running, then the same 200 answer object when it completes. A timed-out
+wait call is retried in the background rather than turning the HTTP request into a 504.
+A pending turn saved before a bridge restart is picked up again by the next poll. A failed
+turn returns 502 with an `error` text. An unknown turn returns 404.
 `GET /sessions` adds `kind` (`general`, `decision`, `work`, `factory`) to each session
 using the rule in `design.md` (decision card first, then software-factory workspace,
 then the agent name, else `general`).
