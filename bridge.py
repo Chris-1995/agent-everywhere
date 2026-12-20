@@ -179,16 +179,6 @@ def session_title(sid: str, session: dict) -> str:
     return content_title(chat_turns(raw if isinstance(raw, list) else []))
 
 
-def _session_messages(sid: str) -> list[dict]:
-    if not sid:
-        return []
-    status, response = session_history(sid, limit=5, latest=True)
-    if status != 200 or not isinstance(response, dict):
-        return []
-    raw = response.get("data")
-    return chat_turns(raw if isinstance(raw, list) else [])
-
-
 def _needs_title(session: dict) -> bool:
     title = (session.get("title") or "").strip()
     return not title or title.lower() in GENERIC_TITLES
@@ -201,26 +191,21 @@ def list_sessions(limit: int = 20) -> list[dict]:
     raw = data.get("data") or []
     raw.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
     chosen = raw[:limit]
-    sids = [s.get("id") or "" for s in chosen]
-    summaries = []
     if chosen:
         with ThreadPoolExecutor(max_workers=min(5, len(chosen))) as pool:
-            for s, sid in zip(chosen, sids):
-                messages_future = pool.submit(_session_messages, sid)
-                title_future = pool.submit(session_title, sid, s) if _needs_title(s) else None
-                summaries.append((messages_future, title_future, s))
-            resolved = [
-                (
-                    messages_future.result(),
-                    title_future.result() if title_future is not None
-                    else (s.get("title") or "").strip(),
-                )
-                for messages_future, title_future, s in summaries
+            futures = [
+                pool.submit(session_title, s.get("id") or "", s)
+                if _needs_title(s) else None
+                for s in chosen
+            ]
+            titles = [
+                future.result() if future is not None else (s.get("title") or "").strip()
+                for s, future in zip(chosen, futures)
             ]
     else:
-        resolved = []
+        titles = []
     result = []
-    for s, (messages, title) in zip(chosen, resolved):
+    for s, title in zip(chosen, titles):
         ts = s.get("time") or {}
         sid = s.get("id") or ""
         result.append({
@@ -230,7 +215,6 @@ def list_sessions(limit: int = 20) -> list[dict]:
             "kind": session_kind(sid, s),
             "updated": ts.get("updated"),
             "channel": get_channel(sid).get("channel"),
-            "messages": messages,
         })
     return result
 

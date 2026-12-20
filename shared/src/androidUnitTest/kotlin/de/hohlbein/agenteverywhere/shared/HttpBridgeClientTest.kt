@@ -172,20 +172,6 @@ class HttpBridgeClientTest {
     }
 
     @Test
-    fun sessionsParsesMessagesFromTheListResponse() = withStub(
-        body = """{"sessions":[{"id":"ses_one","title":"Plan","messages":[
-            {"role":"user","text":"Hi","time":1},
-            {"role":"assistant","text":"Hello","time":2,"agent":"work"}
-        ]}]}""",
-    ) { stub ->
-        val sessions = HttpBridgeClient(stub.url).sessions()
-
-        assertEquals(listOf("Hi", "Hello"), sessions[0].messages.map { it.text })
-        assertEquals("work", sessions[0].messages[1].agent)
-        assertEquals(1, stub.requests.size)
-    }
-
-    @Test
     fun invalidJsonMapsToBridgeResponseInsteadOfUnreachable() {
         withStub(body = "{not json") { stub ->
             val client = HttpBridgeClient(stub.url)

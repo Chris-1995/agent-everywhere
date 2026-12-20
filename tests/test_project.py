@@ -881,30 +881,6 @@ class BridgeHttpTest(unittest.TestCase):
             response = sock.recv(4096)
         self.assertIn(b" 400 ", response.split(b"\r\n", 1)[0])
 
-    def test_sessions_include_the_latest_messages(self):
-        sessions = {"data": [
-            {"id": "ses_one", "title": "Named", "agent": "general",
-             "time": {"updated": 100}},
-        ]}
-        history = {"data": [
-            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
-             "content": [{"type": "text", "text": "Hi there"}]},
-            {"id": "msg_u", "type": "user", "time": {"created": 1000},
-             "text": "[context card channel: car]\n\nhello"},
-        ]}
-
-        def run(cmd, **kwargs):
-            payload = history if "/message" in cmd[-1] else sessions
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
-            code, body = self._get("/sessions")
-        self.assertEqual(code, 200)
-        self.assertEqual(body["sessions"][0]["messages"], [
-            {"role": "user", "text": "hello", "time": 1000},
-            {"role": "assistant", "text": "Hi there", "time": 2000},
-        ])
-
     def test_concurrent_decision_answers_are_not_lost(self):
         card = {
             "title": "Two questions",

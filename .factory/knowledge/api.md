@@ -44,9 +44,8 @@ Existing routes:
 
 - `GET /health`
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
-  `channel`, and `messages` (the latest five turns oldest first, context card stripped;
-  histories and the title fallback history are fetched through the same parallel pool
-  with up to 5 workers, no sequential per-session title loop). `kind` is `decision` when an open card exists, `factory` when
+  `channel`. Blank-title history lookups for the title fallback run in a parallel pool
+  with up to 5 workers, no sequential per-session title loop. `kind` is `decision` when an open card exists, `factory` when
   `location.directory` lies under the software-factory workspace
   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
   opencode `agent` name when it is one of `general`, `decision`, `work`, `factory`,
@@ -108,9 +107,6 @@ Existing routes:
   JSON object, bad `Content-Length`) and a non-numeric `limit` on `/sessions` or
   `/history` return 400 instead of closing the connection.
 
-- `GET /sessions` also returns `messages` per session (latest five user/assistant
-  turns, oldest first, context card stripped) fetched in parallel inside the bridge, so
-  clients no longer call `history` once per session for the list.
 - User text returned by `say` and `history` has the internal `[context card ...]` prefix
   stripped; opencode still stores the card in front of the prompt.
 - `say` turns are serialized per session with a non-blocking lock: a second `POST

@@ -236,6 +236,30 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun messagesLoadedFillsOnlyTheMatchingSessionPreview() {
+        val other = Session("ses_two", "Park")
+        val loaded = PhoneSessionsState().loaded(listOf(existing, other))
+        val messages = listOf(Message("assistant", "Latest answer", 2))
+
+        val updated = loaded.messagesLoaded("ses_one", messages)
+
+        assertEquals(messages, updated.sessions!!.first().messages)
+        assertEquals(emptyList(), updated.sessions!!.last().messages)
+        assertEquals(loaded, loaded.messagesLoaded("ses_one", emptyList()))
+    }
+
+    @Test
+    fun reloadKeepsThePreviousPreviewUntilTheHistoryArrives() {
+        val message = Message("assistant", "Latest answer", 2)
+        val loaded = PhoneSessionsState().loaded(listOf(existing))
+            .messagesLoaded("ses_one", listOf(message))
+
+        val reloaded = loaded.loaded(listOf(existing))
+
+        assertEquals(listOf(message), reloaded.find("ses_one")!!.messages)
+    }
+
+    @Test
     fun deleteWaitsForConfirmationAndCanBeCancelled() {
         val loaded = PhoneSessionsState().loaded(listOf(existing))
 

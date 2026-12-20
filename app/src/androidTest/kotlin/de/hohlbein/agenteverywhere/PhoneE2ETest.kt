@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -68,6 +69,8 @@ class PhoneE2ETest {
     @After
     fun tearDown() {
         server.sayGate?.countDown()
+        server.sessionListGate?.countDown()
+        server.historyGate?.countDown()
         scenario?.close()
         scenario = null
         server.stop()
@@ -95,6 +98,7 @@ class PhoneE2ETest {
         waitForTag("session_row_work-1")
         onNodeWithText("Sessions").assertIsDisplayed()
         onNodeWithText("Prepare weekly review").assertIsDisplayed()
+        waitForText("Earlier agent message")
         onNodeWithText("Earlier agent message").assertIsDisplayed()
         onNodeWithContentDescription("work").assertIsDisplayed()
         screenshot("01-session-list")
@@ -176,6 +180,7 @@ class PhoneE2ETest {
 
         launchActivity()
         waitForTag("session_row_markdown-1")
+        waitForText(plain)
         onNodeWithText(plain).assertIsDisplayed()
         assertFalse(hasText("](", substring = true))
         screenshot("15-markdown-preview")
@@ -417,6 +422,57 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun reload_usesContentIndicator_andKeepsStatusPillDistinct() {
+        server.addSession(FakeSession(id = "reload-1", title = "Reload target"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_reload-1")
+        assertFalse(hasTag("sessions_reloading"))
+
+        onNodeWithTag("session_row_reload-1").performClick()
+        waitForTag("chat_input")
+        server.sessionListGate = CountDownLatch(1)
+        onNodeWithTag("chat_back").performClick()
+
+        waitForTag("sessions_reloading")
+        waitForText("Bridge checking")
+        onNodeWithText("Reloading sessions").assertIsDisplayed()
+        onNodeWithText("Bridge checking").assertIsDisplayed()
+        val header = compose.onNodeWithTag("sessions_header").fetchSemanticsNode().boundsInRoot
+        val indicator = compose.onNodeWithTag("sessions_reloading").fetchSemanticsNode().boundsInRoot
+        val newSession = compose.onNodeWithTag("new_session").fetchSemanticsNode().boundsInRoot
+        assertTrue(header.bottom <= indicator.top)
+        assertTrue(indicator.bottom <= newSession.top)
+        val progress = compose.onAllNodes(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+        ).fetchSemanticsNodes()
+        assertEquals(1, progress.size)
+        val progressBounds = progress.single().boundsInRoot
+        assertTrue(header.bottom <= progressBounds.top)
+        assertTrue(progressBounds.bottom <= newSession.top)
+        assertTrue(progress.none { it.boundsInRoot.overlaps(header) })
+        assertTrue(progress.none { it.boundsInRoot.overlaps(newSession) })
+        screenshot("17-sessions-reloading")
+
+        server.sessionListGate?.countDown()
+        waitUntil { !hasTag("sessions_reloading") }
+        waitUntil { !hasText("Bridge checking") }
+        onNodeWithTag("new_session").assertIsDisplayed()
+        screenshot("18-sessions-reloaded")
+    }
+
+    @Test
+    fun bridgeOffline_showsOfflinePillWithoutReloadIndicator() {
+        server.addSession(FakeSession(id = "offline-1", title = "Offline session"))
+        server.stop()
+        launchActivity(vpnConnected = true)
+        waitForText("Bridge offline")
+        onNodeWithText("Bridge offline").assertIsDisplayed()
+        assertFalse(hasTag("sessions_reloading"))
+        onNodeWithText("Retry").assertIsDisplayed()
+        screenshot("19-bridge-offline")
+    }
+
+    @Test
     fun notificationIntent_opensChat_andNewIntentSwitchesToDecision() {
         server.addSession(FakeSession(id = "chat-1", title = "Deep_linked_chat"))
         server.addSession(FakeSession(id = "decision-1", title = "Deep_linked_decision", kind = "decision"))
@@ -453,16 +509,42 @@ class PhoneE2ETest {
         screenshot("14-deep-link-decision")
     }
 
+    @Test
+    fun slowHistory_showsHeaderAndRowsBeforePreviews() {
+        val gate = CountDownLatch(1)
+        server.historyGate = gate
+        server.addSession(
+            FakeSession(
+                id = "slow-1",
+                title = "Slow preview",
+                messages = mutableListOf(FakeMessage("assistant", "Loaded later")),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_slow-1")
+        onNodeWithText("Sessions").assertIsDisplayed()
+        onNodeWithText("Slow preview").assertIsDisplayed()
+        onNodeWithText("No messages yet").assertIsDisplayed()
+        screenshot("17-slow-history-shell")
+
+        gate.countDown()
+        waitForText("Loaded later")
+        onNodeWithText("Loaded later").assertIsDisplayed()
+    }
+
     private fun launchActivity(
         sessionId: String? = null,
         title: String? = null,
         kind: String? = null,
         reuseTask: Boolean = false,
         withBridgeUrl: Boolean = true,
+        vpnConnected: Boolean? = null,
     ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val intent = Intent(context, MainActivity::class.java).apply {
             if (withBridgeUrl) putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
+            if (vpnConnected != null) putExtra(MainActivity.EXTRA_VPN_CONNECTED, vpnConnected)
             if (sessionId != null) putExtra("session_id", sessionId)
             if (title != null) putExtra("session_title", title)
             if (kind != null) putExtra("session_kind", kind)

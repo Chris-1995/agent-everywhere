@@ -52,6 +52,8 @@ internal class FakeBridgeServer {
 
     @Volatile private var running = true
     @Volatile var sayGate: CountDownLatch? = null
+    @Volatile var sessionListGate: CountDownLatch? = null
+    @Volatile var historyGate: CountDownLatch? = null
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
     @Volatile var answerText = "Answer from bridge"
@@ -132,6 +134,7 @@ internal class FakeBridgeServer {
         val method = request.method
         val path = request.path
         if (method == "GET" && path == "/sessions") {
+            sessionListGate?.await(15, TimeUnit.SECONDS)
             if (failNextSessionList) {
                 failNextSessionList = false
                 return status(503, "Bridge unavailable")
@@ -175,6 +178,7 @@ internal class FakeBridgeServer {
     }
 
     private fun history(sessionId: String): Pair<Int, String> {
+        historyGate?.await(15, TimeUnit.SECONDS)
         val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
             ?: return status(404, "Unknown session")
         val messages = JSONArray()
@@ -249,21 +253,11 @@ internal class FakeBridgeServer {
                     session.kind == "decision" -> "general"
                     else -> session.kind
                 }
-                val messages = JSONArray()
-                session.messages.forEach { message ->
-                    messages.put(
-                        JSONObject()
-                            .put("role", message.role)
-                            .put("text", message.text)
-                            .put("time", message.time),
-                    )
-                }
                 array.put(
                     JSONObject()
                         .put("id", session.id)
                         .put("title", session.title)
-                        .put("kind", kind)
-                        .put("messages", messages),
+                        .put("kind", kind),
                 )
             }
         }

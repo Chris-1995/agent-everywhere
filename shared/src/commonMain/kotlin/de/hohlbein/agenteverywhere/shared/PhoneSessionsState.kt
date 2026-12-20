@@ -41,15 +41,37 @@ data class PhoneSessionsState(
             unreachable = false,
         )
 
-    fun loaded(list: List<Session>): PhoneSessionsState = copy(
-        sessions = list,
-        loading = false,
-        loadError = null,
-        createError = null,
-        deleteError = null,
-        loaded = true,
-        unreachable = false,
-    )
+    fun loaded(list: List<Session>): PhoneSessionsState {
+        val previous = sessions.orEmpty().associateBy { it.id }
+        val merged = list.map { session ->
+            val messages = previous[session.id]?.messages
+            if (session.messages.isEmpty() && !messages.isNullOrEmpty()) {
+                session.copy(messages = messages)
+            } else {
+                session
+            }
+        }
+        return copy(
+            sessions = merged,
+            loading = false,
+            loadError = null,
+            createError = null,
+            deleteError = null,
+            loaded = true,
+            unreachable = false,
+        )
+    }
+
+    fun messagesLoaded(sessionId: String, messages: List<Message>): PhoneSessionsState =
+        if (messages.isEmpty()) {
+            this
+        } else {
+            copy(
+                sessions = sessions?.map { session ->
+                    if (session.id == sessionId) session.copy(messages = messages) else session
+                },
+            )
+        }
 
     fun loadFailed(message: String, unreachable: Boolean = false): PhoneSessionsState = copy(
         loading = false,

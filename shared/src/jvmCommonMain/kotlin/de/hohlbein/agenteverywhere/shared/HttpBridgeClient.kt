@@ -25,8 +25,6 @@ class HttpBridgeClient(
                 Session(
                     id = id,
                     title = item.optString("title", ""),
-                    messages = item.optJSONArray("messages")?.let(::parseMessages)
-                        ?: emptyList(),
                     kind = SessionKind.fromWire(optionalString(item, "kind")),
                     page = optionalString(item, "page"),
                 )

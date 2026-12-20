@@ -24,7 +24,12 @@ interface BridgeClient {
     fun say(sessionId: String, text: String): Reply
 
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
-        sessions(limit)
+        sessions(limit).map { session ->
+            session.copy(
+                messages = runCatching { history(session.id, historyLimit) }
+                    .getOrDefault(emptyList()),
+            )
+        }
 
     fun card(sessionId: String): DecisionCard?
 
