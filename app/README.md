@@ -40,7 +40,8 @@ against the same HTTP connection.
 
 - Android first, desktop after (`docs/decisions.md`, E7)
 - Kotlin with Compose Multiplatform (E8)
-- install the package directly, no store (E10)
+- install the package directly, no store (E10); the Android Auto launcher needs the Play
+  internal testing track or a developer head unit (`docs/operations.md`)
 - build on GitHub Actions (E9)
 - one source, two renderers: the phone page and the car list render the same card
   (`docs/decisions.md`, #3)

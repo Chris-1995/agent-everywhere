@@ -191,9 +191,65 @@ Then the APK is reachable at
 `bin/download-link /mnt/oc-storage/agent-everywhere/agent-everywhere.apk` builds the same
 address. Tailscale serves it only in the tailnet, Funnel stays off.
 
-A later release build is prepared in `app/build.gradle.kts` (release build type uses the
-same signing config); the workflow then needs a matching `:app:assembleRelease` step and the
-artifact path `app/build/outputs/apk/release/app-release.apk`.
+The workflow also builds a signed release App Bundle (`:app:bundleRelease`) and uploads it as
+artifact `agent-everywhere-release` (`app/build/outputs/bundle/release/*.aab`). The
+`versionCode` comes from the workflow run: `github.run_number * 1000 + github.run_attempt`.
+The release build type uses the same fixed keystore and is not minified. `targetSdk` and
+`compileSdk` are 36, the API level Google Play requires for new apps since 31 August 2026
+(https://developer.android.com/google/play/requirements/target-sdk); Android Gradle plugin
+8.9.3 with Gradle 8.11.1 carries that. Debug APK builds stay as they are for sideloading.
+
+### Android Auto launcher
+
+Android Auto only lists a templated app (Car App Library) in the car launcher when the
+install is trusted. The "Allow unknown sources" developer option does not apply to apps
+built with the Car App Library; Google documents this at
+https://developer.android.com/training/cars/testing. A sideloaded APK (`adb install` or the
+8446 download) therefore gives no app icon on a normal car head unit; the validator logs
+`Package DENIED; failed all other checks` for `template` / `MESSAGING` apps.
+
+Two paths to the car:
+
+- Play internal testing track (official): upload the signed build for
+  `de.hohlbein.agenteverywhere` to the Play Console with the fixed keystore, add the
+  phone's Google account as tester, install through the Play Store. Templated messaging
+  apps are allowed on internal and closed testing tracks
+  (https://developer.android.com/training/cars/communication/templated-messaging).
+- Developer head unit: AAWireless in developer mode, or the Desktop Head Unit for tests on
+  the computer (see below).
+
+The manifest side is already in place: `car` merges `AgentEverywhereCarAppService`,
+category `androidx.car.app.category.MESSAGING`, `minCarApiLevel` 7 and
+`res/xml/automotive_app_desc.xml` (`notification`, `template`) into the APK.
+
+### Play internal testing track
+
+Official path for the car launcher. The build side is in the repo; creating the Play Console
+account and the app is manual.
+
+1. Play Console account (personal, one-time US$25 registration fee, identity verification):
+   https://play.google.com/console/signup and
+   https://support.google.com/googleplay/android-developer/answer/14659200. The closed-test
+   rule (12 testers, 14 days) applies only to production, not to internal testing
+   (https://support.google.com/googleplay/android-developer/answer/14151465).
+2. Create the app (`de.hohlbein.agenteverywhere`, name Agent Everywhere, free) and add the
+   Android Auto form factor under Advanced settings.
+3. Run the `android` workflow and download artifact `agent-everywhere-release`:
+   `gh run download --repo Chris-1995/agent-everywhere --name agent-everywhere-release --dir ~/agent-everywhere-aab`.
+4. Test and release > Testing > Internal testing: create an email list with the phone's
+   Google account, create a new release, choose Play App Signing (Google-generated app
+   signing key; the fixed keystore is the upload key), upload the `.aab`, add release notes
+   and roll out to internal testing. Internal testing has no car review.
+5. Copy the opt-in link from the Testers tab, open it on the phone signed in with that
+   Google account, join the test and install Agent Everywhere from the Play Store. Remove
+   the old sideloaded install first; the Play build is signed with Google's app signing key.
+6. The Play install counts as a trusted source for Android Auto, so the icon appears in the
+   car launcher. Templated messaging apps may only use internal and closed testing tracks,
+   not open testing or production
+   (https://developer.android.com/training/cars/communication/templated-messaging).
+
+Later uploads need a higher `versionCode`; the workflow derives it from the run number, so
+run the workflow for each upload.
 
 ### State (2026-12-18)
 
