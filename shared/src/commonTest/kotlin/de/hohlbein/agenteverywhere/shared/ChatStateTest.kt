@@ -23,7 +23,12 @@ private class ChatFakeBridgeClient(
         agent: String,
     ): String = "ses_new"
 
-    override fun history(sessionId: String, limit: Int): List<Message> = historyResult()
+    var lastHistoryLimit: Int? = null
+
+    override fun history(sessionId: String, limit: Int): List<Message> {
+        lastHistoryLimit = limit
+        return historyResult()
+    }
 
     override fun say(sessionId: String, text: String): Reply {
         said += text
@@ -150,7 +155,40 @@ class ChatStateTest {
     }
 
     @Test
-    fun keepsOnlyTheLatestFiveMessages() = runBlocking {
+    fun loadsRequestedHistoryLimit() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val state = ChatState(client, "ses_one")
+
+        state.load()
+
+        assertEquals(10, client.lastHistoryLimit)
+        assertEquals(10, CHAT_TURNS)
+    }
+
+    @Test
+    fun loadDropsBlankMessagesBeforeKeepingTheLatestTen() = runBlocking {
+        val history = (1..15).map { index ->
+            if (index % 3 == 0) {
+                Message("assistant", if (index % 2 == 0) "  " else "", index.toLong())
+            } else {
+                Message(if (index % 2 == 0) "assistant" else "user", "message $index", index.toLong())
+            }
+        }
+        val client = ChatFakeBridgeClient(historyResult = { history })
+        val state = ChatState(client, "ses_one")
+
+        state.load()
+
+        assertEquals(
+            listOf(1, 2, 4, 5, 7, 8, 10, 11, 13, 14).map { "message $it" },
+            state.messages!!.map { it.text },
+        )
+    }
+
+    @Test
+    fun keepsOnlyTheLatestTenMessages() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
             sayResult = {
@@ -161,14 +199,20 @@ class ChatStateTest {
         val state = ChatState(client, "ses_one")
         state.load()
 
-        repeat(3) { state.send("msg$it") }
+        repeat(5) { state.send("msg$it") }
 
-        assertEquals(5, state.messages!!.size)
+        assertEquals(10, state.messages!!.size)
         assertEquals(
-            listOf("Answer 0", "msg1", "Answer 1", "msg2", "Answer 2"),
+            listOf(
+                "msg0", "Answer 0", "msg1", "Answer 1", "msg2",
+                "Answer 2", "msg3", "Answer 3", "msg4", "Answer 4",
+            ),
             state.messages!!.map { it.text },
         )
-        assertEquals(listOf(20L, 10L, 20L, 10L, 20L), state.messages!!.map { it.time })
+        assertEquals(
+            listOf(10L, 20L, 10L, 20L, 10L, 20L, 10L, 20L, 10L, 20L),
+            state.messages!!.map { it.time },
+        )
     }
 
     @Test
