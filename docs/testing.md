@@ -46,6 +46,7 @@ Cases in `PhoneE2ETest`:
 | `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title and opens its chat |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
+| `slowHistory_showsHeaderAndRowsBeforePreviews` | With history requests blocked the header and rows show `No messages yet`, then the preview fills in when history returns |
 
 The composer test sets the Android clipboard and triggers `SemanticsActions.PasteText`, then
 checks the text and `SemanticsProperties.TextSelectionRange`; it waits for the activity window
@@ -113,7 +114,7 @@ Findings from that pass:
 | P1 | High | Fixed on this branch | Opening a chat auto-focused the composer and the keyboard panned the window: header and history moved off-screen (semantics bounds `[0,0][0,0]`) and left a blank area. The activity now uses `adjustResize`, the chat applies `safeDrawing` including IME insets, and the emulator test asserts a sent message stays visible while the keyboard is open. |
 | P2 | Medium | Fixed on this branch | In the dark theme the navigation bar stayed light grey with a dark gesture pill. `enableEdgeToEdge` uses transparent system bars with icon appearance derived from the system dark-mode setting; the screens draw their surface behind the bars. |
 | P2 | Medium | Fixed on this branch | Session previews and chat messages showed raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. The shared phone renderer now converts Markdown to plain text in previews and chat messages, keeping previews on one line for ellipsis. |
-| P2 | Medium | Open, [#69](https://github.com/Chris-1995/agent-everywhere/issues/69) | Cold list loading on the phone shows only a full-screen spinner, with no header or status. In the manual pass it took about 13 seconds. `sessionsWithMessages` fetches ten sessions and their last five messages before anything is shown; consider showing the shell/list first or parallelising and caching. |
+| P2 | Medium | Fixed on this branch, [#69](https://github.com/Chris-1995/agent-everywhere/issues/69) | Cold list loading on the phone showed only a full-screen spinner, with no header or status, for about 13 seconds. `sessionsWithMessages` fetched ten sessions and their last five messages before anything was shown. `SessionsFlow` now loads the session list first and fetches each history in parallel, so the list appears after one request and previews fill in as they arrive. |
 | P2 | Medium | Open, [#70](https://github.com/Chris-1995/agent-everywhere/issues/70) | Every session row carries a red `Delete` button. It consumes horizontal space and dominates the list, truncating titles and previews; a row overflow/menu or swipe action should carry the destructive action. |
 | P3 | Low | Open, [#71](https://github.com/Chris-1995/agent-everywhere/issues/71) | The pull-to-refresh indicator overlaps the top of the `+ New Session` row while reloading, and the `Bridge checking` status pill is easy to confuse with the reload spinner. Keep one clear loading indicator in the content area. |
 

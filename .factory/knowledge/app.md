@@ -243,8 +243,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
 ## Phone (Compose Multiplatform)
 
 - Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
-  `session_id` extra is present, otherwise the decision page. `PhoneApp` loads
-  `client.sessionsWithMessages(limit = 10, historyLimit = 5)` like the car; with an empty
+  `session_id` extra is present, otherwise the decision page. `PhoneApp` uses
+  `SessionsFlow`: it loads `client.sessions(limit = 10)` first and publishes the rows, then
+  fetches each session's `client.history(id, limit = 5)` in parallel and fills the preview
+  through `PhoneSessionsState.messagesLoaded` (a failed history leaves the row empty, no
+  load error; a reload invalidates earlier history results by generation). With an empty
   list it immediately calls `client.createSession(title = "", channel = "phone")` (no
   title prompt), with existing sessions the first row is `+ New Session`, and selecting a
   row or a successful creation opens the right screen: a decision-kind session opens
@@ -391,11 +394,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
   `desktop` passes `vpnConnected = true`. The shared screens use the shared design
   tokens, session/status vector icons and chat/decision state.
-- Shared flows in `commonMain`: `SessionsFlow` owns load (including the queued-reload
+- Shared flows in `commonMain`: `SessionsFlow` owns load (sessions first, then parallel
+  histories with the load generation discarding stale responses, plus the queued-reload
   stale-response loop), create (empty-list direct create with channel/device) and
   delete confirmation for both phone and desktop; `DecisionPageFlow` owns card load,
   selection and send, including reachability and failed-send recovery.
-  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths.
+  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths,
+  including sessions visible before gated histories finish and failed histories.
 - The desktop app has the session list (new session, preview, kind icon, reload,
   delete confirmation, empty-list direct create), chat (history, send, waiting spinner,
   errors, ready to retry a failed send), decision page (questions, options, hints,
@@ -434,10 +439,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `app/src/debug/AndroidManifest.xml` allows local cleartext; release ignores the extra.
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
   session rows and delete, delete confirmation, chat input/send/back and decision
-  options/buttons. Nine tests cover list/chat/reply, composer short and long multi-line
+  options/buttons. Ten tests cover list/chat/reply, composer short and long multi-line
   paste with cursor placement, markdown preview/chat, waiting and failed send, decision
-  selection/end, delete cancel/confirm, empty-list creation, list error/retry and
-  notification/deep-link intents. Tests launch the real activity with `ActivityScenario`,
+  selection/end, delete cancel/confirm, empty-list creation, list error/retry,
+  notification/deep-link intents and a gated history that keeps the header/rows visible
+  before previews arrive. Tests launch the real activity with `ActivityScenario`,
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
