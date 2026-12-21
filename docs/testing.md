@@ -239,3 +239,40 @@ UI code is not in this branch. Its UI equivalent is derived: the legacy path fet
 ten histories serially before it can show any row, so its time to the first useful row is
 at least the 5994 ms client time, against 1769 ms for the aggregate UI path (1904 ms until
 all previews). The manual phone pass measured about 13 s to the first useful rows.
+
+## Android Auto emulator job (`car-e2e`)
+
+`.github/workflows/android.yml` has a third job `car-e2e` that runs on every push and
+pull request after `debug` and tests the car UI against Android Auto's Desktop Head Unit
+(DHU) on a GitHub-hosted emulator. The emulator is Pixel 6, API 35,
+`google_apis_playstore`, `x86_64`; the Play image is required because it carries the
+privileged Android Auto stub that receives the sideloaded Android Auto app.
+
+The job downloads the pinned Android Auto 18.2.6646 `x86_64` bundle from APKMirror at
+runtime (`.github/scripts/car-fetch-android-auto.sh`, `apkmirror-dl` pinned to a commit)
+because Google's APK is not in the Android SDK and is not redistributed in this
+repository. It installs the SDK package `extras;google;auto` for the Linux x86_64 DHU
+binary plus `libc++1` and `libc++abi1`, installs the debug app APK from artifact
+`agent-everywhere-debug`, and runs `.github/scripts/android_auto_e2e.py` inside
+`reactivecircus/android-emulator-runner`.
+
+The driver provisions Android Auto through its settings UI with `uiautomator dump`:
+developer mode (Version tapped ten times), Unknown sources, Start head unit server
+(port 5277) and the notification listener grant. It connects the DHU headless
+(`desktop-head-unit --headless`) through `adb emu redir add tcp:5277:5277`, accepts the
+first-connect onboarding on the emulator screen and captures DHU screenshots plus the
+emulator's `logcat` and UI dumps under `build/outputs/car-e2e/` as artifact
+`car-e2e-results`.
+
+Debug builds take the bridge URL from the global setting `ae_debug_bridge_url`
+(`DebugBridge.kt` in `shared/androidMain`); the car `SessionsScreen` uses it when the
+build is debuggable and release builds always keep `DEFAULT_BRIDGE_URL`. The job points
+the setting at `http://127.0.0.1:8765`, runs `.github/scripts/car-fake-bridge.py` on the
+host and uses `adb reverse tcp:8765 tcp:8765`, so the car screen loads deterministic
+sessions without the tailnet bridge.
+
+Limits: the APKMirror step can break when the mirror changes or blocks requests; its
+Android Auto version is pinned so the UI automation and DHU layout stay fixed. The job
+accepts Android Auto's onboarding terms on the throwaway emulator only. A physical
+phone remains the check for MIUI/HyperOS memory management, real head units and Play
+signing.

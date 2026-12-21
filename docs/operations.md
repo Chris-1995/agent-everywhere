@@ -282,3 +282,33 @@ What is set up and what has not run yet:
 python3 -m py_compile bridge.py
 python3 -m unittest discover -s tests -v
 ```
+
+## Android Auto emulator job
+
+`.github/workflows/android.yml` job `car-e2e` runs the Android Auto head-unit path on a
+GitHub-hosted Pixel 6 emulator (API 35, `google_apis_playstore`, `x86_64`) after `debug`.
+The job installs the pinned Android Auto 18.2.6646 x86_64 bundle from APKMirror at
+runtime, the debug app APK from artifact `agent-everywhere-debug`, and Google's Desktop
+Head Unit (`sdkmanager "extras;google;auto"`). It provisions Android Auto through the
+emulator's settings UI (developer mode, Unknown sources, Start head unit server,
+notification listener), connects the headless DHU over port 5277, accepts the onboarding
+screen on the throwaway emulator, and uploads DHU screenshots, UI dumps, `logcat` and the
+fake bridge request log as artifact `car-e2e-results`.
+
+Download the results of a run:
+
+```bash
+gh run download --repo Chris-1995/agent-everywhere --name car-e2e-results --dir ~/car-e2e-results
+```
+
+The job uses `build/outputs/car-e2e/` in the workflow workspace. The fake bridge runs on
+`127.0.0.1:8765`; the emulator reaches it through `adb reverse tcp:8765 tcp:8765`, and
+the debug app reads the override from the global setting `ae_debug_bridge_url`. Release
+builds ignore that setting and keep `DEFAULT_BRIDGE_URL`.
+
+The APKMirror mirror and Android Auto layout can change; the Android Auto release URL and
+`apkmirror-dl` commit are pinned in `.github/scripts/car-fetch-android-auto.sh` and the
+workflow. The job accepts Android Auto's onboarding terms only inside the CI emulator.
+For manual DHU work on a developer computer, see the steps above (SDK package
+`extras;google;auto`, Android Auto developer mode, Start head unit server, `adb forward
+tcp:5277 tcp:5277`, `desktop-head-unit`).

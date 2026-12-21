@@ -126,10 +126,14 @@ class Ui:
         return "\n".join(lines)
 
     def find(self, nodes: list[dict], candidates: list[str]) -> dict | None:
-        lowered = [c.casefold() for c in candidates]
+        wanted = [c.strip().casefold() for c in candidates if c.strip()]
+        for n in nodes:
+            for field in (n["text"], n["desc"]):
+                if field.strip().casefold() in wanted:
+                    return n
         for n in nodes:
             label = f"{n['text']} {n['desc']}".casefold()
-            if any(c in label for c in lowered):
+            if any(c in label for c in wanted):
                 return n
         return None
 
