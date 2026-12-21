@@ -83,7 +83,9 @@ old shape. Turn responses carry `page` on the answer when it contains a URL and 
 `user` object when the prompt does. Deleting a session removes its page file along with
 its channel, card and turn files; a finishing turn monitor records the answer's pages
 only while its turn file still exists, so it cannot recreate the page file after the
-session is deleted.
+session is deleted. A history fetch that was already running when the session was
+deleted bumps a per-session page generation in the delete and drops its remembered
+pages when the generation no longer matches, so it cannot recreate the page file either.
 
 ## Waiting
 

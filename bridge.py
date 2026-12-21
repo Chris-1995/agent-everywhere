@@ -69,6 +69,9 @@ _TITLE_STATE: dict[str, dict] = {}
 # preview after a say, decision or delete landed.
 _HISTORY_CACHE_GEN: dict[str, int] = {}
 _HISTORY_CACHE_LOCK = threading.Lock()
+# Bumped when a session's page file is deleted, so an in-flight history fetch
+# cannot write the file back after the delete.
+_PAGE_GEN: dict[str, int] = {}
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
@@ -523,6 +526,7 @@ def _recent_turns(sid: str, limit: int = 50):
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+    generation = _page_generation(sid)
     while True:
         status, response = session_history(sid, raw_limit, latest=True)
         if status != 200 or not isinstance(response, dict):
@@ -536,7 +540,7 @@ def _recent_turns(sid: str, limit: int = 50):
             while messages and messages[0].get("role") == "assistant":
                 messages.pop(0)
         if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
-            remember_page_entries(sid, pages_from_messages(messages))
+            remember_page_entries(sid, pages_from_messages(messages), generation)
             return 200, response, messages, not truncated
         raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
 
@@ -638,12 +642,13 @@ def _find_history_end(raw: list, after: str, truncated: bool,
 
 
 def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
+    generation = _page_generation(sid)
     status, response = session_history(sid, limit, latest=True)
     if status != 200:
         return status, response, None
     raw = response.get("data") if isinstance(response, dict) else []
     raw = raw if isinstance(raw, list) else []
-    remember_page_entries(sid, pages_from_messages(chat_turns(raw)))
+    remember_page_entries(sid, pages_from_messages(chat_turns(raw)), generation)
     return 200, response, raw
 
 
@@ -895,11 +900,31 @@ def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[d
     return entry, pages
 
 
-def remember_page_entries(sid: str, entries) -> None:
+def _page_generation(sid: str) -> int:
+    with _HISTORY_CACHE_LOCK:
+        return _PAGE_GEN.get(sid, 0)
+
+
+def _delete_pages(sid: str) -> None:
+    """Remove a session's page file and invalidate in-flight history writes."""
+    with _session_lock(sid, "page"):
+        with _HISTORY_CACHE_LOCK:
+            _PAGE_GEN[sid] = _PAGE_GEN.get(sid, 0) + 1
+        try:
+            _page_path(sid).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def remember_page_entries(sid: str, entries, generation: int | None = None) -> None:
     """Keep Lavish URLs found in messages without overwriting stored titles."""
     if not entries:
         return
     with _session_lock(sid, "page"):
+        if generation is not None:
+            with _HISTORY_CACHE_LOCK:
+                if _PAGE_GEN.get(sid, 0) != generation:
+                    return
         stored = get_pages(sid)
         pages = _merge_pages(stored, entries)
         if pages != stored:
@@ -1577,12 +1602,12 @@ class Handler(BaseHTTPRequestHandler):
             status, response = delete_session(parts[1])
             _history_cache_invalidate(parts[1])
             _title_state_forget(parts[1])
-            for path in (_meta_path(parts[1]), _card_path(parts[1]), _turn_path(parts[1]),
-                         _page_path(parts[1])):
+            for path in (_meta_path(parts[1]), _card_path(parts[1]), _turn_path(parts[1])):
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
+            _delete_pages(parts[1])
             return self._send(200 if status < 400 else status, {"deleted": status < 400})
         return self._send(404, {"error": "unknown path"})
 

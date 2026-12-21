@@ -2399,6 +2399,44 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertTrue(body["deleted"])
         self.assertFalse(page_file.exists())
 
+    def test_inflight_history_fetch_does_not_recreate_deleted_pages(self):
+        url = "https://example.test:4387/session/late"
+        started = threading.Event()
+        release = threading.Event()
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if "/message?" in path:
+                started.set()
+                release.wait(5)
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                    {"id": "u1", "type": "user", "text": f"See {url}",
+                     "time": {"created": 100}},
+                ]}), "")
+            if path.startswith("/api/session/"):
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        page_file = Path(self.tmp.name) / "pages" / "ses_x.json"
+        result = {}
+
+        def fetch():
+            result["value"] = self._get("/sessions/ses_x/history?limit=5")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            thread = threading.Thread(target=fetch)
+            thread.start()
+            self.assertTrue(started.wait(5))
+            code, body = self._delete("/sessions/ses_x")
+            self.assertEqual(code, 200)
+            self.assertTrue(body["deleted"])
+            release.set()
+            thread.join(5)
+
+        self.assertEqual(result["value"][0], 200)
+        self.assertFalse(page_file.exists())
+        self.assertEqual(self.bridge.get_pages("ses_x"), [])
+
     def test_history_hash_and_after_paths_remember_pages(self):
         url_hash = "https://example.test:4387/session/hashpage"
         url_after = "https://example.test:4387/session/afterpage"

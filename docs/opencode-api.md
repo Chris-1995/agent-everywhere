@@ -90,7 +90,9 @@ The bridge also accepts direct page registrations at
 `POST /sessions/<id>/page` with `{"url", "title"}` and stores them under
 `STATE/pages/<id>.json` as `url`, `title`, `updated` entries (`updated` in epoch
 milliseconds, matching opencode message times); `GET /sessions` exposes
-`page` (latest URL or `null`) and `pages` (all entries, newest last). See `architecture.md`.
+`page` (latest URL or `null`) and `pages` (all entries, newest last). Deleting a session
+drops its page file; a history fetch still in flight at that moment discards what it
+would have remembered. See `architecture.md`.
 
 ## A call from Python
 
