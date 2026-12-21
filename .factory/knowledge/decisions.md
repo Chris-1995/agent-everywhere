@@ -368,3 +368,8 @@ recognition, no cached answers.
   (Q15 B); notifications stay plain via `markdownToPlainText`. Images/SVGs/interactive
   controls are out of scope; desktop app view is out of scope while shared code stays
   platform-neutral.
+- Car back button (2026-12-21): every car template sets `Action.BACK` as start header
+  action. On the session list the `OnBackPressedCallback` in `SessionsScreen` leaves the
+  car app with `CarContext.finishCarApp()` because `ScreenManager.pop()` is a no-op at
+  the root, and an open delete confirmation is cancelled first; chat and decision keep
+  the default pop back to the list.
