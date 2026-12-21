@@ -72,7 +72,7 @@ class PhoneChatUiTest {
     }
 
     @Test
-    fun chatMessagesRenderMarkdownAsPlainText() = runBlocking {
+    fun chatMessagesKeepMarkdownForTheRenderer() = runBlocking {
         val client = PhoneChatFakeClient(
             historyResult = {
                 listOf(
@@ -92,8 +92,8 @@ class PhoneChatUiTest {
 
         assertEquals(
             listOf(
-                "Is main green?",
-                "Yes, see PR #65 and build.gradle.kts.",
+                "Is `main` green?",
+                "Yes, see [PR #65](https://example.test/pull/65) and `build.gradle.kts`.",
             ),
             ui.messages.map { it.text },
         )

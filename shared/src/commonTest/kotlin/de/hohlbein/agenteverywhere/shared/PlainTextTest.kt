@@ -2,8 +2,6 @@ package de.hohlbein.agenteverywhere.shared
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 class PlainTextTest {
     @Test
@@ -52,26 +50,5 @@ class PlainTextTest {
             "Title\nQuoted line\n• first\n• second\n1. numbered",
             markdownToPlainText("## Title\n> Quoted line\n- first\n* second\n1. numbered\n---"),
         )
-    }
-
-    @Test
-    fun previewIsOneLineAndTrimmed() {
-        val preview = singleLinePreview(
-            "Merged [PR #65](https://example.test/pull/65)\ninto `main`\n\n  and deployed.",
-        )
-
-        assertEquals("Merged PR #65 into main and deployed.", preview)
-        assertFalse(preview.contains('\n'))
-        assertFalse(preview.contains("`"))
-    }
-
-    @Test
-    fun longPreviewStaysReadableAndSingleLine() {
-        val text = "Details: " + "[the long link](https://example.test/long) ".repeat(20)
-        val preview = singleLinePreview(text)
-
-        assertTrue(preview.startsWith("Details: the long link the long link"))
-        assertFalse(preview.contains("]("))
-        assertFalse(preview.contains('\n'))
     }
 }

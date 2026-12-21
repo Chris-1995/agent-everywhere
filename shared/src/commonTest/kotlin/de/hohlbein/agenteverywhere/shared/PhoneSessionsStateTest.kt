@@ -231,8 +231,11 @@ class PhoneSessionsStateTest {
         assertEquals(listOf("ses_decision", "ses_work"), state.sessions!!.map { it.id })
         assertEquals(SessionKind.DECISION, state.sessions!!.first().kind)
         assertEquals(SessionKind.WORK, state.sessions!!.last().kind)
-        assertEquals("Last night works", latestMessagePreview(decision.messages))
-        assertNull(latestMessagePreview(work.messages))
+        assertEquals(
+            "Last night works",
+            markdownInlineText(latestMessagePreviewInlines(decision.messages)!!),
+        )
+        assertNull(latestMessagePreviewInlines(work.messages))
     }
 
     @Test
@@ -363,24 +366,24 @@ class PhoneSessionsStateTest {
             Message("user", "   ", 3),
         )
 
-        assertEquals("Latest answer", latestMessagePreview(messages))
-        assertNull(latestMessagePreview(emptyList()))
+        assertEquals("Latest answer", markdownInlineText(latestMessagePreviewInlines(messages)!!))
+        assertNull(latestMessagePreviewInlines(emptyList()))
     }
 
     @Test
-    fun previewRendersMarkdownAsOnePlainLine() {
+    fun previewInlinesKeepMarkdownFormatting() {
         val messages = listOf(
             Message(
                 "assistant",
-                "Merged [PR #65](https://github.com/Chris-1995/agent-everywhere/pull/65)\n" +
-                    "into `main` with `app/src/main/MainActivity.kt`",
+                "Merged [PR #65](https://example.test/pull/65)\ninto **`main`**",
                 1,
             ),
         )
 
-        assertEquals(
-            "Merged PR #65 into main with app/src/main/MainActivity.kt",
-            latestMessagePreview(messages),
-        )
+        val inlines = latestMessagePreviewInlines(messages)!!
+
+        assertEquals("Merged PR #65 into main", markdownInlineText(inlines))
+        assertTrue(inlines.any { it is MarkdownInline.Link })
+        assertTrue(inlines.any { it is MarkdownInline.Text && it.bold && it.code })
     }
 }

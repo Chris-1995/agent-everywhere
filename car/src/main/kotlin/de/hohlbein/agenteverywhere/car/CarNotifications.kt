@@ -11,6 +11,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.SessionKind
+import de.hohlbein.agenteverywhere.shared.markdownToPlainText
 
 const val REPLY_RESULT_KEY = "reply_text"
 const val EXTRA_SESSION_ID = "session_id"
@@ -125,7 +126,7 @@ fun buildAnswerNotification(
     val timestamp = if (answer.time > 0) answer.time else System.currentTimeMillis()
     val style = NotificationCompat.MessagingStyle(selfPerson)
         .setConversationTitle(title)
-        .addMessage(answer.text, timestamp, agentPerson)
+        .addMessage(markdownToPlainText(answer.text), timestamp, agentPerson)
     val builder = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_notification)
         .setStyle(style)

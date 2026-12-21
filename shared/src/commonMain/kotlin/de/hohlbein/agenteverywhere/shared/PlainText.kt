@@ -17,11 +17,10 @@ private val heading = Regex("""^\s{0,3}#{1,6}\s+""")
 private val quote = Regex("""^\s{0,3}(?:>\s?)+""")
 private val horizontalRule = Regex("""^\s{0,3}(?:[-*_]\s*){3,}$""")
 private val bullet = Regex("""^(\s*)[-*+]\s+""")
-private val whitespace = Regex("""\s+""")
 
 /**
  * Renders Markdown as readable plain text for surfaces without a rich text renderer,
- * such as phone session previews and chat bubbles. Links keep their label, code and
+ * such as notifications and one-line fallbacks. Links keep their label, code and
  * emphasis lose their markers, and fenced code blocks keep their content.
  */
 fun markdownToPlainText(markdown: String): String {
@@ -75,7 +74,3 @@ private fun inlineMarkdown(text: String): String {
 
 private fun linkTarget(raw: String): String =
     raw.trim().substringBefore(' ').trim('<', '>')
-
-/** Plain-text preview on one line, so the session row can ellipsize long previews. */
-fun singleLinePreview(text: String): String =
-    markdownToPlainText(text).replace(whitespace, " ").trim()

@@ -355,3 +355,16 @@ recognition, no cached answers.
   mid-answer, empty messages for `limit=0`). Phone E2E clears `filesDir/chat-cache`
   around each test and covers reopen-from-cache plus a new-tail refresh without duplicates
   and a long cached chat reopening scrolled to its newest message.
+- Shared Markdown renderer (#127, #129, #135, 2026-12-21): chat uses a custom Compose
+  renderer on `org.jetbrains:markdown:0.7.18` (`GFMFlavourDescriptor`) in `shared`, with a
+  pure block/inline model (`MarkdownModel.kt` in commonMain) and token-styled Compose
+  rendering (`AeMarkdown.kt` in jvmCommonMain). Supported blocks: headings, paragraphs,
+  nested lists, blockquotes, inline code/emphasis/strikethrough, fenced code blocks with
+  language label/copy button/horizontal scroll, tables with wrapping cells and horizontal
+  scroll, and links. `phoneChatMessages` no longer strips Markdown, so streaming partial
+  answers render through the same path. Link taps open the shared chooser ("Open in
+  browser" / "Open in app"); phone opens in-app web links in its WebView overlay and other
+  links with `Intent.ACTION_VIEW`. Session previews format inline Markdown on one line
+  (Q15 B); notifications stay plain via `markdownToPlainText`. Images/SVGs/interactive
+  controls are out of scope; desktop app view is out of scope while shared code stays
+  platform-neutral.

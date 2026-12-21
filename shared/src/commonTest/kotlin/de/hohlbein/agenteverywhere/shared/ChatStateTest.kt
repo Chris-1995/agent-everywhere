@@ -273,6 +273,27 @@ class ChatStateTest {
     }
 
     @Test
+    fun partialAnswerKeepsMarkdownForTheRenderer() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        client.onProgress = { text, onPartial ->
+            onPartial("## Plan\n\n- **one**")
+            Reply("## Plan\n\n- **one**\n- two", Message("user", text, 10L), 20L)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        var partialText: String? = null
+        state.send("Question") {
+            if (state.partialAnswer.isNotEmpty()) {
+                partialText = phoneChatUi(state, "").messages.last().text
+            }
+        }
+
+        assertEquals("## Plan\n\n- **one**", partialText)
+    }
+
+    @Test
     fun failedSendClearsThePartialPreview() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },

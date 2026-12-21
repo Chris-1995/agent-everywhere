@@ -8,18 +8,26 @@ import android.content.Intent
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -30,6 +38,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.printToString
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -246,35 +255,125 @@ class PhoneE2ETest {
     }
 
     @Test
-    fun markdown_rendersAsPlainText_inPreviewAndChat() {
-        val plain = "Merged PR #65 into main, changed app/src/main/MainActivity.kt and kept build.gradle.kts."
+    fun markdown_rendersFormatted_inPreviewAndChat() {
+        val codeLine =
+            "val longLine = \"a code line that is wider than the chat bubble and keeps scrolling\""
+        val longCell = "This table cell wraps onto several lines"
+        val paragraph = "Merged with bold, italic and inline code in project docs."
+        val linkParagraph = "Read the changelog for details."
+        val markdown = listOf(
+            "## Release notes",
+            "",
+            "Merged with **bold**, *italic* and `inline code` in [project docs](https://example.test/docs).",
+            "",
+            "- First list item",
+            "- Second list item",
+            "",
+            "> Quoted line",
+            "",
+            "```kotlin",
+            codeLine,
+            "```",
+            "",
+            "| Column A | Column B | Column C | Column D |",
+            "| --- | --- | --- | --- |",
+            "| short | $longCell | b | c |",
+            "",
+            "Read the [changelog](https://example.test/changelog) for details.",
+        ).joinToString("\n")
         server.addSession(
             FakeSession(
                 id = "markdown-1",
                 title = "Markdown preview",
-                messages = mutableListOf(
-                    FakeMessage(
-                        "assistant",
-                        "Merged [PR #65](https://github.com/Chris-1995/agent-everywhere/pull/65) " +
-                            "into `main`, changed `app/src/main/MainActivity.kt` and kept `build.gradle.kts`.",
-                    ),
-                ),
+                messages = mutableListOf(FakeMessage("assistant", markdown)),
             ),
         )
 
         launchActivity()
         waitForTag("session_row_markdown-1")
-        waitForText(plain)
-        onNodeWithText(plain).assertIsDisplayed()
+        waitUntil { hasText("Release notes", substring = true) }
+        assertTrue("preview shows formatted list text", hasText("First list item", substring = true))
         assertFalse(hasText("](", substring = true))
+        assertFalse(hasText("## ", substring = true))
+        assertFalse(hasText("```", substring = true))
+        assertFalse(hasText("`", substring = true))
         screenshot("15-markdown-preview")
 
         onNodeWithTag("session_row_markdown-1").performClick()
         waitForTag("chat_input")
-        waitForText(plain)
-        onNodeWithText(plain).assertIsDisplayed()
-        assertFalse(hasText("`", substring = true))
-        screenshot("16-markdown-chat")
+        waitForTag("markdown_code")
+        waitForTag("markdown_table")
+
+        onNodeWithText("Release notes").performScrollTo().assertIsDisplayed()
+        onNodeWithText(paragraph).performScrollTo().assertIsDisplayed()
+        onNodeWithText("First list item").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Second list item").performScrollTo().assertIsDisplayed()
+        onNodeWithText("Quoted line").performScrollTo().assertIsDisplayed()
+        assertTrue(
+            "bold run uses the bold weight",
+            hasSpanStyle(paragraph, "bold") { it.fontWeight == FontWeight.SemiBold },
+        )
+        assertTrue(
+            "italic run uses italic",
+            hasSpanStyle(paragraph, "italic") { it.fontStyle == FontStyle.Italic },
+        )
+        assertTrue(
+            "inline code uses monospace",
+            hasSpanStyle(paragraph, "inline code") { it.fontFamily == FontFamily.Monospace },
+        )
+        val formatted = annotatedTextOf(paragraph)
+        assertTrue(
+            "link annotation covers its label",
+            formatted.getLinkAnnotations(0, formatted.length).any { range ->
+                val link = range.item
+                link is LinkAnnotation.Clickable &&
+                    link.tag == "https://example.test/docs" &&
+                    formatted.text.substring(range.start, range.end) == "project docs"
+            },
+        )
+
+        onNodeWithText("kotlin").performScrollTo().assertIsDisplayed()
+        val codeScroll = onNodeWithTag("markdown_code").fetchSemanticsNode()
+        val codeRange = codeScroll.config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertTrue("long code line scrolls horizontally", codeRange.maxValue() > 0f)
+        val codeLayout = textLayoutOf(codeLine)
+        assertEquals("long code line stays on one line", 1, codeLayout.lineCount)
+        assertTrue(
+            "long code line is wider than the code viewport",
+            codeLayout.size.width > codeScroll.size.width,
+        )
+        onNodeWithText("Copy").performScrollTo().assertIsDisplayed().performClick()
+        waitForText("Copied")
+        val clipboard = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(codeLine, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+        onNodeWithTag("markdown_table").performScrollTo()
+        val tableNode = onNodeWithTag("markdown_table").fetchSemanticsNode()
+        val tableRange = tableNode.config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertTrue("wide table scrolls horizontally", tableRange.maxValue() > 0f)
+        onNodeWithText(longCell).assertIsDisplayed()
+        assertTrue(
+            "table cell wraps onto several lines",
+            textLayoutOf(longCell).lineCount > 1,
+        )
+        onNodeWithText("Column D").performScrollTo().assertIsDisplayed()
+
+        onNodeWithText(linkParagraph).performScrollTo().assertIsDisplayed()
+        clickTextRange(linkParagraph, "changelog")
+        waitForTag("link_chooser")
+        onNodeWithText("https://example.test/changelog").assertIsDisplayed()
+        onNodeWithTag("link_chooser_browser").assertIsDisplayed().assertIsEnabled()
+        onNodeWithTag("link_chooser_in_app").assertIsDisplayed().assertIsEnabled()
+        screenshot("16-markdown-link-chooser")
+
+        onNodeWithTag("link_chooser_in_app").performClick()
+        waitUntil { !hasTag("link_chooser") }
+        waitForText("Close")
+        onNodeWithText("Close").assertIsDisplayed()
+        screenshot("17-markdown-page-overlay")
+        onNodeWithText("Close").performClick()
+        waitUntil { !hasText("Close") }
     }
 
     @Test
@@ -1116,6 +1215,47 @@ class PhoneE2ETest {
     private fun waitForFontScale(expected: Float) {
         compose.waitUntil(timeoutMillis = 15_000) {
             abs(currentFontScale() - expected) < 0.05f
+        }
+    }
+
+    private fun annotatedTextOf(text: String): AnnotatedString {
+        val node = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
+        return node.config[SemanticsProperties.Text].firstOrNull { it.text == text }
+            ?: throw AssertionError("'$text' missing from semantics text")
+    }
+
+    private fun textLayoutOf(text: String): TextLayoutResult {
+        val node = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
+        val results = mutableListOf<TextLayoutResult>()
+        val action = node.config[SemanticsActions.GetTextLayoutResult].action
+        assertTrue("'$text' has no text layout action", action != null)
+        assertTrue("'$text' layout action failed", action!!.invoke(results))
+        assertTrue("'$text' produced no layout", results.isNotEmpty())
+        return results.first()
+    }
+
+    private fun clickTextRange(text: String, range: String) {
+        compose.waitForIdle()
+        val start = text.indexOf(range)
+        assertTrue("'$text' contains '$range'", start >= 0)
+        val box = textLayoutOf(text).getBoundingBox(start)
+        compose.onNodeWithText(text, useUnmergedTree = true).performTouchInput {
+            click(Offset(box.center.x, box.center.y))
+        }
+        compose.waitForIdle()
+    }
+
+    private fun hasSpanStyle(
+        text: String,
+        substring: String,
+        predicate: (SpanStyle) -> Boolean,
+    ): Boolean {
+        val formatted = annotatedTextOf(text)
+        val start = formatted.text.indexOf(substring)
+        if (start < 0) return false
+        val end = start + substring.length
+        return formatted.spanStyles.any {
+            it.start <= start && it.end >= end && predicate(it.item)
         }
     }
 

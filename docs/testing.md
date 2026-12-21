@@ -21,8 +21,9 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `session_row_<id>`, `session_menu_<id>`, `session_delete_<id>`,
   `session_deleting_<id>`, `delete_dialog`, `delete_title`, `delete_body`,
   `delete_cancel`, `delete_confirm`, `sessions_loading`, `status_bridge`, `status_vpn`,
-  `chat_back`, `chat_input`, `chat_send`, `decision_back`, `decision_option_<question>_<option>`,
-  `decision_send`, `decision_send_end`.
+  `chat_back`, `chat_input`, `chat_send`, `markdown_code`, `markdown_table`,
+  `link_chooser`, `link_chooser_browser`, `link_chooser_in_app`, `decision_back`,
+  `decision_option_<question>_<option>`, `decision_send`, `decision_send_end`.
 - Every test saves a full-screen PNG through `UiAutomation.executeShellCommand` and
   `screencap` in `/data/local/tmp/agenteverywhere-e2e`. In CI the workflow pulls the
   directory with the test XML, Gradle reports and `logcat.txt` as artifact
@@ -52,7 +53,7 @@ Cases in `PhoneE2ETest`:
 | `initialLoad_showsOneSpinner_andKeepsHeader` | Delayed first list response shows exactly one indeterminate spinner, no `sessions_reloading` row, and keeps the `Sessions` header and the `VPN offline` status pill visible |
 | `pullToRefresh_showsContentIndicatorOnlyDuringGesture` | A swipe-down gesture triggers a second `GET /sessions` and shows the `sessions_reloading` content row and one indeterminate spinner until the response arrives |
 | `chat_composer_pastesShortAndLongMultilineText_atCursor` | Short and long multi-line text in the composer stays visible, keeps the cursor after the inserted text (including an insertion in the middle) and enables Send |
-| `markdown_rendersAsPlainText_inPreviewAndChat` | Markdown links, code spans and long text render as plain text in the list preview and chat bubble without raw markers |
+| `markdown_rendersFormatted_inPreviewAndChat` | Markdown headings, lists, quotes, fenced code with Copy, a wrapping horizontally scrolling table and links render formatted in the list preview and chat; tapping a link opens the chooser and "Open in app" opens the in-app page overlay |
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
 | `chat_streamsPartialAnswer_beforeTurnEnds` | Pending turn shows the growing partial text, then the final answer replaces it once with the user message and no duplicate preview |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
@@ -145,13 +146,14 @@ Findings from that pass:
 | P1 | High | Fixed on this branch | The app drew under the status bar (`Sessions` at y=56, `Bridge checking` pill at y=70, decision `Back` at y=84; upper taps hit the status bar). `enableEdgeToEdge` plus `WindowInsets.safeDrawing` on the list, chat and decision screens now reserve the status/nav bars. |
 | P1 | High | Fixed on this branch | Opening a chat auto-focused the composer and the keyboard panned the window: header and history moved off-screen (semantics bounds `[0,0][0,0]`) and left a blank area. The activity now uses `adjustResize`, the chat applies `safeDrawing` including IME insets, and the emulator test asserts a sent message stays visible while the keyboard is open. |
 | P2 | Medium | Fixed on this branch | In the dark theme the navigation bar stayed light grey with a dark gesture pill. `enableEdgeToEdge` uses transparent system bars with icon appearance derived from the system dark-mode setting; the screens draw their surface behind the bars. |
-| P2 | Medium | Fixed on this branch | Session previews and chat messages showed raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. The shared phone renderer now converts Markdown to plain text in previews and chat messages, keeping previews on one line for ellipsis. |
+| P2 | Medium | Fixed on this branch | Session previews and chat messages showed raw Markdown: `[PR #65](https://github.com/...)`, backticks around `main` and code paths. The shared custom renderer now renders Markdown in previews (inline formatting on one line for ellipsis) and chat messages, and only notifications stay plain text (`markdownToPlainText`). |
 | P2 | Medium | Fixed on this branch, [#69](https://github.com/Chris-1995/agent-everywhere/issues/69) | Cold list loading on the phone showed only a full-screen spinner, with no header or status, for about 13 seconds. `sessionsWithMessages` fetched ten sessions and their last five messages before anything was shown. `SessionsFlow` now loads the session list first (`GET /sessions?limit=10`), so the list appears after one request, then requests all previews through the single aggregate request (`GET /sessions?limit=10&history=5`, #78) instead of ten per-session `/history` calls; previews fill in when that aggregate response arrives. |
 | P2 | Medium | Fixed on this branch, [#70](https://github.com/Chris-1995/agent-everywhere/issues/70) | Every session row carried a red `Delete` button that consumed horizontal space and dominated the list, truncating titles and previews. The destructive action now sits in a row overflow menu behind a muted icon; the confirmation dialog is unchanged. |
 | P3 | Low | Fixed on this branch, [#71](https://github.com/Chris-1995/agent-everywhere/issues/71) | The pull-to-refresh overlay indicator overlapped the top of the `+ New Session` row while reloading, and the unlabelled `Bridge checking` status pill was easy to confuse with the reload spinner. The overlay is disabled; reloads show one `Reloading sessions` row in the content flow between the header and the list, and the checking pill carries its own `Bridge checking` label. `reload_usesContentIndicator_andKeepsStatusPillDistinct` asserts the bounds and takes reload/offline screenshots. |
 
 The fixed layout findings are verified by the emulator screenshots and the keyboard-open
-chat test; plain-text Markdown rendering is covered by `markdown_rendersAsPlainText_inPreviewAndChat`;
+chat test; Markdown formatting and the link chooser are covered by
+`markdown_rendersFormatted_inPreviewAndChat`;
 the single loading indicator and distinct status pills are covered by
 `reload_usesContentIndicator_andKeepsStatusPillDistinct` and
 `bridgeOffline_showsOfflinePillWithoutReloadIndicator`. The physical Poco run was stopped

@@ -305,8 +305,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
   the title only when it is non-blank (no `(untitled)` placeholder; blank stays an empty
   title, also in the chat header and the shared delete dialog), the kind icon from
-  `SessionKind.iconRes()` and `latestMessagePreview`
-  (`PhoneSessionsState.kt`, newest non-blank message, otherwise `No messages yet`).
+  `SessionKind.iconRes()` and `latestMessagePreviewInlines`
+  (`PhoneSessionsState.kt`, formatted one-line runs of the newest non-blank message,
+  otherwise `No messages yet`).
   Chat history entries carry the assistant `agent` (`Message.agent`) when opencode
   provides it; `messageSenderLabel` labels assistant turns from the session kind
   (`Factory`, `Work`, `Decision`) then the message agent then `Agent`, and the shared
@@ -378,21 +379,34 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ic_mic.xml` is the mic drawable. Screen
   colours, type, spacing and radii come only from `AeTheme` / `DesignTokens`. The bridge
   does not emit a session `page` yet, so the overlay is ready for that field.
-- Phone Markdown rendering (#68): `shared/PlainText.kt` (`markdownToPlainText`,
-  `singleLinePreview`) converts links to their label, strips inline-code backticks and
-  emphasis markers, removes heading/quote/bullet markers (bullet becomes `• `), drops
-  fenced-code fence lines while keeping code content, and collapses whitespace for the
-  one-line preview. `latestMessagePreview` applies `singleLinePreview` so previews stay
-  one line (row still uses `maxLines = 1` + ellipsis); `phoneChatUi` maps every chat
-  message through `markdownToPlainText` before the shared `AeChatScreen` renders it, so
-  phone and desktop both show plain text; `AeChatScreen` remembers the converted
-  messages per history revision so typing in the composer does not re-parse them. The
-  failed-send restore reads a plain draft holder synced on every input change, not a
-  `rememberUpdatedState`, because a fast HTTP failure otherwise saw the sent text as the
-  draft and duplicated it. The car templates and notifications stay on raw message text. Covered by `commonTest/PlainTextTest.kt`,
-  `PhoneSessionsStateTest.previewRendersMarkdownAsOnePlainLine`,
-  `PhoneChatUiTest.chatMessagesRenderMarkdownAsPlainText` and the phone E2E test
-  `markdown_rendersAsPlainText_inPreviewAndChat`.
+- Phone Markdown rendering (#68, #135): `shared/PlainText.kt` (`markdownToPlainText`)
+  produces plain text (links keep their label, markers drop, fenced code keeps content)
+  for notifications; `buildAnswerNotification` applies it so notifications stay plain.
+  The shared custom renderer now lives in `shared/MarkdownModel.kt` (parser on
+  `org.jetbrains:markdown:0.7.18` with `GFMFlavourDescriptor`) and
+  `shared/src/jvmCommonMain/.../ui/AeMarkdown.kt`: headings, paragraphs, nested
+  ordered/unordered lists, blockquotes, inline code/emphasis/strikethrough, fenced
+  code blocks (language label, copy button, monospace on `surfaceSunken`, horizontal
+  scroll), tables with wrapping cells and horizontal scroll, and links. `AeMarkdown`
+  renders every chat message in `AeChatScreen` (partial streaming answers use the same
+  path because `phoneChatMessages` no longer strips Markdown) and session previews use
+  `latestMessagePreviewInlines` with `AeMarkdownInlineText` so previews keep inline
+  formatting on one line. The parser decodes leaf escapes and entities, keeps ordinary
+  punctuation and unclosed markers literally, keeps unresolved reference-link brackets,
+  emits one newline for a hard break, and keeps GFM task-list markers (`[x]` / `[ ]`)
+  from the list item's `CHECK_BOX` token in the item's first paragraph. Links open
+  `AeLinkChooserDialog` ("Open in browser" / "Open in app"); `PhoneChatScreen` opens
+  in-app web links in its existing `PageOverlay` and other links through
+  `Intent.ACTION_VIEW`; desktop/other callers fall back to `LocalUriHandler`. The
+  failed-send restore still reads a plain draft holder synced on every input change,
+  not a `rememberUpdatedState`, because a fast HTTP failure otherwise saw the sent text
+  as the draft and duplicated it. The car chat templates stay on raw text. Covered by
+  `commonTest/MarkdownModelTest.kt`, `PlainTextTest.kt`,
+  `PhoneSessionsStateTest.previewInlinesKeepMarkdownFormatting`,
+  `PhoneChatUiTest.chatMessagesKeepMarkdownForTheRenderer`,
+  `ChatStateTest.partialAnswerKeepsMarkdownForTheRenderer` and the phone E2E test
+  `markdown_rendersFormatted_inPreviewAndChat`, which checks the preview, rendered
+  spans, code scroll/copy, wrapping/scrolling table cell and link chooser/page overlay.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions, chat and
   decision) and once in a direct `DecisionPage`; updates arrive from the network callback
