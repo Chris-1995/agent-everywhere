@@ -141,8 +141,9 @@ Existing routes:
   that message). Messages without a Lavish URL keep the old shape; turn responses carry
   the same `page` field on the answer and on `user` when present. Extraction uses every
   message returned by a history fetch, not only the visible slice, including
-  `/history/hash` and `/history?after=<hash>` (tail and reset); a cold `GET /sessions`
-  scans each session's latest window once per `updated` timestamp to remember pages (bound:
+  `/history/hash`, `/history?after=<hash>` (tail and reset) and older pages via
+  `/history?before=<cursor>`; a cold `GET /sessions` scans each session's latest window
+  once per `updated` timestamp to remember pages (bound:
   the fetched window, at least 20 raw messages). A finishing turn monitor records the
   answer's pages only when `_update_turn` still finds its turn file, so deleting a session
   with a pending turn does not recreate `pages/<id>.json`. The bridge fetches a bounded raw
@@ -161,7 +162,8 @@ Existing routes:
   call `limit<=200&cursor=<before>` without `order`. Raw pages are consumed whole, a
   leading assistant turn crossing a raw boundary pulls older pages until the turn is
   whole, duplicate raw ids across pages are dropped, and `next`/`has_more` are
-  null/false at the start of the session. `HISTORY_RAW_MAX` is capped at 200 (opencode
+  null/false at the start of the session. Returned messages carry the same `page` field
+  and remember their Lavish URLs under the page generation, like the other history paths. `HISTORY_RAW_MAX` is capped at 200 (opencode
   rejects larger limits). Plain `/history`, `?after=<hash>` and `/history/hash` keep
   their old response shapes.
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body

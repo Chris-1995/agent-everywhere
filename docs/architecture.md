@@ -66,9 +66,10 @@ live in `STATE/pages/<sid>.json` as a list of `url`, `title`, `updated` entries,
 URL moves its entry to the end with the newer timestamp and keeps a stored title.
 
 Extraction scans every message returned by a history fetch, not only the visible preview
-window. That covers the plain `/history` route, `/history/hash` and `/history?after=<hash>`
-(tail and reset windows alike), so a client that refreshes through its chat cache still
-stores the Lavish URLs it sees. A `GET /sessions` load without `history` scans the latest
+window. That covers the plain `/history` route, `/history/hash`, `/history?after=<hash>`
+(tail and reset windows alike) and older pages via `/history?before=<cursor>`, so a client
+that refreshes through its chat cache or scrolls back still stores the Lavish URLs it
+sees. A `GET /sessions` load without `history` scans the latest
 window of each session once (cached by the session's `updated` timestamp), so a cold list
 still reports Lavish URLs from the latest messages; the bound is the fetched window (at
 least the latest 20 raw messages). The preview cache keeps the whole visible window of the

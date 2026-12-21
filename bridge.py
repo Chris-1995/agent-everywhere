@@ -580,6 +580,7 @@ def history_page(sid: str, limit: int = 50, before: str | None = None):
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+    generation = _page_generation(sid)
     cursor = before or None
     raw: list = []
     seen_ids: set[str] = set()
@@ -614,6 +615,7 @@ def history_page(sid: str, limit: int = 50, before: str | None = None):
             cursor = next_cursor
             continue
         break
+    remember_page_entries(sid, pages_from_messages(turns), generation)
     return 200, {"messages": turns, "next": next_cursor,
                  "has_more": next_cursor is not None}
 

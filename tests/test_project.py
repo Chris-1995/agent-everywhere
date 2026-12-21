@@ -2783,6 +2783,52 @@ class BridgeHttpTest(unittest.TestCase):
                 [url_hash, url_after],
             )
 
+    def test_history_before_path_remembers_pages(self):
+        url = "https://example.test:4387/session/olderpage"
+        raw = [
+            {"id": f"u{i}", "type": "user",
+             "text": f"See {url}" if i == 0 else f"q{i}",
+             "time": {"created": 1000 + i * 10}}
+            for i in range(25)
+        ]
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path == "/api/session":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                    {"id": "ses_x", "title": "Probe", "agent": "general",
+                     "time": {"updated": 5000}},
+                ]}), "")
+            query = parse_qs(urlparse(path).query)
+            limit = int(query["limit"][0])
+            cursor = query.get("cursor", [None])[0]
+            offset = int(cursor[1:]) if cursor else 0
+            remaining = raw[:len(raw) - offset] if offset else raw
+            page = list(reversed(remaining[-limit:]))
+            next_offset = offset + len(page)
+            next_cursor = f"c{next_offset}" if next_offset < len(raw) else None
+            body = {"data": page, "cursor": {"next": next_cursor}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history?limit=2&before=")
+            self.assertEqual(code, 200)
+            self.assertNotIn("page", first["messages"][0])
+            self.assertEqual(self.bridge.get_pages("ses_x"), [])
+
+            code, second = self._get(
+                f"/sessions/ses_x/history?limit=2&before={first['next']}")
+            self.assertEqual(code, 200)
+            self.assertEqual(second["messages"][0]["page"], url)
+            self.assertEqual(
+                [p["url"] for p in self.bridge.get_pages("ses_x")], [url])
+
+            code, listing = self._get("/sessions?limit=1")
+            self.assertEqual(code, 200)
+            session = listing["sessions"][0]
+            self.assertEqual(session["page"], url)
+            self.assertEqual([p["url"] for p in session["pages"]], [url])
+
     def test_cold_list_then_history_reuses_first_fetch(self):
         url = "https://example.test:4387/session/window"
         calls = []

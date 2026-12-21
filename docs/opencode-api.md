@@ -83,9 +83,10 @@ trailing punctuation around a URL.
 Message history entries with one carry a `page` field next to `role`, `text`, `time`;
 turn responses carry it on `user` and on the answer when present. Messages without a
 Lavish URL keep their old shape. Extraction uses every message returned by a history
-fetch, including `/history/hash` and `/history?after=<hash>`; a cold `GET /sessions`
-scans the latest window once per session `updated` and caches the whole visible window so
-a later larger `history` limit needs no second call.
+fetch, including `/history/hash`, `/history?after=<hash>` and older pages via
+`/history?before=<cursor>`; a cold `GET /sessions` scans the latest window once per
+session `updated` and caches the whole visible window so a later larger `history` limit
+needs no second call.
 The bridge also accepts direct page registrations at
 `POST /sessions/<id>/page` with `{"url", "title"}` and stores them under
 `STATE/pages/<id>.json` as `url`, `title`, `updated` entries (`updated` in epoch
