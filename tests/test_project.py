@@ -2162,6 +2162,147 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 404)
         self.assertEqual(seen, [])
 
+    def test_page_post_validates_stores_and_updates(self):
+        for payload in (
+            {},
+            {"url": "ftp://example.test:4387/session/abc"},
+            {"url": "https://example.test/session/abc"},
+            {"url": "https://example.test:4387/other/abc"},
+            {"url": "https://example.test:4387/session/"},
+            {"url": "https://example.test:4387/session/abc", "title": 3},
+        ):
+            code, body = self._post_json("/sessions/ses_x/page", payload)
+            self.assertEqual(code, 400, payload)
+            self.assertIn("error", body)
+
+        first = "https://example.test:4387/session/first"
+        second = "https://example.test:4387/session/second"
+        code, body = self._post_json(
+            "/sessions/ses_x/page", {"url": first, "title": "Plan"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["page"], first)
+        self.assertEqual([p["url"] for p in body["pages"]], [first])
+
+        code, body = self._post_json(
+            "/sessions/ses_x/page", {"url": second, "title": "Review"})
+        self.assertEqual(code, 200)
+        self.assertEqual([p["url"] for p in body["pages"]], [first, second])
+
+        code, body = self._post_json(
+            "/sessions/ses_x/page", {"url": first, "title": "Plan v2"})
+        self.assertEqual(code, 200)
+        self.assertEqual([p["url"] for p in body["pages"]], [second, first])
+        updated = next(p for p in body["pages"] if p["url"] == first)
+        self.assertEqual(updated["title"], "Plan v2")
+        self.assertIsInstance(updated["updated"], int)
+        stored = json.loads(
+            (Path(self.tmp.name) / "pages" / "ses_x.json").read_text())
+        self.assertEqual(stored, body["pages"])
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                {"id": "ses_x", "title": "Probe", "agent": "general",
+                 "time": {"updated": 1000}},
+            ]}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, listing = self._get("/sessions?limit=1")
+        self.assertEqual(code, 200)
+        session = listing["sessions"][0]
+        self.assertEqual(session["page"], first)
+        self.assertEqual(session["pages"], body["pages"])
+
+    def test_lavish_urls_extract_from_messages_and_session_overview(self):
+        url_one = "https://example.test:4387/session/one"
+        url_two = "http://192.168.1.5:4387/session/two"
+        raw = [
+            {"type": "user", "text": f"Open {url_one}.",
+             "time": {"created": 100}},
+            {"type": "assistant", "time": {"created": 200},
+             "content": [{"type": "text", "text": f"Done: [{url_two}]("
+                          f"{url_two})"}]},
+            {"type": "user", "text": "plain text", "time": {"created": 300}},
+        ]
+        turns = self.bridge.chat_turns(raw)
+        self.assertEqual(turns[0]["page"], url_one)
+        self.assertEqual(turns[1]["page"], url_two)
+        self.assertNotIn("page", turns[2])
+        self.assertEqual(self.bridge.extract_lavish_urls(
+            f"{url_one} and {url_one}"), [url_one])
+        self.assertIsNone(self.bridge.message_page("https://example.test:4387/x"))
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path == "/api/session":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                    {"id": "ses_x", "title": "Probe", "agent": "general",
+                     "time": {"updated": 1000}},
+                ]}), "")
+            data = list(reversed(raw)) if "order=desc" in path else raw
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": data}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, history = self._get("/sessions/ses_x/history?limit=5")
+            self.assertEqual(code, 200)
+            self.assertEqual(history["messages"][0]["page"], url_one)
+            self.assertEqual(history["messages"][1]["page"], url_two)
+            self.assertNotIn("page", history["messages"][2])
+            code, listing = self._get("/sessions?limit=1&history=5")
+        self.assertEqual(code, 200)
+        session = listing["sessions"][0]
+        self.assertEqual(session["page"], url_two)
+        self.assertEqual([p["url"] for p in session["pages"]], [url_one, url_two])
+
+    def test_say_turn_response_includes_page_fields(self):
+        url_user = "https://example.test:4387/session/user"
+        url_answer = "https://example.test:4387/session/answer"
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                user = {
+                    "id": "msg_u", "type": "user",
+                    "time": {"created": 1000},
+                    "payload": {"text": f"See {url_user}"},
+                }
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user",
+                 "payload": {"text": f"See {url_user}"},
+                 "time": {"created": 1000}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": f"Here: {url_answer}"}]},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions/ses_x/say", {"text": f"See {url_user}"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["page"], url_answer)
+        self.assertEqual(body["user"]["page"], url_user)
+        self.assertEqual(
+            [p["url"] for p in self.bridge.get_pages("ses_x")],
+            [url_user, url_answer],
+        )
+
+    def test_deleting_session_removes_page_entries(self):
+        url = "https://example.test:4387/session/one"
+        code, _ = self._post_json("/sessions/ses_x/page", {"url": url, "title": "Plan"})
+        self.assertEqual(code, 200)
+        page_file = Path(self.tmp.name) / "pages" / "ses_x.json"
+        self.assertTrue(page_file.exists())
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._delete("/sessions/ses_x")
+        self.assertEqual(code, 200)
+        self.assertTrue(body["deleted"])
+        self.assertFalse(page_file.exists())
+
 
 class SessionKindRuleTest(unittest.TestCase):
     def setUp(self):

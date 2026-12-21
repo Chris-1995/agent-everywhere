@@ -41,7 +41,8 @@ knowledge-base question about 30 s.
 
 State lives under `~/.local/share/agent-everywhere/` (override with
 `AGENT_EVERYWHERE_STATE`); one JSON file per session holds the channel card under `meta/`,
-one holds the decision card under `cards/`. New sessions target
+one holds the decision card under `cards/`, and one holds the Lavish page list under
+`pages/`. New sessions target
 `AGENT_EVERYWHERE_SESSION_DIRECTORY` (default `/home/pi/code`; the service unit sets it
 explicitly), sent as `location.directory` on `POST /api/session` so creation does not
 inherit the bridge's working directory. Listing stays global across OpenCode projects.
@@ -50,7 +51,10 @@ Existing routes:
 
 - `GET /health`
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
-  `channel`. Blank-title history lookups for the title fallback run in a parallel pool
+  `channel`, `page` (latest Lavish review URL or `null`) and `pages` (all page entries
+  with `url`, `title`, `updated`). Lavish URLs are extracted from session message text;
+  `POST /sessions/<id>/page` adds or updates a stored entry. Blank-title history lookups
+  for the title fallback run in a parallel pool
   with up to 5 workers, no sequential per-session title loop. `kind` is `decision` when an open card exists, `factory` when
   `location.directory` lies under the software-factory workspace
   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
@@ -118,10 +122,17 @@ Existing routes:
   user message `id` (falling back to the start time, never the whole history). Client
   disconnects during a response are swallowed (`BrokenPipeError`, `ConnectionResetError`),
   and the server `handle_error` ignores them instead of printing a traceback.
-- `DELETE /sessions/<id>`; removes the session and its channel and card files.
+- `POST /sessions/<id>/page` with `{"url", "title"}` validates an `http(s)` Lavish review
+  URL (`:4387/session/<key>`) and stores or updates it under `pages/<id>.json` as a list
+  of `url`, `title`, `updated` entries; an invalid URL returns 400. Returns the latest
+  `page` URL and the `pages` list.
+- `DELETE /sessions/<id>`; removes the session and its channel, card, turn and page files.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
-  entries include `agent` when opencode provides it. The bridge fetches a bounded raw
+  entries include `agent` when opencode provides it, and any message whose text contains
+  a Lavish review URL (`:4387/session/<key>`) gets a `page` URL field (the latest URL in
+  that message). Messages without a Lavish URL keep the old shape; turn responses carry
+  the same `page` field on the answer and on `user` when present. The bridge fetches a bounded raw
   window from `/api/session/<id>/message?order=desc&limit=M` (`M` starts at
   `max(4*N, 20)`, capped at 1000, and doubles only while fewer than N visible messages
   result, dropping a leading assistant fragment if the window starts mid-answer).

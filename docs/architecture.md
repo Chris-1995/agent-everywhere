@@ -53,6 +53,22 @@ a prompt to opencode: the channel's context card, then `Decision: <question labe
 returns 409. `end: true` closes the card after the answer, so `GET /sessions/<id>/card` and
 further decisions return 404.
 
+## Lavish pages
+
+Lavish review pages are attached to sessions and chat messages. A Lavish review URL is an
+`http(s)` URL on port `4387` with a path `/session/<key>`. The bridge extracts such URLs
+from message text (the primary path) and also accepts them directly at
+`POST /sessions/<id>/page` with `{"url", "title"}`; anything else returns 400. Stored pages
+live in `STATE/pages/<sid>.json` as a list of `url`, `title`, `updated` entries, and
+posting an existing URL updates its entry and moves it to the end.
+
+`GET /sessions` returns `page` (the latest URL or `null`) and `pages` (all stored and
+extracted entries) per session. Chat messages whose text contains a Lavish URL carry an
+extra `page` field next to `role`, `text` and `time`; messages without one keep their
+old shape. Turn responses carry `page` on the answer when it contains a URL and on the
+`user` object when the prompt does. Deleting a session removes its page file along with
+its channel, card and turn files.
+
 ## Waiting
 
 Measured on the Pi: a short answer without tools 3.3 seconds, an answer with two looks at

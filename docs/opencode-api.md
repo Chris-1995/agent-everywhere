@@ -76,6 +76,15 @@ set and still deliver no answer if the run was not triggered.
 **`opencode run` is not a path for speech.** Measured: 43.7 seconds total with 3.3 seconds
 of model time. The rest is process start, plugins, MCP servers, session management.
 
+**Lavish review URLs live in message text.** The bridge extracts `http(s)` URLs on port
+4387 with path `/session/<key>` from user and assistant messages and from turn answers.
+Message history entries with one carry a `page` field next to `role`, `text`, `time`;
+turn responses carry it on `user` and on the answer when present. Messages without a
+Lavish URL keep their old shape. The bridge also accepts direct page registrations at
+`POST /sessions/<id>/page` with `{"url", "title"}` and stores them under
+`STATE/pages/<id>.json` as `url`, `title`, `updated` entries; `GET /sessions` exposes
+`page` (latest URL or `null`) and `pages` (all entries). See `architecture.md`.
+
 ## A call from Python
 
 ```python
