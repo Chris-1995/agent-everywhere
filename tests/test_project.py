@@ -500,6 +500,52 @@ class BridgeHttpTest(unittest.TestCase):
         ]})
         self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=desc&limit=200")
 
+    def test_history_requests_stay_within_opencode_message_limit(self):
+        messages = [
+            {"id": f"msg_{index}", "type": "user",
+             "payload": {"text": f"message {index}"},
+             "time": {"created": 1000 + index}}
+            for index in range(300)
+        ]
+        seen = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            seen.append(path)
+            limit = int(path.split("limit=")[1].split("&")[0])
+            if limit > self.bridge.OPENCODE_MESSAGE_LIMIT_MAX:
+                return subprocess.CompletedProcess(
+                    cmd, 1,
+                    '{"_tag":"InvalidRequestError","message":"Expected a value less '
+                    'than or equal to 200\\n  at [\\"limit\\"]","kind":"Query"}',
+                    "HTTP 400 Bad Request\n")
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": list(reversed(messages[-limit:]))}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, history = self._get("/sessions/ses_x/history?limit=100")
+            self.assertEqual(code, 200)
+            self.assertEqual(len(history["messages"]), 100)
+            self.assertEqual(history["messages"][-1]["text"], "message 299")
+
+            code, first = self._get("/sessions/ses_x/history/hash")
+            self.assertEqual(code, 200)
+            hash_one = first["hash"]
+
+            code, first_load = self._get("/sessions/ses_x/history?limit=100&after=")
+            self.assertEqual(code, 200)
+            self.assertTrue(first_load["reset"])
+            self.assertEqual(first_load["hash"], hash_one)
+
+            code, unchanged = self._get(
+                f"/sessions/ses_x/history?limit=100&after={hash_one}")
+            self.assertEqual(code, 200)
+            self.assertFalse(unchanged["changed"])
+
+        limits = [int(path.split("limit=")[1].split("&")[0]) for path in seen]
+        self.assertTrue(limits)
+        self.assertLessEqual(max(limits), 200)
+
     def test_history_omits_missing_assistant_agent(self):
         history = {"data": [
             {"id": "msg_a", "type": "assistant", "time": {"created": 2000},

@@ -43,12 +43,15 @@ FACTORY_WORKSPACES = os.environ.get("SOFTWARE_FACTORY_WORKSPACES", "/mnt/oc-stor
 TIMEOUT = 30
 WAIT_TIMEOUT = 120
 HISTORY_WORKERS = 16
+# opencode rejects message requests with limit > 200:
+# InvalidRequestError "Expected a value less than or equal to 200 at [\"limit\"]".
+OPENCODE_MESSAGE_LIMIT_MAX = 200
 # Window used for history hashes and after-hash tail detection.
-HISTORY_HASH_LIMIT = 1000
+HISTORY_HASH_LIMIT = 100
 # Extra raw messages fetched on after-hash requests so the previous fixed
 # window can still be matched after new messages pushed it back.
-HISTORY_HASH_LOOKBACK = 1000
-HISTORY_HASH_FETCH = HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK
+HISTORY_HASH_LOOKBACK = 100
+HISTORY_HASH_FETCH = min(HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK, OPENCODE_MESSAGE_LIMIT_MAX)
 
 # Per-session message previews keyed by (session updated, limit). The updated
 # timestamp comes from opencode itself, so a new turn makes the key miss.
@@ -461,6 +464,7 @@ def delete_session(sid: str) -> tuple[int, dict]:
 
 def session_history(sid: str, limit: int = 50, latest: bool = False) -> tuple[int, dict | list | str]:
     order = "desc" if latest else "asc"
+    limit = min(limit, OPENCODE_MESSAGE_LIMIT_MAX)
     status, response = _api("GET", f"/api/session/{sid}/message?order={order}&limit={limit}")
     if latest and isinstance(response, dict) and isinstance(response.get("data"), list):
         response = {**response, "data": list(reversed(response["data"]))}
@@ -469,7 +473,7 @@ def session_history(sid: str, limit: int = 50, latest: bool = False) -> tuple[in
 
 HISTORY_OVERFETCH = 4
 HISTORY_RAW_MIN = 20
-HISTORY_RAW_MAX = 1000
+HISTORY_RAW_MAX = OPENCODE_MESSAGE_LIMIT_MAX
 
 
 def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
