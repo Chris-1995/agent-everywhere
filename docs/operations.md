@@ -285,7 +285,7 @@ python3 -m unittest discover -s tests -v
 
 ## Android Auto emulator job
 
-`.github/workflows/android.yml` job `car-e2e` runs the Android Auto head-unit path on a
+`.github/workflows/android-auto.yml` job `car-e2e` runs the Android Auto head-unit path on a
 GitHub-hosted Pixel 6 emulator (API 35, `google_apis_playstore`, `x86_64`) after `debug`.
 The job installs the pinned Android Auto 18.2.6646 x86_64 bundle from APKMirror at
 runtime, the debug app APK from artifact `agent-everywhere-debug`, and Google's Desktop

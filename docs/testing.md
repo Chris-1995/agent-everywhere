@@ -242,8 +242,8 @@ all previews). The manual phone pass measured about 13 s to the first useful row
 
 ## Android Auto emulator job (`car-e2e`)
 
-`.github/workflows/android.yml` has a third job `car-e2e` that runs on every push and
-pull request after `debug` and tests the car UI against Android Auto's Desktop Head Unit
+`.github/workflows/android-auto.yml` is a separate workflow that runs on every push,
+pull request and manual dispatch, alongside the unchanged Android/phone workflow and tests the car UI against Android Auto's Desktop Head Unit
 (DHU) on a GitHub-hosted emulator. The emulator is Pixel 6, API 35,
 `google_apis_playstore`, `x86_64`; the Play image is required because it carries the
 privileged Android Auto stub that receives the sideloaded Android Auto app.

@@ -627,8 +627,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Gradle config notes: app manifest uses built-in theme, no launcher icon resources; car
   library manifest merges the `CarAppService`, category MESSAGING, minCarApiLevel 7 and
   `res/xml/automotive_app_desc.xml` into the phone APK.
-- Android Auto emulator job (`car-e2e`, 2026-12-21): `.github/workflows/android.yml` runs
-  `car-e2e` after `debug` on Pixel 6 API 35 `google_apis_playstore` x86_64. It downloads
+- Android Auto emulator job (`car-e2e`, 2026-12-21): `.github/workflows/android-auto.yml` is a separate workflow with
+  `build-debug-apk` and `car-e2e` on Pixel 6 API 35 `google_apis_playstore` x86_64. It downloads
   the pinned Android Auto 18.2.6646 `x86_64` bundle from APKMirror at runtime
   (`.github/scripts/car-fetch-android-auto.sh`, `apkmirror-dl` pinned commit), installs
   `extras;google;auto` plus `libc++1`/`libc++abi1`, and runs
