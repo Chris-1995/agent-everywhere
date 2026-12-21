@@ -625,8 +625,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   app, Android Auto form factor, Play App Signing, internal testing email list, opt-in
   link, install from Play Store) are in `docs/operations.md`.
 - Gradle config notes: app manifest uses built-in theme, no launcher icon resources; car
-  library manifest merges the `CarAppService`, category MESSAGING, minCarApiLevel 7 and
-  `res/xml/automotive_app_desc.xml` into the phone APK.
+  library manifest merges the `CarAppService`, category MESSAGING, application meta-data
+  `androidx.car.app.minCarApiLevel=7` and `res/xml/automotive_app_desc.xml` into the
+  phone APK. `minCarApiLevel` must be `<application>` meta-data, not `<service>`
+  meta-data: otherwise `CarAppService.getAppInfo()` throws
+  `IllegalArgumentException: Min API level not declared in manifest` when Android Auto
+  binds and the host shows "unexpected error" (fixed 2026-12-21, issue #130).
 - Android Auto emulator job (`car-e2e`, 2026-12-21): `.github/workflows/android-auto.yml` is a separate workflow with
   `build-debug-apk` and `car-e2e` on Pixel 6 API 35 `google_apis_playstore` x86_64. It downloads
   the pinned Android Auto 18.2.6646 `x86_64` bundle from APKMirror at runtime
