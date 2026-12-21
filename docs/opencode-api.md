@@ -76,6 +76,25 @@ set and still deliver no answer if the run was not triggered.
 **`opencode run` is not a path for speech.** Measured: 43.7 seconds total with 3.3 seconds
 of model time. The rest is process start, plugins, MCP servers, session management.
 
+**Lavish review URLs live in message text.** The bridge extracts `http(s)` URLs on port
+4387 with path `/session/<key>` (key letters, digits and hyphens) from user and assistant
+messages and from turn answers, ignoring Markdown backticks, asterisks, underscores and
+trailing punctuation around a URL.
+Message history entries with one carry a `page` field next to `role`, `text`, `time`;
+turn responses carry it on `user` and on the answer when present. Messages without a
+Lavish URL keep their old shape. Extraction uses every message returned by a history
+fetch, including `/history/hash`, `/history?after=<hash>` and older pages via
+`/history?before=<cursor>`; a cold `GET /sessions` scans the latest window once per
+session `updated` and caches the whole visible window so a later larger `history` limit
+needs no second call.
+The bridge also accepts direct page registrations at
+`POST /sessions/<id>/page` with `{"url", "title"}` and stores them under
+`STATE/pages/<id>.json` as `url`, `title`, `updated` entries (`updated` in epoch
+milliseconds, matching opencode message times); `GET /sessions` exposes
+`page` (latest URL or `null`) and `pages` (all entries, newest last). Deleting a session
+drops its page file; a history fetch, a `say` prompt or its turn monitor that was still
+in flight at that moment discards what it would have remembered. See `architecture.md`.
+
 ## A call from Python
 
 ```python
