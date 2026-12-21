@@ -66,17 +66,24 @@ live in `STATE/pages/<sid>.json` as a list of `url`, `title`, `updated` entries,
 URL moves its entry to the end with the newer timestamp and keeps a stored title.
 
 Extraction scans every message returned by a history fetch, not only the visible preview
-window. A `GET /sessions` load without `history` scans the latest window of each session
-once (cached by the session's `updated` timestamp), so a cold list still reports Lavish
-URLs from the latest messages; the bound is the fetched window (at least the latest 20 raw
-messages).
+window. That covers the plain `/history` route, `/history/hash` and `/history?after=<hash>`
+(tail and reset windows alike), so a client that refreshes through its chat cache still
+stores the Lavish URLs it sees. A `GET /sessions` load without `history` scans the latest
+window of each session once (cached by the session's `updated` timestamp), so a cold list
+still reports Lavish URLs from the latest messages; the bound is the fetched window (at
+least the latest 20 raw messages). The preview cache keeps the whole visible window of the
+fetch, so the phone's two-step list (`GET /sessions` followed by
+`GET /sessions?limit=10&history=5`) reuses that fetch instead of calling opencode per
+session a second time.
 
 `GET /sessions` returns `page` (the latest URL or `null`) and `pages` (all stored and
 extracted entries, newest last) per session. Chat messages whose text contains a Lavish URL carry an
 extra `page` field next to `role`, `text` and `time`; messages without one keep their
 old shape. Turn responses carry `page` on the answer when it contains a URL and on the
 `user` object when the prompt does. Deleting a session removes its page file along with
-its channel, card and turn files.
+its channel, card and turn files; a finishing turn monitor records the answer's pages
+only while its turn file still exists, so it cannot recreate the page file after the
+session is deleted.
 
 ## Waiting
 
@@ -103,8 +110,9 @@ software-factory workspace, otherwise the opencode agent name when it is one of
 
 With `GET /sessions?limit=10&history=5` the bridge includes each session's latest five
 messages in the same response. It fetches them concurrently (up to 16 opencode calls) and
-caches the preview by the session's opencode `updated` timestamp, so warm loads skip the
-history calls. Blank or generic titles are derived from the first user line in the same
+caches the preview by the session's opencode `updated` timestamp, holding the whole visible
+window of the fetch, so warm loads and a following larger `history` limit skip the history
+calls. Blank or generic titles are derived from the first user line in the same
 concurrent pool and cached by `updated` too, so they add no serial calls to the list load.
 When a blank session gets a content title, the bridge writes it back to opencode with
 `PATCH /api/session/<id>` (`{"title": ...}`), once: before patching it reads the session

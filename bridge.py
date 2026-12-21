@@ -57,7 +57,7 @@ HISTORY_HASH_FETCH = min(HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK, OPENCODE_ME
 
 # Per-session message previews keyed by (session updated, limit). The updated
 # timestamp comes from opencode itself, so a new turn makes the key miss.
-_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = {}
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict], bool]] = {}
 # Derived titles for blank/generic opencode titles, keyed by session updated.
 _TITLE_CACHE: dict[str, tuple[int, str]] = {}
 # Title state for blank/generic opencode titles, keyed by session id:
@@ -363,12 +363,19 @@ def list_sessions(limit: int = 20) -> list[dict]:
     return result
 
 
-def _history_cache_get(sid: str, key: tuple[int, int]) -> tuple[list[dict] | None, int]:
+def _history_cache_get(
+    sid: str, updated: int, limit: int,
+) -> tuple[list[dict] | None, int]:
+    """Cached messages for `updated` when they cover `limit` or the full history."""
     with _HISTORY_CACHE_LOCK:
         generation = _HISTORY_CACHE_GEN.get(sid, 0)
         cached = _HISTORY_CACHE.get(sid)
-        if cached is not None and cached[0] == key:
-            return cached[1], generation
+        if cached is not None and cached[0][0] == updated:
+            cached_limit = cached[0][1]
+            messages = cached[1]
+            complete = bool(cached[2]) if len(cached) > 2 else False
+            if cached_limit >= limit or complete or len(messages) >= limit:
+                return messages, generation
     return None, generation
 
 
@@ -377,6 +384,7 @@ def _history_cache_set(
     key: tuple[int, int],
     messages: list[dict],
     generation: int,
+    complete: bool = False,
 ) -> None:
     with _HISTORY_CACHE_LOCK:
         if _HISTORY_CACHE_GEN.get(sid, 0) != generation:
@@ -384,7 +392,11 @@ def _history_cache_set(
         cached = _HISTORY_CACHE.get(sid)
         if cached is not None and cached[0][0] > key[0]:
             return
-        _HISTORY_CACHE[sid] = (key, messages)
+        if cached is not None and cached[0][0] == key[0]:
+            old_complete = bool(cached[2]) if len(cached) > 2 else False
+            if not complete and (old_complete or len(cached[1]) >= len(messages)):
+                return
+        _HISTORY_CACHE[sid] = (key, messages, complete)
 
 
 def _history_cache_invalidate(sid: str) -> None:
@@ -405,25 +417,27 @@ def _history_cache_prune(ids: set[str]) -> None:
 
 
 def session_messages(sid: str, updated, limit: int) -> list[dict]:
-    """Latest `limit` messages of a session for the list preview; cached by updated."""
+    """Latest `limit` messages of a session for the list preview; cached by updated.
+
+    The cache holds the whole visible window of the fetch, so a later list
+    request with a larger `history` limit reuses it instead of fetching again.
+    """
     key = None
     generation = 0
     if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
         key = (updated, limit)
-        cached, generation = _history_cache_get(sid, key)
+        cached, generation = _history_cache_get(sid, updated, limit)
         if cached is not None:
-            return cached
+            return cached[-max(1, limit):]
     try:
-        status, response = recent_messages(sid, limit)
-        if status != 200 or not isinstance(response, dict):
+        status, response, messages, complete = _recent_turns(sid, limit)
+        if status != 200:
             return []
-        messages = response.get("messages")
-        messages = messages if isinstance(messages, list) else []
     except Exception:
         return []
     if key is not None:
-        _history_cache_set(sid, key, messages, generation)
-    return messages
+        _history_cache_set(sid, key, messages, generation, complete)
+    return messages[-max(1, limit):]
 
 
 def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
@@ -499,19 +513,20 @@ HISTORY_RAW_MIN = 20
 HISTORY_RAW_MAX = OPENCODE_MESSAGE_LIMIT_MAX
 
 
-def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
-    """Latest `limit` visible chat messages, oldest first.
+def _recent_turns(sid: str, limit: int = 50):
+    """Visible messages of one bounded raw window, oldest first.
 
-    opencode counts raw history entries, including blank assistant steps and idle
-    messages, so fetch a bounded window and grow it only while fewer visible
-    messages than requested were found.
+    Returns `(status, response, messages, complete)`. `messages` is the whole
+    visible window, not cut to `limit`, so callers can cache it and serve a
+    later larger limit from the same fetch. `complete` is true when the raw
+    window was not truncated, so `messages` is the session's full history.
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
     while True:
         status, response = session_history(sid, raw_limit, latest=True)
         if status != 200 or not isinstance(response, dict):
-            return status, response
+            return status, response, [], False
         raw = response.get("data")
         raw = raw if isinstance(raw, list) else []
         truncated = len(raw) >= raw_limit
@@ -521,10 +536,22 @@ def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
             while messages and messages[0].get("role") == "assistant":
                 messages.pop(0)
         if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
-            visible = messages[-wanted:]
             remember_page_entries(sid, pages_from_messages(messages))
-            return 200, {"messages": visible}
+            return 200, response, messages, not truncated
         raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
+
+
+def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
+    """Latest `limit` visible chat messages, oldest first.
+
+    opencode counts raw history entries, including blank assistant steps and idle
+    messages, so fetch a bounded window and grow it only while fewer visible
+    messages than requested were found.
+    """
+    status, response, messages, _ = _recent_turns(sid, limit)
+    if status != 200:
+        return status, response
+    return 200, {"messages": messages[-max(1, limit):]}
 
 
 def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
@@ -615,7 +642,9 @@ def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
     if status != 200:
         return status, response, None
     raw = response.get("data") if isinstance(response, dict) else []
-    return 200, response, raw if isinstance(raw, list) else []
+    raw = raw if isinstance(raw, list) else []
+    remember_page_entries(sid, pages_from_messages(chat_turns(raw)))
+    return 200, response, raw
 
 
 def _is_assistant(msg) -> bool:
@@ -1074,15 +1103,17 @@ def set_turn(sid: str, turn: dict) -> dict:
 
 
 def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
-                 **fields) -> None:
+                 **fields) -> bool:
+    """Update a stored turn; False when it was deleted or belongs to another turn."""
     with _TURN_LOCK:
         turn = _read_turn(sid)
         if not turn or turn.get("id") != turn_id:
-            return
+            return False
         if only_state is not None and turn.get("state") != only_state:
-            return
+            return False
         turn.update(fields)
         _write_turn(sid, turn)
+        return True
 
 
 def _monitor_turn(sid: str, turn_id: str, user_time,
@@ -1135,9 +1166,10 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
         if failure:
             _update_turn(sid, turn_id, state="failed", error=failure, partial="")
             return
-        remember_pages(sid, extract_lavish_urls(answer), answer_time)
-        _update_turn(sid, turn_id, state="done", answer=answer,
-                     time=answer_time or 0, error=None, partial="")
+        if _update_turn(sid, turn_id, state="done", answer=answer,
+                        time=answer_time or 0, error=None, partial=""):
+            # Only record pages while the turn (and its session file) still exists.
+            remember_pages(sid, extract_lavish_urls(answer), answer_time)
     except Exception as exc:
         stop_partial.set()
         _update_turn(sid, turn_id, state="failed",

@@ -79,7 +79,10 @@ Existing routes:
   Optional `history=K` (default 0, non-numeric returns 400) adds `messages` (latest K
   oldest-first) to every item. The bridge fetches those histories concurrently (up to 16
   workers) and caches each preview in memory keyed by the session's opencode `updated`
-  timestamp and `K`; `say`, `decision` and `delete` invalidate the session entry, a late
+  timestamp and `K`; the cache stores the whole visible window of the fetch (plus a
+  complete flag when the raw window was not truncated) and serves larger `K` from it, so
+  the cold-list scan and the phone's following `history=5` make one history call per
+  session; `say`, `decision` and `delete` invalidate the session entry, a late
   older/invalidated fetch is ignored, and the cache is pruned to the sessions in the
   current list. Measured on the Pi with
   `python3 tools/session_load_timing.py` (mocked 0.47 s opencode call, 10 sessions,
@@ -137,9 +140,12 @@ Existing routes:
   and trailing punctuation ignored) gets a `page` URL field (the latest URL in
   that message). Messages without a Lavish URL keep the old shape; turn responses carry
   the same `page` field on the answer and on `user` when present. Extraction uses every
-  message returned by a history fetch, not only the visible slice; a cold `GET /sessions`
+  message returned by a history fetch, not only the visible slice, including
+  `/history/hash` and `/history?after=<hash>` (tail and reset); a cold `GET /sessions`
   scans each session's latest window once per `updated` timestamp to remember pages (bound:
-  the fetched window, at least 20 raw messages). The bridge fetches a bounded raw
+  the fetched window, at least 20 raw messages). A finishing turn monitor records the
+  answer's pages only when `_update_turn` still finds its turn file, so deleting a session
+  with a pending turn does not recreate `pages/<id>.json`. The bridge fetches a bounded raw
   window from `/api/session/<id>/message?order=desc&limit=M` (`M` starts at
   `max(4*N, 20)`, capped at 200, and doubles only while fewer than N visible messages
   result, dropping a leading assistant fragment if the window starts mid-answer).
