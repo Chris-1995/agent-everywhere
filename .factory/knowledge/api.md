@@ -30,6 +30,17 @@ Runs on `127.0.0.1:49374`. `/api/...` needs a login; `opencode api` carries it a
 - `time.busy` is an epoch-ms timestamp of the last run's start, never cleared. Use `wait`,
   `time.idle` or the idle message instead.
 - `opencode run` takes about 40 s to start; not a path for speech.
+- `GET /api/model?location[directory]=<dir>&types=chat` lists the chat models for that
+  project (0.7 s; 407 on 2026-12-21 for `/home/pi/code`, 405 active and 2 beta). Without
+  `location` it answers for the server's working directory and can be empty. Each entry
+  has `id`, `providerID`, `name`, `variants` (`{"id","settings"}[]`) and `enabled`.
+  `GET /api/model/default?location[directory]=<dir>` returns the default `Model.Info`.
+- Session model: `GET /api/session/<id>` carries `model` as
+  `{"id","providerID","variant"}` or `null`; there is no `GET /api/session/<id>/model`.
+  `POST /api/session/<id>/model` with `{"model":{"id","providerID","variant"}}` returns
+  204 and stores variant `"default"` when it is omitted. Missing `providerID` returns
+  400, but opencode accepts and stores an unknown model id or variant id, so the bridge
+  validates against the model list.
 - The CLI writes its status line (`HTTP 404 Not Found`) to stderr; a client must read stderr
   and the exit code. Issue #7 fixes this in the bridge.
 
@@ -49,6 +60,23 @@ inherit the bridge's working directory. Listing stays global across OpenCode pro
 Existing routes:
 
 - `GET /health`
+- `GET /models` returns `{"models":[{"id","providerID","name","variants","enabled",...}]}`
+  for `SESSION_DIRECTORY` from opencode `GET /api/model?location[directory]=...&types=chat`,
+  chat entries only, `variants` as the list of variant ids and `capabilities` when
+  present. The list is cached in memory per directory for `MODEL_CACHE_TTL` (60 s) and
+  errors are not cached; an unreachable `opencode` binary or `OSError` maps to 503 with
+  an `error` text, opencode errors keep their status.
+- `GET /sessions/<id>/model` reads `GET /api/session/<id>` and returns the flat
+  `{"id","providerID","variant"}`. A `model: null` falls back to
+  `GET /api/model/default` for the session's location directory, using
+  `experimental.defaultVariant` or `"default"`. Opencode errors keep their status with
+  `error` text.
+- `POST /sessions/<id>/model` takes `{"model":{"id","providerID","variant"}}` (`variant`
+  optional string), validates the body shape (400), checks the model exists in the cached
+  chat list for `SESSION_DIRECTORY` and that the variant is `"default"` or one of the
+  model's variants (400 for unknown model or variant), proxies `POST
+  /api/session/<id>/model` and returns 200 with the flat model ref (`variant` `"default"`
+  when omitted). Opencode errors keep their status with `error` text.
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
   `channel`. Blank-title history lookups for the title fallback run in a parallel pool
   with up to 5 workers, no sequential per-session title loop. `kind` is `decision` when an open card exists, `factory` when

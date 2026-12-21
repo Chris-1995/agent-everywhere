@@ -16,6 +16,9 @@ The command `opencode api` brings the login along and is the way the bridge uses
 | `POST /api/session/<id>/generate` | produce an answer, `{"prompt"}`, blocks | 71 s (!) |
 | `POST /api/session/<id>/interrupt` | cancel a running answer | not checked |
 | `DELETE /api/session/<id>` | delete the session | under 1 s |
+| `GET /api/model?location[directory]=<dir>&types=chat` | chat models for a directory, with `id`, `providerID`, `name`, `variants`, `enabled` | 0.7 s |
+| `GET /api/model/default?location[directory]=<dir>` | default model when a session has no explicit selection | not measured |
+| `POST /api/session/<id>/model` | switch the session model, body `{"model":{"id","providerID","variant"}}` | under 0.5 s |
 | `GET /openapi.json` | the service's own interface description | 152 paths |
 
 The full description is available at any time with `opencode api GET /openapi.json` and is
@@ -75,6 +78,25 @@ set and still deliver no answer if the run was not triggered.
 
 **`opencode run` is not a path for speech.** Measured: 43.7 seconds total with 3.3 seconds
 of model time. The rest is process start, plugins, MCP servers, session management.
+
+**The model list depends on the location.** `GET /api/model` without a query answers for
+the server's own working directory (`/home/pi` on the Pi) and can return an empty list.
+Pass `location%5Bdirectory%5D=/home/pi/code` to get the catalog for the sessions'
+project. `types=chat` is the default and
+returns only chat models; variants are `{"id","settings"}` objects in opencode and their
+ids are what a session model reference uses as `variant`. The catalog has 407 chat models
+for `/home/pi/code` on 2026-12-21 (405 `active`, 2 `beta`, all `enabled`), so tests use a
+fixture rather than a fixed count.
+
+**There is no `GET /api/session/<id>/model`.** The current session model is the `model`
+field of `GET /api/session/<id>`, already as `{"id","providerID","variant"}`. A session
+created without a selection can report `model: null`; the effective default comes from
+`GET /api/model/default?location[directory]=<dir>` (a `Model.Info`, take `id`, `providerID`
+and `experimental.defaultVariant`). `POST /api/session/<id>/model` returns 204 with no
+body. Omitting `variant` makes opencode store `"default"`, even when the model has a
+`defaultVariant`. Missing `providerID` returns 400 `InvalidRequestError`, but opencode
+accepts an unknown model id or variant id and stores it, so the bridge validates the
+request against its cached chat model list first.
 
 ## A call from Python
 
