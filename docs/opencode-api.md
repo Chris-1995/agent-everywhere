@@ -77,13 +77,18 @@ set and still deliver no answer if the run was not triggered.
 of model time. The rest is process start, plugins, MCP servers, session management.
 
 **Lavish review URLs live in message text.** The bridge extracts `http(s)` URLs on port
-4387 with path `/session/<key>` from user and assistant messages and from turn answers.
+4387 with path `/session/<key>` (key letters, digits and hyphens) from user and assistant
+messages and from turn answers, ignoring Markdown backticks, asterisks, underscores and
+trailing punctuation around a URL.
 Message history entries with one carry a `page` field next to `role`, `text`, `time`;
 turn responses carry it on `user` and on the answer when present. Messages without a
-Lavish URL keep their old shape. The bridge also accepts direct page registrations at
+Lavish URL keep their old shape. Extraction uses every message returned by a history
+fetch; a cold `GET /sessions` scans the latest window once per session `updated`.
+The bridge also accepts direct page registrations at
 `POST /sessions/<id>/page` with `{"url", "title"}` and stores them under
-`STATE/pages/<id>.json` as `url`, `title`, `updated` entries; `GET /sessions` exposes
-`page` (latest URL or `null`) and `pages` (all entries). See `architecture.md`.
+`STATE/pages/<id>.json` as `url`, `title`, `updated` entries (`updated` in epoch
+milliseconds, matching opencode message times); `GET /sessions` exposes
+`page` (latest URL or `null`) and `pages` (all entries, newest last). See `architecture.md`.
 
 ## A call from Python
 

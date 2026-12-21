@@ -443,6 +443,21 @@ def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
                     continue
                 history_futures[sid] = pool.submit(
                     session_messages, sid, s.get("updated"), history_limit)
+    else:
+        # A cold list still needs Lavish URLs from message text; scan the latest
+        # window for sessions without a cached preview and remember what it finds.
+        pending = [
+            s for s in sessions
+            if s.get("id") and _cached_session_messages(s["id"], s.get("updated")) is None
+        ]
+        if pending:
+            with ThreadPoolExecutor(max_workers=min(len(pending), HISTORY_WORKERS)) as pool:
+                futures = [
+                    pool.submit(session_messages, s["id"], s.get("updated"), 1)
+                    for s in pending
+                ]
+                for future in futures:
+                    future.result()
     for s in sessions:
         sid = s.get("id")
         if history_limit > 0:
@@ -450,7 +465,7 @@ def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
             s["messages"] = history_future.result() if history_future is not None else []
         messages = s.get("messages") if history_limit > 0 else None
         if messages is None:
-            messages = _cached_session_messages(sid) if sid else None
+            messages = _cached_session_messages(sid, s.get("updated")) if sid else None
         pages = session_pages(sid, messages) if sid else []
         s["page"] = pages[-1]["url"] if pages else None
         s["pages"] = pages
@@ -507,9 +522,7 @@ def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
                 messages.pop(0)
         if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
             visible = messages[-wanted:]
-            remember_pages(sid, [
-                entry["url"] for entry in pages_from_messages(visible)
-            ])
+            remember_page_entries(sid, pages_from_messages(messages))
             return 200, {"messages": visible}
         raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
 
@@ -740,7 +753,7 @@ def chat_turns(raw: list) -> list[dict]:
 # ------------------------------------------------------------ lavish pages
 
 LAVISH_PAGE_RE = re.compile(
-    r"https?://[^\s<>()\[\]{}\"']*:4387/session/[^\s<>()\[\]{}\"']+"
+    r"https?://[^\s<>()\[\]{}\"'`*_~]*:4387/session/[^\s<>()\[\]{}\"'`*_~]+"
 )
 
 
@@ -755,7 +768,7 @@ def is_lavish_url(url) -> bool:
         return False
     if parsed.scheme not in ("http", "https") or not parsed.hostname or port != 4387:
         return False
-    return re.fullmatch(r"/session/[^/\s]+/?", parsed.path) is not None
+    return re.fullmatch(r"/session/[A-Za-z0-9-]+/?", parsed.path) is not None
 
 
 def extract_lavish_urls(text) -> list[str]:
@@ -795,6 +808,50 @@ def get_pages(sid: str) -> list[dict]:
     return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
 
 
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _merge_pages(stored, entries) -> list[dict]:
+    """Merge stored pages and extracted entries by URL, newest occurrence last."""
+    merged: dict[str, dict] = {}
+    order = 0
+    for page in stored or []:
+        url = page.get("url") if isinstance(page, dict) else None
+        if not isinstance(url, str) or not url:
+            continue
+        updated = page.get("updated")
+        if not isinstance(updated, int) or isinstance(updated, bool):
+            updated = 0
+        title = page.get("title") if isinstance(page.get("title"), str) else ""
+        merged[url] = {"url": url, "title": title, "updated": updated, "_order": order}
+        order += 1
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        url = entry.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        updated = entry.get("updated")
+        if not isinstance(updated, int) or isinstance(updated, bool):
+            updated = 0
+        previous = merged.get(url)
+        if previous is not None:
+            title = previous["title"]
+            if updated < previous["updated"]:
+                continue
+        else:
+            title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+        merged.pop(url, None)
+        merged[url] = {"url": url, "title": title, "updated": updated, "_order": order}
+        order += 1
+    pages = sorted(merged.values(), key=lambda p: (p["updated"], p["_order"]))
+    return [
+        {"url": p["url"], "title": p["title"], "updated": p["updated"]}
+        for p in pages
+    ]
+
+
 def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
     url = url.strip()
     with _session_lock(sid, "page"):
@@ -803,29 +860,28 @@ def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[d
         if title is None:
             title = existing.get("title", "") if existing else ""
         pages = [p for p in pages if p.get("url") != url]
-        entry = {"url": url, "title": title, "updated": int(time.time())}
+        entry = {"url": url, "title": title, "updated": _now_ms()}
         pages.append(entry)
         _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
     return entry, pages
 
 
-def remember_pages(sid: str, urls: list[str], timestamp=None) -> None:
+def remember_page_entries(sid: str, entries) -> None:
     """Keep Lavish URLs found in messages without overwriting stored titles."""
+    if not entries:
+        return
+    with _session_lock(sid, "page"):
+        stored = get_pages(sid)
+        pages = _merge_pages(stored, entries)
+        if pages != stored:
+            _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+
+
+def remember_pages(sid: str, urls: list[str], timestamp=None) -> None:
     if not urls:
         return
-    updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else int(time.time())
-    with _session_lock(sid, "page"):
-        pages = get_pages(sid)
-        known = {p.get("url") for p in pages}
-        added = False
-        for url in urls:
-            if url in known:
-                continue
-            pages.append({"url": url, "title": "", "updated": updated})
-            known.add(url)
-            added = True
-        if added:
-            _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+    updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
+    remember_page_entries(sid, [{"url": url, "updated": updated} for url in urls])
 
 
 def pages_from_messages(messages) -> list[dict]:
@@ -847,19 +903,17 @@ def pages_from_messages(messages) -> list[dict]:
 
 
 def session_pages(sid: str, messages=None) -> list[dict]:
-    pages = [dict(page) for page in get_pages(sid)]
-    known = {page.get("url") for page in pages}
-    for entry in pages_from_messages(messages):
-        if entry["url"] not in known:
-            pages.append(entry)
-            known.add(entry["url"])
-    return pages
+    return _merge_pages(get_pages(sid), pages_from_messages(messages))
 
 
-def _cached_session_messages(sid: str):
+def _cached_session_messages(sid: str, updated=None):
     with _HISTORY_CACHE_LOCK:
         cached = _HISTORY_CACHE.get(sid)
-    return cached[1] if cached is not None else None
+    if cached is None:
+        return None
+    if isinstance(updated, int) and not isinstance(updated, bool) and cached[0][0] != updated:
+        return None
+    return cached[1]
 
 
 # ------------------------------------------------------------ channel profile

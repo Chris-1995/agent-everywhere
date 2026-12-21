@@ -123,18 +123,25 @@ Existing routes:
   disconnects during a response are swallowed (`BrokenPipeError`, `ConnectionResetError`),
   and the server `handle_error` ignores them instead of printing a traceback.
 - `POST /sessions/<id>/page` with `{"url", "title"}` validates an `http(s)` Lavish review
-  URL (`:4387/session/<key>`) and stores or updates it under `pages/<id>.json` as a list
-  of `url`, `title`, `updated` entries; an invalid URL returns 400. Returns the latest
-  `page` URL and the `pages` list.
+  URL (`:4387/session/<key>`, key letters/digits/hyphens, so Markdown-wrapped URLs are
+  rejected) and stores or updates it under `pages/<id>.json` as a list of `url`, `title`,
+  `updated` entries (`updated` in epoch milliseconds, matching opencode message times);
+  an invalid URL returns 400. Re-posting or re-seeing a URL moves it to the end with the
+  newer timestamp while keeping a stored title. Returns the latest `page` URL and the
+  `pages` list.
 - `DELETE /sessions/<id>`; removes the session and its channel, card, turn and page files.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
   entries include `agent` when opencode provides it, and any message whose text contains
-  a Lavish review URL (`:4387/session/<key>`) gets a `page` URL field (the latest URL in
+  a Lavish review URL (`:4387/session/<key>`, Markdown backticks/asterisks/underscores
+  and trailing punctuation ignored) gets a `page` URL field (the latest URL in
   that message). Messages without a Lavish URL keep the old shape; turn responses carry
-  the same `page` field on the answer and on `user` when present. The bridge fetches a bounded raw
+  the same `page` field on the answer and on `user` when present. Extraction uses every
+  message returned by a history fetch, not only the visible slice; a cold `GET /sessions`
+  scans each session's latest window once per `updated` timestamp to remember pages (bound:
+  the fetched window, at least 20 raw messages). The bridge fetches a bounded raw
   window from `/api/session/<id>/message?order=desc&limit=M` (`M` starts at
-  `max(4*N, 20)`, capped at 1000, and doubles only while fewer than N visible messages
+  `max(4*N, 20)`, capped at 200, and doubles only while fewer than N visible messages
   result, dropping a leading assistant fragment if the window starts mid-answer).
   Consecutive assistant raw messages are steps of one answer and join into one assistant
   message; blank assistant steps (tool/reasoning only) do not create or consume a

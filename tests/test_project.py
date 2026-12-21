@@ -2169,6 +2169,9 @@ class BridgeHttpTest(unittest.TestCase):
             {"url": "https://example.test/session/abc"},
             {"url": "https://example.test:4387/other/abc"},
             {"url": "https://example.test:4387/session/"},
+            {"url": "https://example.test:4387/session/abc`"},
+            {"url": "https://example.test:4387/session/abc**"},
+            {"url": "https://example.test:4387/session/abc_"},
             {"url": "https://example.test:4387/session/abc", "title": 3},
         ):
             code, body = self._post_json("/sessions/ses_x/page", payload)
@@ -2195,6 +2198,7 @@ class BridgeHttpTest(unittest.TestCase):
         updated = next(p for p in body["pages"] if p["url"] == first)
         self.assertEqual(updated["title"], "Plan v2")
         self.assertIsInstance(updated["updated"], int)
+        self.assertGreaterEqual(updated["updated"], 1_000_000_000_000)
         stored = json.loads(
             (Path(self.tmp.name) / "pages" / "ses_x.json").read_text())
         self.assertEqual(stored, body["pages"])
@@ -2230,6 +2234,12 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(self.bridge.extract_lavish_urls(
             f"{url_one} and {url_one}"), [url_one])
         self.assertIsNone(self.bridge.message_page("https://example.test:4387/x"))
+        self.assertEqual(self.bridge.message_page(f"See `{url_one}`"), url_one)
+        self.assertEqual(self.bridge.message_page(f"**{url_one}**"), url_one)
+        self.assertEqual(
+            self.bridge.extract_lavish_urls(f"`{url_one}` **{url_two}**"),
+            [url_one, url_two],
+        )
 
         def run(cmd, **kwargs):
             path = cmd[3]
@@ -2252,6 +2262,92 @@ class BridgeHttpTest(unittest.TestCase):
         session = listing["sessions"][0]
         self.assertEqual(session["page"], url_two)
         self.assertEqual([p["url"] for p in session["pages"]], [url_one, url_two])
+
+    def test_pages_merge_follows_latest_occurrence_and_keeps_titles(self):
+        url_a = "https://example.test:4387/session/a"
+        url_b = "https://example.test:4387/session/b"
+        entry, _ = self.bridge.add_page("ses_x", url_a, "Plan")
+        base = entry["updated"]
+        self.bridge.remember_pages("ses_x", [url_b], base + 1000)
+        messages = [
+            {"role": "user", "text": f"Open {url_a}", "time": base + 500},
+            {"role": "user", "text": f"Open {url_b}", "time": base + 1500},
+            {"role": "assistant", "text": f"Again {url_a}", "time": base + 2500},
+        ]
+        pages = self.bridge.session_pages("ses_x", messages)
+        self.assertEqual([p["url"] for p in pages], [url_b, url_a])
+        self.assertEqual(pages[-1]["updated"], base + 2500)
+        self.assertEqual(pages[-1]["title"], "Plan")
+
+        self.bridge.remember_pages("ses_y", [url_a], 100)
+        self.bridge.remember_pages("ses_y", [url_b], 200)
+        self.bridge.remember_pages("ses_y", [url_a], 300)
+        stored = self.bridge.get_pages("ses_y")
+        self.assertEqual([p["url"] for p in stored], [url_b, url_a])
+        self.assertEqual(stored[-1]["updated"], 300)
+
+        # A POST newer than an older message keeps the POST as the latest page.
+        self.bridge.add_page("ses_z", url_b, "Review")
+        older = self.bridge.session_pages(
+            "ses_z", [{"role": "user", "text": url_a, "time": 100}])
+        self.assertEqual([p["url"] for p in older], [url_a, url_b])
+
+    def test_pages_extract_outside_preview_window(self):
+        url = "https://example.test:4387/session/older"
+        raw = [{"type": "user", "text": f"Open {url}", "time": {"created": 100}}]
+        raw += [
+            {"type": "user", "text": f"later {i}", "time": {"created": 200 + i}}
+            for i in range(6)
+        ]
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path == "/api/session":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                    {"id": "ses_x", "title": "Probe", "agent": "general",
+                     "time": {"updated": 1000}},
+                ]}), "")
+            if "/message?" in path:
+                data = list(reversed(raw)) if "order=desc" in path else raw
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": data}), "")
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, listing = self._get("/sessions?limit=1&history=5")
+        self.assertEqual(code, 200)
+        session = listing["sessions"][0]
+        self.assertEqual(len(session["messages"]), 5)
+        self.assertEqual(session["page"], url)
+        self.assertEqual([p["url"] for p in session["pages"]], [url])
+
+    def test_cold_sessions_list_extracts_pages_and_caches_scan(self):
+        url = "https://example.test:4387/session/last"
+        raw = [{"type": "user", "text": f"See {url}", "time": {"created": 100}}]
+        calls = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            calls.append(path)
+            if path == "/api/session":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                    {"id": "ses_x", "title": "Probe", "agent": "general",
+                     "time": {"updated": 1000}},
+                ]}), "")
+            if "/message?" in path:
+                data = list(reversed(raw)) if "order=desc" in path else raw
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": data}), "")
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions?limit=1")
+            code2, second = self._get("/sessions?limit=1")
+        self.assertEqual(code, 200)
+        self.assertEqual(code2, 200)
+        self.assertEqual(first["sessions"][0]["page"], url)
+        self.assertEqual(second["sessions"][0]["page"], url)
+        self.assertEqual(sum("/message?" in path for path in calls), 1)
 
     def test_say_turn_response_includes_page_fields(self):
         url_user = "https://example.test:4387/session/user"

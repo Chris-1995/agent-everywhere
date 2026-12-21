@@ -56,14 +56,23 @@ further decisions return 404.
 ## Lavish pages
 
 Lavish review pages are attached to sessions and chat messages. A Lavish review URL is an
-`http(s)` URL on port `4387` with a path `/session/<key>`. The bridge extracts such URLs
-from message text (the primary path) and also accepts them directly at
+`http(s)` URL on port `4387` with a path `/session/<key>`, where `<key>` is letters,
+digits and hyphens; backticks, asterisks, underscores, quotes and trailing punctuation
+around a URL in Markdown text are not part of it. The bridge extracts such URLs from
+message text (the primary path) and also accepts them directly at
 `POST /sessions/<id>/page` with `{"url", "title"}`; anything else returns 400. Stored pages
-live in `STATE/pages/<sid>.json` as a list of `url`, `title`, `updated` entries, and
-posting an existing URL updates its entry and moves it to the end.
+live in `STATE/pages/<sid>.json` as a list of `url`, `title`, `updated` entries, where
+`updated` is epoch milliseconds like opencode message times. Posting or seeing an existing
+URL moves its entry to the end with the newer timestamp and keeps a stored title.
+
+Extraction scans every message returned by a history fetch, not only the visible preview
+window. A `GET /sessions` load without `history` scans the latest window of each session
+once (cached by the session's `updated` timestamp), so a cold list still reports Lavish
+URLs from the latest messages; the bound is the fetched window (at least the latest 20 raw
+messages).
 
 `GET /sessions` returns `page` (the latest URL or `null`) and `pages` (all stored and
-extracted entries) per session. Chat messages whose text contains a Lavish URL carry an
+extracted entries, newest last) per session. Chat messages whose text contains a Lavish URL carry an
 extra `page` field next to `role`, `text` and `time`; messages without one keep their
 old shape. Turn responses carry `page` on the answer when it contains a URL and on the
 `user` object when the prompt does. Deleting a session removes its page file along with
