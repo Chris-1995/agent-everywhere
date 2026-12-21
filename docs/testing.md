@@ -258,10 +258,13 @@ binary plus `libc++1` and `libc++abi1`, installs the debug app APK from artifact
 
 The driver provisions Android Auto through its settings UI with `uiautomator dump`:
 developer mode (Version tapped ten times), Unknown sources, Start head unit server
-(port 5277) and the notification listener grant. It connects the DHU headless
-(`desktop-head-unit --headless`) through `adb emu redir add tcp:5277:5277`, accepts the
-first-connect onboarding on the emulator screen and captures DHU screenshots plus the
-emulator's `logcat` and UI dumps under `build/outputs/car-e2e/` as artifact
+(port 5277) and the notification listener grant. It connects the DHU headless under
+Xvfb with SDL software rendering (`desktop-head-unit --headless`) through
+`adb emu redir add tcp:5277:5277`, accepts the first-connect onboarding on the emulator
+screen, opens the Android Auto app grid and taps Agent Everywhere (pinned Android Auto
+18.2, 720p DHU layout), and asserts that the car screen requests
+`GET /sessions?limit=10&history=5` from the fake bridge. DHU screenshots, the emulator's
+`logcat` and UI dumps are uploaded under `build/outputs/car-e2e/` as artifact
 `car-e2e-results`.
 
 Debug builds take the bridge URL from the global setting `ae_debug_bridge_url`

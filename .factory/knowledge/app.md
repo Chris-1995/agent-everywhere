@@ -634,9 +634,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `extras;google;auto` plus `libc++1`/`libc++abi1`, and runs
   `.github/scripts/android_auto_e2e.py`. The driver uses `uiautomator dump` to enable
   Android Auto developer mode (Version x10), Unknown sources, Start head unit server and
-  the notification listener, connects the headless DHU with
-  `adb emu redir add tcp:5277:5277`, accepts first-connect onboarding on the emulator
-  screen and uploads DHU screenshots plus logcat/UI dumps as `car-e2e-results`. Debug
+  the notification listener, connects the headless DHU under Xvfb with SDL software
+  rendering (`desktop-head-unit --headless`) through `adb emu redir add tcp:5277:5277`,
+  accepts first-connect onboarding on the emulator screen, opens the Android Auto app
+  grid, taps Agent Everywhere (pinned Android Auto 18.2, 720p DHU layout) and asserts
+  that the car screen requests `GET /sessions?limit=10&history=5` from the fake bridge.
+  It uploads DHU screenshots plus logcat/UI dumps as `car-e2e-results`. Debug
   builds read the global setting `ae_debug_bridge_url` (`DebugBridge.kt`,
   `shared/src/androidMain`); the car `SessionsScreen` uses it only when debuggable and
   release keeps `DEFAULT_BRIDGE_URL`. The job points it at `http://127.0.0.1:8765`,

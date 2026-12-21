@@ -178,6 +178,8 @@ def wait_boot() -> None:
     shell("svc power stayon true")
     shell("locksettings set-disabled true")
     shell("settings put global font_scale 1.0")
+    shell("settings put global hide_error_dialogs 1")
+    shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
     log(f"boot complete: {shell('getprop ro.build.version.release')} / {shell('getprop ro.product.cpu.abilist')}")
 
 
@@ -211,16 +213,32 @@ def install_packages() -> None:
     log(f"adb reverse 8765: {(cp.stdout + cp.stderr).strip()}")
 
 
-def open_android_auto_settings() -> None:
+def dismiss_anr(ui: Ui) -> bool:
+    nodes = ui.dump("anr-check")
+    if any("isn't responding" in f"{n['text']} {n['desc']}".lower() or "reagiert nicht" in f"{n['text']} {n['desc']}".lower() for n in nodes):
+        button = ui.find(nodes, ["Wait", "Close app", "Warten", "App schließen"])
+        if button:
+            log("dismissing ANR dialog")
+            tap_node(button)
+            time.sleep(1)
+            return True
+    return False
+
+
+def open_android_auto_settings(ui: Ui) -> None:
     log("opening Android Auto settings")
+    dismiss_anr(ui)
     shell("am force-stop com.google.android.projection.gearhead")
     shell("am start -W -a com.android.settings.action.IA_SETTINGS -p com.google.android.projection.gearhead")
     time.sleep(2)
+    dismiss_anr(ui)
     screenshot("01-aa-settings.png")
 
 
 def scroll_to_version(ui: Ui) -> dict:
     for step in range(8):
+        if dismiss_anr(ui):
+            continue
         nodes = ui.dump(f"settings-scroll-{step}")
         found = ui.find(nodes, ["Version"])
         if found:
@@ -275,7 +293,7 @@ def open_overflow(ui: Ui, tag: str) -> None:
 
 
 def configure_android_auto(ui: Ui) -> None:
-    open_android_auto_settings()
+    open_android_auto_settings(ui)
     enable_developer_mode(ui)
 
     log("enabling Unknown sources")
@@ -491,6 +509,8 @@ def main() -> int:
         dhu.send("tap 40 678")
         time.sleep(2)
         dhu.screenshot(OUT / "12-dhu-apps.png")
+        # Pinned Android Auto 18.2, 720p DHU config: the nine-dot launcher button sits at
+        # (40, 678), and Agent Everywhere is the second tile on the first row (389, 100).
         log("opening Agent Everywhere from the Android Auto launcher")
         dhu.send("tap 389 100")
         time.sleep(3)
