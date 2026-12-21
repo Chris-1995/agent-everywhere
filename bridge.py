@@ -991,11 +991,13 @@ def remember_page_entries(sid: str, entries, generation: int | None = None) -> N
             _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
 
 
-def remember_pages(sid: str, urls: list[str], timestamp=None) -> None:
+def remember_pages(sid: str, urls: list[str], timestamp=None,
+                   generation: int | None = None) -> None:
     if not urls:
         return
     updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
-    remember_page_entries(sid, [{"url": url, "updated": updated} for url in urls])
+    remember_page_entries(sid, [{"url": url, "updated": updated} for url in urls],
+                          generation)
 
 
 def pages_from_messages(messages) -> list[dict]:
@@ -1203,9 +1205,12 @@ def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
 
 def _monitor_turn(sid: str, turn_id: str, user_time,
                   user_id: str | None = None,
-                  done: threading.Event | None = None) -> None:
+                  done: threading.Event | None = None,
+                  generation: int | None = None) -> None:
     """Wait for the turn in the background, polling its partial text meanwhile."""
     key = (sid, turn_id)
+    if generation is None:
+        generation = _page_generation(sid)
     stop_partial = threading.Event()
 
     def poll_partial() -> None:
@@ -1254,7 +1259,8 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
         if _update_turn(sid, turn_id, state="done", answer=answer,
                         time=answer_time or 0, error=None, partial=""):
             # Only record pages while the turn (and its session file) still exists.
-            remember_pages(sid, extract_lavish_urls(answer), answer_time)
+            remember_pages(sid, extract_lavish_urls(answer), answer_time,
+                           generation)
     except Exception as exc:
         stop_partial.set()
         _update_turn(sid, turn_id, state="failed",
@@ -1269,17 +1275,20 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
 
 
 def start_turn_monitor(sid: str, turn: dict,
-                       done: threading.Event | None = None) -> None:
+                       done: threading.Event | None = None,
+                       generation: int | None = None) -> None:
     key = (sid, turn["id"])
     with _ACTIVE_LOCK:
         if key in _ACTIVE_TURNS:
             return
         _ACTIVE_TURNS.add(key)
+    if generation is None:
+        generation = _page_generation(sid)
     user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
     user_id = turn.get("user_id") if isinstance(turn.get("user_id"), str) else None
     thread = threading.Thread(
         target=_monitor_turn,
-        args=(sid, turn["id"], user.get("time"), user_id, done),
+        args=(sid, turn["id"], user.get("time"), user_id, done, generation),
         daemon=True,
     )
     thread.start()
@@ -1520,6 +1529,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "a turn is already running in this session",
                 })
             try:
+                page_generation = _page_generation(sid)
                 pending = get_turn(sid)
                 if pending and pending.get("state") == "pending":
                     return self._send(409, {
@@ -1551,7 +1561,8 @@ class Handler(BaseHTTPRequestHandler):
                 user_page = message_page(user_body["text"])
                 if user_page:
                     user_body["page"] = user_page
-                remember_pages(sid, extract_lavish_urls(user_body["text"]), user_time)
+                remember_pages(sid, extract_lavish_urls(user_body["text"]), user_time,
+                               page_generation)
                 turn = {
                     "id": uuid.uuid4().hex,
                     "state": "pending",
@@ -1561,7 +1572,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 set_turn(sid, turn)
                 done = threading.Event()
-                start_turn_monitor(sid, turn, done)
+                start_turn_monitor(sid, turn, done, page_generation)
                 done.wait(TURN_GRACE)
                 current = get_turn(sid)
                 return self._send_turn(

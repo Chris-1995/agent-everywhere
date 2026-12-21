@@ -2693,6 +2693,54 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertFalse(page_file.exists())
         self.assertEqual(self.bridge.get_pages("ses_x"), [])
 
+    def test_say_delete_during_prompt_does_not_recreate_pages(self):
+        url = "https://example.test:4387/session/late"
+        started = threading.Event()
+        release = threading.Event()
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                started.set()
+                release.wait(5)
+                user = {
+                    "id": "msg_u", "type": "user",
+                    "time": {"created": 1000},
+                    "payload": {"text": f"See {url}"},
+                }
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if path.endswith("/message") or "/message?" in path:
+                history = {"data": [
+                    {"id": "msg_u", "type": "user",
+                     "payload": {"text": f"See {url}"},
+                     "time": {"created": 1000}},
+                    {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                     "content": [{"type": "text", "text": f"Here: {url}"}]},
+                ]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+        page_file = Path(self.tmp.name) / "pages" / "ses_x.json"
+        result = {}
+
+        def say():
+            result["value"] = self._post("/sessions/ses_x/say", {"text": f"See {url}"})
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            thread = threading.Thread(target=say)
+            thread.start()
+            self.assertTrue(started.wait(5))
+            code, body = self._delete("/sessions/ses_x")
+            self.assertEqual(code, 200)
+            self.assertTrue(body["deleted"])
+            release.set()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(page_file.exists())
+        self.assertEqual(self.bridge.get_pages("ses_x"), [])
+
     def test_history_hash_and_after_paths_remember_pages(self):
         url_hash = "https://example.test:4387/session/hashpage"
         url_after = "https://example.test:4387/session/afterpage"

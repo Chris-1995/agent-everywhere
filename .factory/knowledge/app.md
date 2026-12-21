@@ -378,7 +378,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `RECORD_AUDIO`, `ACCESS_NETWORK_STATE` and the `RecognitionService` intent query;
   `ic_mic.xml` is the mic drawable. Screen
   colours, type, spacing and radii come only from `AeTheme` / `DesignTokens`. The bridge
-  does not emit a session `page` yet, so the overlay is ready for that field.
+  now emits the session `page` field (latest Lavish URL, plus `pages`) in `GET /sessions`,
+  carries `page` on chat message entries with a Lavish URL, and accepts registrations at
+  `POST /sessions/<id>/page`.
 - Phone Markdown rendering (#68, #135): `shared/PlainText.kt` (`markdownToPlainText`)
   produces plain text (links keep their label, markers drop, fenced code keeps content)
   for notifications; `buildAnswerNotification` applies it so notifications stay plain.
