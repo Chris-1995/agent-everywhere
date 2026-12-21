@@ -55,6 +55,15 @@ HISTORY_HASH_FETCH = HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK
 _HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = {}
 # Derived titles for blank/generic opencode titles, keyed by session updated.
 _TITLE_CACHE: dict[str, tuple[int, str]] = {}
+# Titles the bridge has written back (or received on create) for sessions whose
+# opencode title is still blank/generic. Lets GET /sessions return the title at
+# once and keeps the bridge from PATCHing the same session again.
+_TITLE_FALLBACK: dict[str, str] = {}
+# Session ids whose title the bridge already PATCHed in opencode.
+_TITLE_PATCHED: set[str] = set()
+# Session ids known to have a blank/generic title, so the first user message can
+# write the content title back without another lookup.
+_TITLE_PENDING: set[str] = set()
 # Bumped on every invalidation so an in-flight fetch cannot repopulate a
 # preview after a say, decision or delete landed.
 _HISTORY_CACHE_GEN: dict[str, int] = {}
@@ -217,11 +226,48 @@ def _derive_title(sid: str, updated) -> str:
     return title
 
 
+def _write_title(sid: str, title: str) -> bool:
+    """Write a derived title back to opencode once, if it is not set yet."""
+    if not sid or not title:
+        return False
+    with _session_lock(sid, "title"):
+        with _HISTORY_CACHE_LOCK:
+            if sid in _TITLE_PATCHED:
+                return False
+        status, _ = _api("PATCH", f"/api/session/{sid}", body={"title": title})
+        if status not in (200, 201, 204):
+            return False
+        with _HISTORY_CACHE_LOCK:
+            _TITLE_PATCHED.add(sid)
+            _TITLE_FALLBACK[sid] = title
+            _TITLE_PENDING.discard(sid)
+        return True
+
+
+def _derive_and_write_title(sid: str, updated) -> str:
+    title = _derive_title(sid, updated)
+    if title:
+        _write_title(sid, title)
+    return title
+
+
 def session_title(sid: str, session: dict) -> str:
     title = _stored_title(session)
-    if title or not sid:
+    if title:
+        if sid:
+            with _HISTORY_CACHE_LOCK:
+                _TITLE_PENDING.discard(sid)
+                if _TITLE_FALLBACK.get(sid) not in (None, title):
+                    _TITLE_FALLBACK.pop(sid, None)
         return title
-    return _derive_title(sid, (session.get("time") or {}).get("updated"))
+    if not sid:
+        return ""
+    with _HISTORY_CACHE_LOCK:
+        _TITLE_PENDING.add(sid)
+        fallback = _TITLE_FALLBACK.get(sid, "")
+    if fallback:
+        return fallback
+    return _derive_and_write_title(sid, (session.get("time") or {}).get("updated"))
 
 
 def _needs_title(session: dict) -> bool:
@@ -305,6 +351,13 @@ def _history_cache_prune(ids: set[str]) -> None:
                 del _TITLE_CACHE[sid]
 
 
+def _title_state_forget(sid: str) -> None:
+    with _HISTORY_CACHE_LOCK:
+        _TITLE_FALLBACK.pop(sid, None)
+        _TITLE_PATCHED.discard(sid)
+        _TITLE_PENDING.discard(sid)
+
+
 def session_messages(sid: str, updated, limit: int) -> list[dict]:
     """Latest `limit` messages of a session for the list preview; cached by updated."""
     key = None
@@ -343,7 +396,8 @@ def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
             if not sid:
                 continue
             if not s.get("title"):
-                title_futures[sid] = pool.submit(_derive_title, sid, s.get("updated"))
+                title_futures[sid] = pool.submit(
+                    _derive_and_write_title, sid, s.get("updated"))
             if history_limit > 0:
                 history_futures[sid] = pool.submit(
                     session_messages, sid, s.get("updated"), history_limit)
@@ -1069,8 +1123,16 @@ class Handler(BaseHTTPRequestHandler):
             status, response = create_session(title, data.get("agent") or "general")
             if status == 200 and isinstance(response, dict):
                 new = (response.get("data") or {}).get("id")
-                if new and data.get("channel"):
-                    set_channel(new, {"channel": data["channel"], "device": data.get("device")})
+                if new:
+                    normalized = _stored_title({"title": title})
+                    with _HISTORY_CACHE_LOCK:
+                        if normalized:
+                            _TITLE_FALLBACK[new] = normalized
+                            _TITLE_PENDING.discard(new)
+                        else:
+                            _TITLE_PENDING.add(new)
+                    if data.get("channel"):
+                        set_channel(new, {"channel": data["channel"], "device": data.get("device")})
                 return self._send(200, {"id": new})
             return self._send(status, response)
 
@@ -1108,6 +1170,12 @@ class Handler(BaseHTTPRequestHandler):
                 if user_text is None:
                     user_text = (user.get("payload") or {}).get("text") or prompt
                 _history_cache_invalidate(sid)
+                with _HISTORY_CACHE_LOCK:
+                    pending_title = sid in _TITLE_PENDING and sid not in _TITLE_PATCHED
+                if pending_title:
+                    title = content_title([{"role": "user", "text": user_text}])
+                    if title:
+                        _write_title(sid, title)
                 turn = {
                     "id": uuid.uuid4().hex,
                     "state": "pending",
@@ -1207,6 +1275,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 2 and parts[0] == "sessions":
             status, response = delete_session(parts[1])
             _history_cache_invalidate(parts[1])
+            _title_state_forget(parts[1])
             for path in (_meta_path(parts[1]), _card_path(parts[1]), _turn_path(parts[1])):
                 try:
                     path.unlink(missing_ok=True)

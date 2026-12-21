@@ -81,9 +81,13 @@ messages in the same response. It fetches them concurrently (up to 16 opencode c
 caches the preview by the session's opencode `updated` timestamp, so warm loads skip the
 history calls. Blank or generic titles are derived from the first user line in the same
 concurrent pool and cached by `updated` too, so they add no serial calls to the list load.
-Sending, answering a decision or deleting a session invalidates both entries of that
-session; a late older response cannot overwrite a newer cache entry or refill an
-invalidated one.
+When a blank session gets a content title, the bridge writes it back to opencode with
+`PATCH /api/session/<id>` (`{"title": ...}`), once: a title already set by opencode or the
+user is never overwritten, the bridge title cache returns it at once, and repeated loads
+skip the PATCH. A session created with an explicit title passes it through on
+`POST /api/session` and caches it the same way. Sending, answering a decision or deleting
+a session invalidates both entries of that session; a late older response cannot overwrite
+a newer cache entry or refill an invalidated one.
 
 Chats opened on the phone keep every loaded message and the bridge history hash in a
 per-session local cache (`filesDir/chat-cache`), so a long chat opens immediately with

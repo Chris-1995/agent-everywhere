@@ -241,6 +241,14 @@ recognition, no cached answers.
   activity window to gain focus before interacting, because Android refuses clipboard
   (paste) and IME actions until the launch transition has settled.
 
+- Title write-back (#147, 2026-12-21): when a blank/generic opencode session gets a
+  content-derived title (first user line, context card stripped, max 60 chars), the
+  bridge writes it to opencode with `PATCH /api/session/<id>` `{"title": ...}`, once per
+  session, never over a named title. `GET /sessions` returns the same title from the
+  bridge title cache at once; a blank session created from the app also writes the title
+  during `say` right after the first prompt. `POST /sessions` with a non-empty title
+  passes it through and caches it the same way.
+
 - Session kinds and factory runners (#76, 2026-12-20): real software-factory sessions run
   `opencode run` without a session agent, so the bridge classifies any session whose
   `location.directory` lies under the software-factory workspace

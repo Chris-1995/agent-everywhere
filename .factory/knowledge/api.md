@@ -62,7 +62,14 @@ Existing routes:
   the bridge derives the title from the first non-empty user line (context card stripped,
   at most 60 chars). Derived titles are fetched concurrently in `session_overview()`
   alongside previews and cached in memory keyed by `updated`, with the same staleness,
-  invalidation and prune rules as the preview cache.
+  invalidation and prune rules as the preview cache. The bridge writes a derived title
+  back to opencode with `PATCH /api/session/<id>` (`{"title": ...}`) only while the
+  session title is empty or generic, once per session (`_TITLE_PATCHED`), keeps the
+  title in `_TITLE_FALLBACK` so `GET /sessions` returns it at once, and writes the
+  first message title directly in `say` for sessions known blank (`_TITLE_PENDING`, set
+  by blank `POST /sessions` and blank list entries). `POST /sessions` with a non-empty
+  title still passes it through and caches it as a fallback. A named opencode title is
+  never overwritten.
   Optional `history=K` (default 0, non-numeric returns 400) adds `messages` (latest K
   oldest-first) to every item. The bridge fetches those histories concurrently (up to 16
   workers) and caches each preview in memory keyed by the session's opencode `updated`
@@ -80,7 +87,8 @@ Existing routes:
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored
-  only when `channel` is set. Creation sends the configured
+  only when `channel` is set. A non-empty title is passed through to opencode and cached
+  as the bridge title fallback. Creation sends the configured
   `location.directory` (`AGENT_EVERYWHERE_SESSION_DIRECTORY`, default `/home/pi/code`).
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
