@@ -964,6 +964,11 @@ class BridgeHttpTest(unittest.TestCase):
                     {"type": "user", "text": f"Plan {sid}", "time": {"created": 100}},
                 ]}
                 return subprocess.CompletedProcess(cmd, 0, json.dumps(messages), "")
+            if cmd[2] == "GET" and path.startswith("/api/session/") and path.count("/") == 3:
+                sid = path.split("/")[3]
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {
+                    "id": sid, "title": "", "agent": "general",
+                    "time": {"updated": 1000}}}), "")
             if cmd[2] == "PATCH" and path.startswith("/api/session/"):
                 return subprocess.CompletedProcess(
                     cmd, 0, json.dumps({"data": {"id": path.split("/")[3]}}), "")
@@ -1400,6 +1405,10 @@ class BridgeHttpTest(unittest.TestCase):
             if cmd[2] == "PATCH":
                 patches.append((path, json.loads(cmd[-1])))
                 return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if cmd[2] == "GET" and path == "/api/session/ses_new":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {
+                    "id": "ses_new", "title": "", "agent": "general",
+                    "time": {"updated": 1000}}}), "")
             if path.endswith("/prompt"):
                 text = json.loads(cmd[-1])["text"]
                 prompt_text.append(text)
@@ -1428,6 +1437,188 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(patches, [
             ("/api/session/ses_new", {"title": "Plan the garden"}),
         ])
+
+    def test_explicit_create_title_is_not_overwritten_by_first_say(self):
+        patches = []
+        prompt_text = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if cmd[2] == "POST" and path == "/api/session":
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "ses_named"}}), "")
+            if cmd[2] == "GET" and path == "/api/session":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                    {"id": "ses_named", "title": "", "agent": "general",
+                     "time": {"updated": 100}},
+                ]}), "")
+            if cmd[2] == "PATCH":
+                patches.append((path, json.loads(cmd[-1])))
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if path.endswith("/prompt"):
+                text = json.loads(cmd[-1])["text"]
+                prompt_text.append(text)
+                user = {"id": "msg_u", "type": "user",
+                        "time": {"created": 1000}, "text": text}
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user", "text": prompt_text[-1],
+                 "time": {"created": 1000}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": "Done"}]},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, _ = self._post("/sessions", {"title": "Treadmill question"})
+            self.assertEqual(code, 200)
+            code, listing = self._get("/sessions")
+            self.assertEqual(code, 200)
+            self.assertEqual(listing["sessions"][0]["title"], "Treadmill question")
+            code, _ = self._post(
+                "/sessions/ses_named/say", {"text": "Another line"})
+            self.assertEqual(code, 200)
+            code, listing = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(listing["sessions"][0]["title"], "Treadmill question")
+        self.assertEqual(patches, [])
+
+    def test_say_does_not_overwrite_title_named_in_opencode(self):
+        patches = []
+        prompt_text = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if cmd[2] == "POST" and path == "/api/session":
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "ses_renamed"}}), "")
+            if cmd[2] == "GET" and path == "/api/session/ses_renamed":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {
+                    "id": "ses_renamed", "title": "Named in CLI",
+                    "agent": "general", "time": {"updated": 100}}}), "")
+            if cmd[2] == "PATCH":
+                patches.append((path, json.loads(cmd[-1])))
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if path.endswith("/prompt"):
+                text = json.loads(cmd[-1])["text"]
+                prompt_text.append(text)
+                user = {"id": "msg_u", "type": "user",
+                        "time": {"created": 1000}, "text": text}
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if "/message?" in path:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                    {"id": "msg_u", "type": "user", "text": prompt_text[-1],
+                     "time": {"created": 1000}},
+                    {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                     "content": [{"type": "text", "text": "Done"}]},
+                ]}), "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
+                {"id": "ses_renamed", "title": "Named in CLI",
+                 "agent": "general", "time": {"updated": 100}},
+            ]}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, _ = self._post("/sessions", {"channel": "phone"})
+            self.assertEqual(code, 200)
+            code, body = self._post(
+                "/sessions/ses_renamed/say", {"text": "Plan the garden"})
+            self.assertEqual(code, 200)
+            code, listing = self._get("/sessions")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["answer"], "Done")
+        self.assertEqual(listing["sessions"][0]["title"], "Named in CLI")
+        self.assertEqual(patches, [])
+
+    def test_decision_first_writes_title_and_later_say_does_not_replace_it(self):
+        self.bridge.set_card("ses_dec_new", {
+            "title": "Choice",
+            "questions": [{
+                "id": "q1", "label": "Where to go",
+                "options": [{"id": "a", "label": "Park"}],
+            }],
+        })
+        patches = []
+        prompt_text = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if cmd[2] == "POST" and path == "/api/session":
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": {"id": "ses_dec_new"}}), "")
+            if cmd[2] == "GET" and path == "/api/session/ses_dec_new":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {
+                    "id": "ses_dec_new", "title": "", "agent": "decision",
+                    "time": {"updated": 100}}}), "")
+            if cmd[2] == "PATCH":
+                patches.append((path, json.loads(cmd[-1])))
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            if path.endswith("/prompt"):
+                text = json.loads(cmd[-1])["text"]
+                prompt_text.append(text)
+                user = {"id": f"msg_{len(prompt_text)}", "type": "user",
+                        "time": {"created": 1000}, "text": text}
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if "/message?" in path:
+                messages = [
+                    {"id": f"msg_{index}", "type": "user", "text": text,
+                     "time": {"created": 1000 + index}}
+                    for index, text in enumerate(prompt_text, 1)
+                ]
+                messages.append({
+                    "id": "msg_a", "type": "assistant", "time": {"created": 3000},
+                    "content": [{"type": "text", "text": "Done"}],
+                })
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": messages}), "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": []}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, _ = self._post("/sessions", {"agent": "decision"})
+            self.assertEqual(code, 200)
+            code, _ = self._post_json("/sessions/ses_dec_new/decision", {
+                "question": "q1", "option": "a", "end": False,
+            })
+            self.assertEqual(code, 200)
+            code, body = self._post(
+                "/sessions/ses_dec_new/say", {"text": "Second message"})
+            self.assertEqual(code, 200)
+
+        self.assertEqual(body["answer"], "Done")
+        self.assertEqual(patches, [
+            ("/api/session/ses_dec_new", {"title": "Decision: Where to go: Park"}),
+        ])
+
+    def test_title_state_prunes_against_full_session_list(self):
+        self.bridge._title_state_set("ses_gone", pending=True)
+        self.bridge._title_state_set("ses_beyond", pending=True)
+        sessions = {"data": [
+            {"id": "ses_shown", "title": "Shown", "agent": "general",
+             "time": {"updated": 300}},
+            {"id": "ses_beyond", "title": "Beyond", "agent": "general",
+             "time": {"updated": 200}},
+        ]}
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(sessions), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions?limit=1")
+
+        self.assertEqual(code, 200)
+        self.assertEqual([s["id"] for s in body["sessions"]], ["ses_shown"])
+        self.assertNotIn("ses_gone", self.bridge._TITLE_STATE)
+        self.assertIn("ses_beyond", self.bridge._TITLE_STATE)
 
     def test_create_session_sends_configured_location(self):
         seen = []
@@ -1597,6 +1788,10 @@ class BridgeHttpTest(unittest.TestCase):
                 patches.append((path, json.loads(cmd[-1])))
                 return subprocess.CompletedProcess(
                     cmd, 0, json.dumps({"data": {"id": "ses_blank"}}), "")
+            if cmd[2] == "GET" and path == "/api/session/ses_blank":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {
+                    "id": "ses_blank", "title": "", "agent": "general",
+                    "time": {"updated": 100}}}), "")
             payload = messages if "/message" in path else sessions
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
 

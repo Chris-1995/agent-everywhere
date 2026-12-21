@@ -243,11 +243,12 @@ recognition, no cached answers.
 
 - Title write-back (#147, 2026-12-21): when a blank/generic opencode session gets a
   content-derived title (first user line, context card stripped, max 60 chars), the
-  bridge writes it to opencode with `PATCH /api/session/<id>` `{"title": ...}`, once per
-  session, never over a named title. `GET /sessions` returns the same title from the
-  bridge title cache at once; a blank session created from the app also writes the title
-  during `say` right after the first prompt. `POST /sessions` with a non-empty title
-  passes it through and caches it the same way.
+  bridge reads `GET /api/session/<id>` to confirm the title is still blank/generic, then
+  writes it with `PATCH /api/session/<id>` `{"title": ...}`, once per session, never over
+  a named title. `GET /sessions` returns the same title from one `_TITLE_STATE` map at
+  once; the first `say` or decision answer derives the title from the session history.
+  `POST /sessions` with a non-empty title passes it through and marks it settled, so the
+  first message does not replace it.
 
 - Session kinds and factory runners (#76, 2026-12-20): real software-factory sessions run
   `opencode run` without a session agent, so the bridge classifies any session whose

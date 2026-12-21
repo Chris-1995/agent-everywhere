@@ -32,11 +32,13 @@ project. `GET /api/session` lists sessions across all projects unless filtered b
 
 **Session titles can be written back with `PATCH`.** A session created with an empty
 title stays empty until a message arrives; the bridge derives the content title from the
-first user line (context card stripped, at most 60 chars) and sends
-`PATCH /api/session/<id>` with `{"title": "<derived title>"}`. It does so only while the
-opencode title is empty or one of the old generic placeholders, never over a title set by
-opencode or the user, and only once per session. `POST /api/session` with a non-empty
-`title` still passes it through directly.
+first user line (context card stripped, at most 60 chars), reads `GET /api/session/<id>`
+and sends `PATCH /api/session/<id>` with `{"title": "<derived title>"}` only if the
+session still has an empty title or one of the old generic placeholders. A title set by
+opencode or the user is never overwritten, and the bridge patches once per session. The
+first prompt can be a `say` or a decision answer; both write the first user line from the
+session history. `POST /api/session` with a non-empty `title` still passes it through
+directly and the bridge keeps it instead of replacing it with the first message.
 
 **`prompt` starts the turn but returns no answer.** The call stores the sentence and starts
 the agent; what comes back is the user message. The answer is read from the history: an

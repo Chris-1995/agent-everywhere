@@ -63,13 +63,15 @@ Existing routes:
   at most 60 chars). Derived titles are fetched concurrently in `session_overview()`
   alongside previews and cached in memory keyed by `updated`, with the same staleness,
   invalidation and prune rules as the preview cache. The bridge writes a derived title
-  back to opencode with `PATCH /api/session/<id>` (`{"title": ...}`) only while the
-  session title is empty or generic, once per session (`_TITLE_PATCHED`), keeps the
-  title in `_TITLE_FALLBACK` so `GET /sessions` returns it at once, and writes the
-  first message title directly in `say` for sessions known blank (`_TITLE_PENDING`, set
-  by blank `POST /sessions` and blank list entries). `POST /sessions` with a non-empty
-  title still passes it through and caches it as a fallback. A named opencode title is
-  never overwritten.
+  back to opencode with `PATCH /api/session/<id>` (`{"title": ...}`): before patching it
+  reads `GET /api/session/<id>` and skips when opencode already has a non-generic title,
+  so a title set by opencode or the user is never overwritten. Per-session title state
+  lives in one `_TITLE_STATE` map (`pending`, `settled`, `title` fallback), set by blank
+  or explicit `POST /sessions` and blank list entries, pruned against the full opencode
+  session list next to the title cache. The fallback title makes `GET /sessions` return
+  the same name at once; `say` and `decision` write the first user line from the session
+  history on a pending session, and a settled title is never patched again. `POST
+  /sessions` with a non-empty title passes it through and stores it as settled.
   Optional `history=K` (default 0, non-numeric returns 400) adds `messages` (latest K
   oldest-first) to every item. The bridge fetches those histories concurrently (up to 16
   workers) and caches each preview in memory keyed by the session's opencode `updated`
@@ -82,13 +84,15 @@ Existing routes:
   aggregate cold 1.42 s (blank titles 1.92 s). With `--blank-titles` the serial-histories
   row is the current bridge's list (which derives titles concurrently) plus serial
   `/history` calls, not the old serial-title path. `tests/test_project.py` runs the
-  harness with a shorter delay as a regression check. `session_title()` was removed as
-  dead code; callers use `_stored_title()` and `_derive_title()`.
+  harness with a shorter delay as a regression check. `session_title()` returns the stored
+  title, the pending fallback or a derived title and is used by `list_sessions()`;
+  `_stored_title()` filters generic placeholders and `_derive_title()` reads the first
+  user line.
 - `POST /sessions` with `{"title","channel","device","agent"}`; returns `{"id": <new id>}`.
   A blank title stays empty so opencode titles the session from the conversation (no
   `Voice session` fallback), a missing agent defaults to `general`; the channel is stored
   only when `channel` is set. A non-empty title is passed through to opencode and cached
-  as the bridge title fallback. Creation sends the configured
+  as a settled bridge fallback, so the first message does not replace it. Creation sends the configured
   `location.directory` (`AGENT_EVERYWHERE_SESSION_DIRECTORY`, default `/home/pi/code`).
 - `GET /sessions/<id>/channel`, `POST /sessions/<id>/channel`
 - `POST /sessions/<id>/say` with `{"text"}`; prepends the context card and posts to
