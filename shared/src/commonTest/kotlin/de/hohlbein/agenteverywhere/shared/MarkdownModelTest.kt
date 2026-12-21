@@ -3,6 +3,7 @@ package de.hohlbein.agenteverywhere.shared
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -46,6 +47,23 @@ class MarkdownModelTest {
         assertTrue(lists[1].ordered)
         assertEquals(3, lists[1].start)
         assertEquals(2, lists[1].items.size)
+    }
+
+    @Test
+    fun taskListItemsKeepCheckedState() {
+        val list = parseMarkdown("- [x] done\n- [ ] open")
+            .filterIsInstance<MarkdownBlock.ListBlock>()
+            .single()
+
+        val items = list.items.map { item ->
+            markdownInlineText(item.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines)
+        }
+        assertEquals(listOf("[x] done", "[ ] open"), items)
+        assertNotEquals(items[0], items[1])
+
+        val preview = markdownInlineText(markdownPreviewInlines("- [x] done\n- [ ] open"))
+        assertTrue(preview.contains("[x] done"))
+        assertTrue(preview.contains("[ ] open"))
     }
 
     @Test

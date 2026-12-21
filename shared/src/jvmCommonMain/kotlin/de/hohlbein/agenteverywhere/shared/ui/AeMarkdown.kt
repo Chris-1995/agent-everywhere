@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -225,6 +226,7 @@ private fun AeCodeBlock(block: MarkdownBlock.CodeBlock) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .testTag("markdown_code")
                     .horizontalScroll(rememberScrollState()),
             ) {
                 Text(
@@ -331,6 +333,7 @@ private fun AeTableBlock(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .testTag("markdown_table")
                 .horizontalScroll(rememberScrollState()),
         ) {
             Column {

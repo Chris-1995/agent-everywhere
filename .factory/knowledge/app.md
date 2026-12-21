@@ -393,17 +393,20 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `latestMessagePreviewInlines` with `AeMarkdownInlineText` so previews keep inline
   formatting on one line. The parser decodes leaf escapes and entities, keeps ordinary
   punctuation and unclosed markers literally, keeps unresolved reference-link brackets,
-  and emits one newline for a hard break. Links open `AeLinkChooserDialog`
-  ("Open in browser" / "Open in app"); `PhoneChatScreen` opens in-app web links in its
-  existing `PageOverlay` and other links through `Intent.ACTION_VIEW`; desktop/other
-  callers fall back to `LocalUriHandler`. The failed-send restore still reads a plain
-  draft holder synced on every input change, not a `rememberUpdatedState`, because a
-  fast HTTP failure otherwise saw the sent text as the draft and duplicated it. The car
-  chat templates stay on raw text. Covered by `commonTest/MarkdownModelTest.kt`,
-  `PlainTextTest.kt`, `PhoneSessionsStateTest.previewInlinesKeepMarkdownFormatting`,
+  emits one newline for a hard break, and keeps GFM task-list markers (`[x]` / `[ ]`)
+  from the list item's `CHECK_BOX` token in the item's first paragraph. Links open
+  `AeLinkChooserDialog` ("Open in browser" / "Open in app"); `PhoneChatScreen` opens
+  in-app web links in its existing `PageOverlay` and other links through
+  `Intent.ACTION_VIEW`; desktop/other callers fall back to `LocalUriHandler`. The
+  failed-send restore still reads a plain draft holder synced on every input change,
+  not a `rememberUpdatedState`, because a fast HTTP failure otherwise saw the sent text
+  as the draft and duplicated it. The car chat templates stay on raw text. Covered by
+  `commonTest/MarkdownModelTest.kt`, `PlainTextTest.kt`,
+  `PhoneSessionsStateTest.previewInlinesKeepMarkdownFormatting`,
   `PhoneChatUiTest.chatMessagesKeepMarkdownForTheRenderer`,
   `ChatStateTest.partialAnswerKeepsMarkdownForTheRenderer` and the phone E2E test
-  `markdown_rendersAsPlainText_inPreviewAndChat`.
+  `markdown_rendersFormatted_inPreviewAndChat`, which checks the preview, rendered
+  spans, code scroll/copy, wrapping/scrolling table cell and link chooser/page overlay.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions, chat and
   decision) and once in a direct `DecisionPage`; updates arrive from the network callback

@@ -195,9 +195,29 @@ private fun parseList(
 ): MarkdownBlock.ListBlock {
     val items = node.children
         .filter { it.type == MarkdownElementTypes.LIST_ITEM }
-        .map { parseBlocks(it.children, text, linkMap) }
+        .map { item ->
+            val blocks = parseBlocks(item.children, text, linkMap)
+            val marker = item.children
+                .firstOrNull { it.type == GFMTokenTypes.CHECK_BOX }
+                ?.getTextInNode(text)
+                ?.toString()
+                ?.trim()
+                .orEmpty()
+            if (marker.isEmpty()) blocks else prependCheckBox(marker, blocks)
+        }
     val start = if (ordered) listStart(node, text) else 1
     return MarkdownBlock.ListBlock(ordered, items, start)
+}
+
+/** GFM task items carry the checkbox token on the item, not inside its paragraph. */
+private fun prependCheckBox(marker: String, blocks: List<MarkdownBlock>): List<MarkdownBlock> {
+    val first = blocks.firstOrNull()
+    return if (first is MarkdownBlock.Paragraph) {
+        val inlines = listOf(MarkdownInline.Text("$marker ")) + first.inlines
+        listOf(first.copy(inlines = inlines)) + blocks.drop(1)
+    } else {
+        listOf(MarkdownBlock.Paragraph(listOf(MarkdownInline.Text(marker)))) + blocks
+    }
 }
 
 private fun listStart(node: ASTNode, text: String): Int {
@@ -319,8 +339,7 @@ private fun parseInlines(
             MarkdownTokenTypes.TEXT,
             MarkdownTokenTypes.CODE_LINE,
             MarkdownTokenTypes.HTML_TAG,
-            MarkdownTokenTypes.BAD_CHARACTER,
-            GFMTokenTypes.CHECK_BOX -> addText(node.leafText(text))
+            MarkdownTokenTypes.BAD_CHARACTER -> addText(node.leafText(text))
             MarkdownTokenTypes.WHITE_SPACE -> {
                 var raw = node.getTextInNode(text).toString()
                 if (skipOneSpace) {
