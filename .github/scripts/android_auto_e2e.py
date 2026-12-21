@@ -488,7 +488,10 @@ def main() -> int:
         time.sleep(2)
         dhu.send("focus video")
         dhu.screenshot(OUT / "11-dhu-launcher.png")
-        screenshot("12-phone-screen.png")
+        dhu.send("tap 40 678")
+        time.sleep(2)
+        dhu.screenshot(OUT / "12-dhu-apps.png")
+        screenshot("13-phone-screen.png")
         log("initial Android Auto bring-up finished")
         return 0
     except Exception as exc:
