@@ -10,6 +10,7 @@ The command `opencode api` brings the login along and is the way the bridge uses
 | `GET /api/session` | all sessions with title, agent, time | 0.47 s |
 | `POST /api/session` | create a session, `{"title","agent","location":{"directory"}}`; `location` defaults to the server's working directory | 0.5 s |
 | `GET /api/session/<id>` | one session with state (`time.busy`) | 0.4 s |
+| `PATCH /api/session/<id>` | update the session, e.g. `{"title"}` | not measured |
 | `GET /api/session/<id>/message` | history of the session | 0.4 s |
 | `POST /api/session/<id>/prompt` | put a sentence into the session, `{"text"}` | 0.45 s |
 | `POST /api/session/<id>/generate` | produce an answer, `{"prompt"}`, blocks | 71 s (!) |
@@ -28,6 +29,16 @@ A session created without `location` lands in the project of whatever directory 
 views. Pass `"location": {"directory": "<absolute path>"}` to create it in the intended
 project. `GET /api/session` lists sessions across all projects unless filtered by
 `project` or `directory`.
+
+**Session titles can be written back with `PATCH`.** A session created with an empty
+title stays empty until a message arrives; the bridge derives the content title from the
+first user line (context card stripped, at most 60 chars), reads `GET /api/session/<id>`
+and sends `PATCH /api/session/<id>` with `{"title": "<derived title>"}` only if the
+session still has an empty title or one of the old generic placeholders. A title set by
+opencode or the user is never overwritten, and the bridge patches once per session. The
+first prompt can be a `say` or a decision answer; both write the first user line from the
+session history. `POST /api/session` with a non-empty `title` still passes it through
+directly and the bridge keeps it instead of replacing it with the first message.
 
 **`prompt` starts the turn but returns no answer.** The call stores the sentence and starts
 the agent; what comes back is the user message. The answer is read from the history: an

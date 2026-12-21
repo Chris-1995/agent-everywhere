@@ -56,6 +56,17 @@ def _fake_opencode(sessions: int, latency: float, messages: int,
                 for index in range(sessions)
             ]}
             return subprocess.CompletedProcess(cmd, 0, json.dumps(data), "")
+        if cmd[2] == "GET" and path.startswith("/api/session/") and path.count("/") == 3:
+            sid = path.split("/")[3]
+            title = "" if blank_titles else f"Session {sid}"
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                "data": {"id": sid, "title": title, "agent": "general",
+                         "time": {"updated": 1000}}},
+            ), "")
+        if cmd[2] == "PATCH" and path.startswith("/api/session/"):
+            sid = path.split("/")[3]
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": sid, "title": "Plan " + sid}}), "")
         if "/message?" in path:
             sid = path.split("/")[3]
             data_messages = []
@@ -90,6 +101,7 @@ def _clear_caches(bridge) -> None:
     with bridge._HISTORY_CACHE_LOCK:
         bridge._HISTORY_CACHE.clear()
         bridge._TITLE_CACHE.clear()
+        bridge._TITLE_STATE.clear()
 
 
 def benchmark(sessions: int = 10, latency: float = 0.47, messages: int = 5,
