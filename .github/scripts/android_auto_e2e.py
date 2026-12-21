@@ -491,8 +491,27 @@ def main() -> int:
         dhu.send("tap 40 678")
         time.sleep(2)
         dhu.screenshot(OUT / "12-dhu-apps.png")
-        screenshot("13-phone-screen.png")
-        log("initial Android Auto bring-up finished")
+        log("opening Agent Everywhere from the Android Auto launcher")
+        dhu.send("tap 389 100")
+        time.sleep(3)
+        dhu.screenshot(OUT / "13-dhu-agent-sessions.png")
+
+        requests_log = OUT / "fake-bridge-requests.log"
+        deadline = time.time() + 25
+        request_seen = False
+        while time.time() < deadline:
+            if requests_log.is_file() and "GET /sessions?limit=10&history=5" in requests_log.read_text(encoding="utf-8"):
+                request_seen = True
+                break
+            time.sleep(1)
+        if not request_seen:
+            content = requests_log.read_text(encoding="utf-8") if requests_log.is_file() else "<missing>"
+            raise RuntimeError(f"car app did not load sessions from the fake bridge; requests log: {content!r}")
+        log("car app loaded sessions from the fake bridge")
+        time.sleep(2)
+        dhu.screenshot(OUT / "14-dhu-agent-sessions-loaded.png")
+        screenshot("15-phone-screen.png")
+        log("Android Auto car session E2E finished")
         return 0
     except Exception as exc:
         log(f"FAILED: {exc}")
