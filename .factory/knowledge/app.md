@@ -625,8 +625,32 @@ Application ID: `de.hohlbein.agenteverywhere`.
   app, Android Auto form factor, Play App Signing, internal testing email list, opt-in
   link, install from Play Store) are in `docs/operations.md`.
 - Gradle config notes: app manifest uses built-in theme, no launcher icon resources; car
-  library manifest merges the `CarAppService`, category MESSAGING, minCarApiLevel 7 and
-  `res/xml/automotive_app_desc.xml` into the phone APK.
+  library manifest merges the `CarAppService`, category MESSAGING, application meta-data
+  `androidx.car.app.minCarApiLevel=7` and `res/xml/automotive_app_desc.xml` into the
+  phone APK. `minCarApiLevel` must be `<application>` meta-data, not `<service>`
+  meta-data: otherwise `CarAppService.getAppInfo()` throws
+  `IllegalArgumentException: Min API level not declared in manifest` when Android Auto
+  binds and the host shows "unexpected error" (fixed 2026-12-21, issue #130).
+- Android Auto emulator job (`car-e2e`, 2026-12-21): `.github/workflows/android-auto.yml` is a separate workflow with
+  `build-debug-apk` and `car-e2e` on Pixel 6 API 35 `google_apis_playstore` x86_64. It downloads
+  the pinned Android Auto 18.2.6646 `x86_64` bundle from APKMirror at runtime
+  (`.github/scripts/car-fetch-android-auto.sh`, `apkmirror-dl` pinned commit), installs
+  `extras;google;auto` plus `libc++1`/`libc++abi1`, and runs
+  `.github/scripts/android_auto_e2e.py`. The driver uses `uiautomator dump` to enable
+  Android Auto developer mode (Version x10), Unknown sources, Start head unit server and
+  the notification listener, connects the headless DHU under Xvfb with SDL software
+  rendering (`desktop-head-unit --headless`) through `adb emu redir add tcp:5277:5277`,
+  accepts first-connect onboarding on the emulator screen, opens the Android Auto app
+  grid, taps Agent Everywhere (pinned Android Auto 18.2, 720p DHU layout) and asserts
+  that the car screen requests `GET /sessions?limit=10&history=5` from the fake bridge.
+  It uploads DHU screenshots plus logcat/UI dumps as `car-e2e-results`. Debug
+  builds read the global setting `ae_debug_bridge_url` (`DebugBridge.kt`,
+  `shared/src/androidMain`); the car `SessionsScreen` uses it only when debuggable and
+  release keeps `DEFAULT_BRIDGE_URL`. The job points it at `http://127.0.0.1:8765`,
+  starts `.github/scripts/car-fake-bridge.py` on the host and uses `adb reverse
+  tcp:8765 tcp:8765`. The APKMirror download is third-party and not cached in the repo;
+  the Android Auto version is pinned; onboarding terms are accepted only on the
+  throwaway emulator.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB
