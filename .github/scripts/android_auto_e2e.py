@@ -367,9 +367,15 @@ class Dhu:
             args += ["-c", str(config)]
         log(f"starting DHU: {' '.join(args)} (cwd={self.dir})")
         self.log_file = open(log_path, "w", encoding="utf-8")
+        env = os.environ.copy()
+        env.setdefault("SDL_RENDER_DRIVER", "software")
+        env.setdefault("SDL_AUDIODRIVER", "dummy")
+        if env.get("DISPLAY"):
+            env["SDL_VIDEODRIVER"] = "x11"
         self.proc = subprocess.Popen(
             args,
             cwd=self.dir,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=self.log_file,
             stderr=subprocess.STDOUT,

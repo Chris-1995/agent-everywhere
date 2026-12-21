@@ -183,6 +183,7 @@ jobs:
           { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" "extras;google;auto" > /dev/null
           chmod +x "$sdk/extras/google/auto/desktop-head-unit"
           sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
           if ! sudo apt-get install -y -qq libc++1 libc++abi1; then
             for version in 18 19 17 16; do
               if sudo apt-get install -y -qq "libc++1-$version" "libc++abi1-$version"; then
@@ -227,7 +228,7 @@ jobs:
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
             -no-snapshot -camera-back none -camera-front none
-          script: python3 .github/scripts/android_auto_e2e.py
+          script: xvfb-run -a -s "-screen 0 1400x900x24" python3 .github/scripts/android_auto_e2e.py
       - name: Upload car E2E results
         if: always()
         uses: actions/upload-artifact@v4
