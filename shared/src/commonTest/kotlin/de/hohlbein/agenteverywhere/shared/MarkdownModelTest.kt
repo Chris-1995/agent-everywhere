@@ -124,6 +124,59 @@ class MarkdownModelTest {
     }
 
     @Test
+    fun punctuationQuotesAndAngleBracketsAreKept() {
+        val blocks = parseMarkdown(
+            "Note: check this! (see output) and a < b > c, \"quoted\" and 'single'.",
+        )
+        assertEquals(
+            "Note: check this! (see output) and a < b > c, \"quoted\" and 'single'.",
+            markdownInlineText(blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+    }
+
+    @Test
+    fun escapesAndEntitiesAreDecoded() {
+        val blocks = parseMarkdown("escaped \\*not italic\\* and &amp; &lt;tag&gt; &#65;")
+        assertEquals(
+            "escaped *not italic* and & <tag> A",
+            markdownInlineText(blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+    }
+
+    @Test
+    fun unclosedMarkersRenderLiterally() {
+        val blocks = parseMarkdown("Partial **bold and [unfinished `code")
+        assertEquals(
+            "Partial **bold and [unfinished `code",
+            markdownInlineText(blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+    }
+
+    @Test
+    fun unresolvedReferenceLinksKeepTheirBrackets() {
+        val blocks = parseMarkdown("Use [optional] flag and TODO: [x] done")
+        assertEquals(
+            "Use [optional] flag and TODO: [x] done",
+            markdownInlineText(blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+
+        val full = parseMarkdown("Read [the notes][missing] now")
+        assertEquals(
+            "Read [the notes][missing] now",
+            markdownInlineText(full.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+    }
+
+    @Test
+    fun hardLineBreakAddsOneNewline() {
+        val blocks = parseMarkdown("line one  \nline two")
+        assertEquals(
+            "line one\nline two",
+            markdownInlineText(blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+    }
+
+    @Test
     fun previewInlinesFlattenToOneLineAndKeepFormatting() {
         val inlines = markdownPreviewInlines(
             "Merged [PR #65](https://example.test/pull/65)\n" +

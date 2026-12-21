@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.shared
 
+import org.intellij.markdown.IElementType
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -8,6 +9,7 @@ import org.intellij.markdown.ast.getTextInNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
+import org.intellij.markdown.html.entities.Entities
 import org.intellij.markdown.parser.CancellationToken
 import org.intellij.markdown.parser.LinkMap
 import org.intellij.markdown.parser.MarkdownParser
@@ -318,7 +320,7 @@ private fun parseInlines(
             MarkdownTokenTypes.CODE_LINE,
             MarkdownTokenTypes.HTML_TAG,
             MarkdownTokenTypes.BAD_CHARACTER,
-            GFMTokenTypes.CHECK_BOX -> addText(node.getTextInNode(text).toString())
+            GFMTokenTypes.CHECK_BOX -> addText(node.leafText(text))
             MarkdownTokenTypes.WHITE_SPACE -> {
                 var raw = node.getTextInNode(text).toString()
                 if (skipOneSpace) {
@@ -327,29 +329,31 @@ private fun parseInlines(
                 }
                 addText(raw)
             }
-            MarkdownTokenTypes.EOL,
-            MarkdownTokenTypes.HARD_LINE_BREAK -> addText("\n")
+            MarkdownTokenTypes.EOL -> addText("\n")
+            // The parser emits a hard break for the trailing spaces or backslash and the
+            // following EOL for the newline; let the EOL add the newline once.
+            MarkdownTokenTypes.HARD_LINE_BREAK -> Unit
             MarkdownTokenTypes.BLOCK_QUOTE -> skipOneSpace = true
             MarkdownElementTypes.EMPH -> out += parseInlines(
-                node.children,
+                node.innerChildren(MarkdownTokenTypes.EMPH),
                 text,
                 linkMap,
                 style.copy(italic = true),
             )
             MarkdownElementTypes.STRONG -> out += parseInlines(
-                node.children,
+                node.innerChildren(MarkdownTokenTypes.EMPH),
                 text,
                 linkMap,
                 style.copy(bold = true),
             )
             GFMElementTypes.STRIKETHROUGH -> out += parseInlines(
-                node.children,
+                node.innerChildren(GFMTokenTypes.TILDE),
                 text,
                 linkMap,
                 style.copy(strike = true),
             )
             GFMElementTypes.HIGHLIGHT -> out += parseInlines(
-                node.children,
+                node.innerChildren(GFMTokenTypes.EQUALS),
                 text,
                 linkMap,
                 style.copy(bold = true),
@@ -377,7 +381,7 @@ private fun parseInlines(
             }
             MarkdownElementTypes.IMAGE -> {
                 val alt = node.findLinkLabel()
-                    ?.let { parseInlines(it.children, text, linkMap, style) }
+                    ?.let { parseLinkLabel(it, text, linkMap, style) }
                     ?.let(::markdownInlineText)
                     .orEmpty()
                 if (alt.isNotEmpty()) {
@@ -387,12 +391,88 @@ private fun parseInlines(
             else -> {
                 if (node.children.isNotEmpty()) {
                     out += parseInlines(node.children, text, linkMap, style)
+                } else {
+                    addText(node.leafText(text))
                 }
             }
         }
     }
     return out
 }
+
+/** Leaves of the markdown tree, decoded for display (escapes and entities resolved). */
+private fun ASTNode.leafText(text: String): String {
+    if (type == MarkdownTokenTypes.BLOCK_QUOTE) return ""
+    return decodeLeafText(getTextInNode(text))
+}
+
+private val decodeRegex = Regex(
+    """&(?:([a-zA-Z0-9]+)|#([0-9]{1,8})|#[xX]([a-fA-F0-9]{1,8}));|\\([!"#${'$'}%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])""",
+)
+
+private fun decodeLeafText(raw: CharSequence): String =
+    decodeRegex.replace(raw) { match ->
+        val groups = match.groups
+        val escaped = groups[4]?.value
+        if (escaped != null) {
+            escaped
+        } else {
+            val code = when {
+                groups[1] != null -> Entities.map[match.value]
+                groups[2] != null -> groups[2]?.value?.toIntOrNull()
+                groups[3] != null -> groups[3]?.value?.toIntOrNull(16)
+                else -> null
+            }
+            if (code == null) match.value else codePointToString(code)
+        }
+    }
+
+private fun codePointToString(code: Int): String = when {
+    code in 0..0xFFFF -> code.toChar().toString()
+    code in 0x10000..0x10FFFF -> {
+        val offset = code - 0x10000
+        val high = (0xD800 + (offset shr 10)).toChar()
+        val low = (0xDC00 + (offset and 0x3FF)).toChar()
+        "$high$low"
+    }
+    else -> "\uFFFD"
+}
+
+/** Children of an emphasis-like node without its equal delimiter tokens at both ends. */
+private fun ASTNode.innerChildren(delimiter: IElementType): List<ASTNode> {
+    if (children.isEmpty()) return children
+    var left = 0
+    var right = children.lastIndex
+    while (left < right &&
+        children[left].type == delimiter &&
+        children[right].type == delimiter
+    ) {
+        left += 1
+        right -= 1
+    }
+    return children.subList(left, right + 1)
+}
+
+/** Children of a LINK_TEXT/LINK_LABEL node without the surrounding bracket tokens. */
+private fun ASTNode.linkLabelChildren(): List<ASTNode> {
+    var result = children
+    if (result.firstOrNull()?.type == MarkdownTokenTypes.LBRACKET) {
+        result = result.drop(1)
+    }
+    if (result.lastOrNull()?.type == MarkdownTokenTypes.RBRACKET) {
+        result = result.dropLast(1)
+    }
+    return result
+}
+
+private fun parseLinkLabel(
+    node: ASTNode?,
+    text: String,
+    linkMap: LinkMap,
+    style: InlineStyle,
+): List<MarkdownInline> = trimInlines(
+    node?.let { parseInlines(it.linkLabelChildren(), text, linkMap, style) }.orEmpty(),
+)
 
 private fun addInlineLink(
     out: MutableList<MarkdownInline>,
@@ -402,9 +482,7 @@ private fun addInlineLink(
     style: InlineStyle,
 ) {
     val labelNode = node.findChildOfType(MarkdownElementTypes.LINK_TEXT)
-    val label = trimInlines(
-        labelNode?.let { parseInlines(it.children, text, linkMap, style) }.orEmpty(),
-    )
+    val label = parseLinkLabel(labelNode, text, linkMap, style)
     val url = cleanUrl(
         node.findChildOfType(MarkdownElementTypes.LINK_DESTINATION)
             ?.getTextInNode(text)
@@ -426,15 +504,14 @@ private fun addReferenceLink(
 ) {
     val labelNode = node.findChildOfType(MarkdownElementTypes.LINK_LABEL)
     val textNode = node.findChildOfType(MarkdownElementTypes.LINK_TEXT) ?: labelNode
-    val label = trimInlines(
-        textNode?.let { parseInlines(it.children, text, linkMap, style) }.orEmpty(),
-    )
+    val label = parseLinkLabel(textNode, text, linkMap, style)
     val url = labelNode
         ?.let { linkMap.getLinkInfo(it.getTextInNode(text))?.destination?.toString() }
         ?.let(::cleanUrl)
         .orEmpty()
     when {
-        url.isEmpty() -> out += label
+        // An unresolved reference link stays literal, brackets included.
+        url.isEmpty() -> out += parseInlines(node.children, text, linkMap, style)
         label.isEmpty() -> out += MarkdownInline.Link(url, listOf(MarkdownInline.Text(url, style.bold, style.italic, style.strike)))
         else -> out += MarkdownInline.Link(url, label)
     }
