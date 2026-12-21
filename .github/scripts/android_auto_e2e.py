@@ -421,15 +421,24 @@ class Dhu:
     def send(self, *commands: str) -> None:
         assert self.proc.stdin is not None
         for command in commands:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"DHU exited with {self.proc.returncode}")
             log(f"DHU> {command}")
-            self.proc.stdin.write(command + "\n")
-            self.proc.stdin.flush()
+            try:
+                self.proc.stdin.write(command + "\n")
+                self.proc.stdin.flush()
+            except (BrokenPipeError, OSError) as exc:
+                raise RuntimeError(f"DHU connection lost: {exc}") from exc
             time.sleep(0.2)
 
     def screenshot(self, path: Path, timeout: float = 45) -> bool:
         if path.exists():
             path.unlink()
-        self.send(f"screenshot {path}")
+        try:
+            self.send(f"screenshot {path}")
+        except RuntimeError as exc:
+            log(f"DHU screenshot {path.name} failed: {exc}")
+            return False
         deadline = time.time() + timeout
         while time.time() < deadline:
             if path.is_file() and path.stat().st_size > 0:
@@ -488,11 +497,14 @@ def connect_dhu(ui: Ui, attempts: int = 3) -> Dhu:
         name = "dhu.log" if attempt == 1 else f"dhu-attempt-{attempt}.log"
         dhu = Dhu(OUT / name)
         if dhu.wait_for_tls(20):
-            dhu.send("focus video")
-            time.sleep(2)
-            shot = OUT / ("09-dhu-first-connect.png" if attempt == 1 else f"09-dhu-first-connect-{attempt}.png")
-            if dhu.screenshot(shot):
-                return dhu
+            try:
+                dhu.send("focus video")
+                time.sleep(2)
+                shot = OUT / ("09-dhu-first-connect.png" if attempt == 1 else f"09-dhu-first-connect-{attempt}.png")
+                if dhu.screenshot(shot):
+                    return dhu
+            except RuntimeError as exc:
+                log(f"DHU connection attempt {attempt} failed: {exc}")
         log(f"DHU connection attempt {attempt} did not become ready")
         dhu.stop()
         restart_head_unit_server(ui)
@@ -557,6 +569,11 @@ def main() -> int:
         dhu = connect_dhu(ui)
         accept_android_auto_onboarding(ui)
         time.sleep(3)
+        if dhu.proc.poll() is not None:
+            # Accepting the onboarding terms restarts Android Auto and drops the connection.
+            log(f"DHU exited during onboarding ({dhu.proc.returncode}), reconnecting")
+            dhu.stop()
+            dhu = connect_dhu(ui)
         dhu.send("focus video")
         time.sleep(3)
         dhu.screenshot(OUT / "10-dhu-after-onboarding.png")

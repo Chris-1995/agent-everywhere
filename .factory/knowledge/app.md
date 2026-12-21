@@ -664,7 +664,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   starts `.github/scripts/car-fake-bridge.py` on the host and uses `adb reverse
   tcp:8765 tcp:8765`. The APKMirror download is third-party and not cached in the repo;
   the Android Auto version is pinned; onboarding terms are accepted only on the
-  throwaway emulator.
+  throwaway emulator. Accepting the first-connect onboarding restarts Android Auto and
+  can drop the DHU connection; the driver checks the DHU process after onboarding and
+  reconnects (restarting the head unit server if needed). DHU writes and screenshots
+  raise a clear `DHU connection lost` / `DHU exited` error instead of a broken pipe.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB
