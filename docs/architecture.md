@@ -103,6 +103,18 @@ the newer tail after the cached window, or a `reset` window when the hash is unk
 Deleting a session from the phone or the car removes its cache file; a corrupt cache or
 a failed refresh falls back to loading from the bridge.
 
+Older messages load backwards through opencode's cursor pagination.
+`GET /sessions/<id>/history?limit=N&before=<cursor>` uses `order=desc` with
+`limit=min(max(N*4,20),200)` on the first page (`before=` empty) and follows
+`limit<=200&cursor=<next>` on later pages, without `order`. The response is
+`{"messages", "next", "has_more"}` with visible turns oldest first. Raw pages are
+consumed whole so `next` stays aligned; when a page starts inside a multi-step assistant
+turn, older pages are joined until the turn is complete. Duplicate raw ids across page
+boundaries are dropped. `next` and `has_more` are null/false at the start of the session.
+`HISTORY_RAW_MAX` is capped at 200 because opencode rejects larger limits. The existing
+`?after=<hash>` tail, `/history/hash`, and plain `GET /sessions/<id>/history` routes keep
+their old response shapes.
+
 ## Building blocks
 
 | Block | Where | Language |

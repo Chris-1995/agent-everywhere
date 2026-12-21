@@ -17,6 +17,7 @@ import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -700,6 +701,189 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body["messages"][0]["text"], "latest")
         self.assertEqual(body["messages"][1]["text"],
                          "".join(f"{step}," for step in range(45)))
+
+    def test_history_before_pages_backwards_through_opencode_cursor(self):
+        raw = []
+        for index in range(15):
+            raw.append({"id": f"u{index}", "type": "user",
+                        "text": f"q{index}",
+                        "time": {"created": 1000 + index * 10}})
+            raw.append({"id": f"a{index}", "type": "assistant",
+                        "content": [{"type": "text", "text": f"a{index}"}],
+                        "time": {"created": 1001 + index * 10}})
+        seen = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            seen.append(path)
+            query = parse_qs(urlparse(path).query)
+            limit = int(query["limit"][0])
+            cursor = query.get("cursor", [None])[0]
+            offset = int(cursor[1:]) if cursor else 0
+            remaining = raw[:len(raw) - offset] if offset else raw
+            page = list(reversed(remaining[-limit:]))
+            next_offset = offset + len(page)
+            next_cursor = f"c{next_offset}" if next_offset < len(raw) else None
+            body = {"data": page, "cursor": {"next": next_cursor}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, first = self._get("/sessions/ses_x/history?limit=2&before=")
+            code2, second = self._get(
+                f"/sessions/ses_x/history?limit=2&before={first['next']}")
+
+        expected = []
+        for index in range(15):
+            expected.extend([
+                {"role": "user", "text": f"q{index}", "time": 1000 + index * 10},
+                {"role": "assistant", "text": f"a{index}",
+                 "time": 1001 + index * 10},
+            ])
+        self.assertEqual(code, 200)
+        self.assertEqual(code2, 200)
+        self.assertEqual(set(first.keys()), {"messages", "next", "has_more"})
+        self.assertEqual(first["next"], "c20")
+        self.assertTrue(first["has_more"])
+        self.assertEqual(second["next"], None)
+        self.assertFalse(second["has_more"])
+        self.assertEqual(second["messages"] + first["messages"], expected)
+        keys = [f"{m['role']}|{m['time']}" for m in
+                second["messages"] + first["messages"]]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(seen, [
+            "/api/session/ses_x/message?order=desc&limit=20",
+            "/api/session/ses_x/message?limit=20&cursor=c20",
+        ])
+
+    def test_history_before_joins_assistant_turn_across_raw_page_boundary(self):
+        raw = [
+            {"id": "u0", "type": "user", "text": "old q",
+             "time": {"created": 1000}},
+            {"id": "a0", "type": "assistant",
+             "content": [{"type": "text", "text": "old a"}],
+             "time": {"created": 1001}},
+            {"id": "i0", "type": "idle", "outcome": "succeeded",
+             "time": {"created": 1002}},
+            {"id": "u1", "type": "user", "text": "long q",
+             "time": {"created": 2000}},
+        ]
+        for step in range(21):
+            raw.append({
+                "id": f"a1_{step}", "type": "assistant",
+                "content": [{"type": "text", "text": f"{step},"}],
+                "time": {"created": 2001 + step},
+            })
+        seen = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            seen.append(path)
+            query = parse_qs(urlparse(path).query)
+            limit = int(query["limit"][0])
+            cursor = query.get("cursor", [None])[0]
+            offset = int(cursor[1:]) if cursor else 0
+            remaining = raw[:len(raw) - offset] if offset else raw
+            page = list(reversed(remaining[-limit:]))
+            next_offset = offset + len(page)
+            next_cursor = f"c{next_offset}" if next_offset < len(raw) else None
+            body = {"data": page, "cursor": {"next": next_cursor}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history?limit=2&before=")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["next"], None)
+        self.assertFalse(body["has_more"])
+        self.assertEqual(body["messages"], [
+            {"role": "user", "text": "old q", "time": 1000},
+            {"role": "assistant", "text": "old a", "time": 1001},
+            {"role": "user", "text": "long q", "time": 2000},
+            {"role": "assistant",
+             "text": "".join(f"{step}," for step in range(21)),
+             "time": 2021},
+        ])
+        self.assertEqual(seen, [
+            "/api/session/ses_x/message?order=desc&limit=20",
+            "/api/session/ses_x/message?limit=20&cursor=c20",
+        ])
+
+    def test_history_before_dedupes_overlapping_pages_and_caps_raw_limit(self):
+        raw = [
+            {"id": f"u{index}", "type": "user", "text": f"q{index}",
+             "time": {"created": 1000 + index}}
+            for index in range(25)
+        ]
+        seen = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            seen.append(path)
+            query = parse_qs(urlparse(path).query)
+            limit = int(query["limit"][0])
+            self.assertLessEqual(limit, 200)
+            cursor = query.get("cursor", [None])[0]
+            if cursor is None:
+                page = list(reversed(raw[10:25]))
+                next_cursor = "older"
+            else:
+                page = list(reversed(raw[0:13]))
+                next_cursor = None
+            body = {"data": page, "cursor": {"next": next_cursor}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history?limit=1000&before=")
+
+        self.assertEqual(code, 200)
+        self.assertLessEqual(self.bridge.HISTORY_RAW_MAX, 200)
+        self.assertEqual(len(body["messages"]), 25)
+        self.assertEqual([m["text"] for m in body["messages"]],
+                         [f"q{index}" for index in range(25)])
+        self.assertEqual(body["next"], None)
+        self.assertFalse(body["has_more"])
+        self.assertEqual(seen, [
+            "/api/session/ses_x/message?order=desc&limit=200",
+            "/api/session/ses_x/message?limit=200&cursor=older",
+        ])
+
+    def test_history_before_passes_through_invalid_cursor_error(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd[3])
+            return subprocess.CompletedProcess(
+                cmd, 1,
+                '{"_tag":"InvalidCursorError","message":"Invalid cursor"}',
+                "HTTP 400 Bad Request\n",
+            )
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history?limit=2&before=bad")
+
+        self.assertEqual(code, 400)
+        self.assertEqual(body["_tag"], "InvalidCursorError")
+        self.assertEqual(seen, [
+            "/api/session/ses_x/message?limit=20&cursor=bad",
+        ])
+
+    def test_history_before_quotes_opaque_cursor(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd[3])
+            body = {"data": [], "cursor": {"next": None}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get(
+                "/sessions/ses_x/history?limit=2&before=abc%2Bdef%3D")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"messages": [], "next": None, "has_more": False})
+        self.assertEqual(seen, [
+            "/api/session/ses_x/message?limit=20&cursor=abc%2Bdef%3D",
+        ])
 
     def test_history_hash_and_after_tail(self):
         messages = [
