@@ -33,7 +33,7 @@ fun buildChatTemplate(
     status: ConnectionStatus = ConnectionStatus(),
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
-    if (loading) return loadingTemplate(headerTitle, status, context)
+    if (loading) return loadingTemplate(headerTitle, status, context, canGoBack = true)
     val turns = recentMessages(messages).map(::carMessage)
     val list = ItemList.Builder()
     statusRows(status).forEach { list.addItem(it) }
@@ -51,7 +51,7 @@ fun buildChatTemplate(
         list.addItem(Row.Builder().setTitle(error).build())
     }
     return ListTemplate.Builder()
-        .setHeader(statusHeader(headerTitle, status, context))
+        .setHeader(statusHeader(headerTitle, status, context, canGoBack = true))
         .setSingleList(list.build())
         .build()
 }

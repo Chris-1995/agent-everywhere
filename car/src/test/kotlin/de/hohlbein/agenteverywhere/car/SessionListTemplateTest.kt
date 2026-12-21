@@ -3,6 +3,7 @@ package de.hohlbein.agenteverywhere.car
 import android.content.ContextWrapper
 import android.content.res.Resources
 import androidx.car.app.messaging.model.ConversationItem
+import androidx.car.app.model.Action
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
@@ -20,6 +21,21 @@ private class DeleteTestContext : ContextWrapper(null) {
 }
 
 class SessionListTemplateTest {
+    @Test
+    fun sessionListAndDeleteConfirmationShowABackButton() {
+        val list = buildSessionListTemplate(listOf(Session("ses_one", "Nightly run")))
+        assertEquals(Action.BACK, list.header!!.startHeaderAction)
+
+        val empty = buildSessionListTemplate(emptyList())
+        assertEquals(Action.BACK, empty.header!!.startHeaderAction)
+
+        val loading = buildSessionListTemplate(emptyList(), loading = true)
+        assertEquals(Action.BACK, loading.header!!.startHeaderAction)
+
+        val delete = buildDeleteConfirmationTemplate(Session("ses_one", "Nightly run"))
+        assertEquals(Action.BACK, delete.header!!.startHeaderAction)
+    }
+
     @Test
     fun buildsOneConversationItemPerSession() {
         val sessions = listOf(

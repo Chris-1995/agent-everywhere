@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.car
 
 import androidx.car.app.messaging.model.ConversationItem
+import androidx.car.app.model.Action
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.Message
 import org.junit.Assert.assertEquals
@@ -28,6 +29,15 @@ class ChatTemplateTest {
         )
         assertFalse(loaded.isLoading)
         assertNull(loaded.header!!.title)
+    }
+
+    @Test
+    fun chatHeaderShowsABackButton() {
+        val loaded = buildChatTemplate("ses_one", "Nightly run", listOf(Message("user", "Hello")))
+        assertEquals(Action.BACK, loaded.header!!.startHeaderAction)
+
+        val loading = buildChatTemplate("ses_one", "Nightly run", emptyList(), loading = true)
+        assertEquals(Action.BACK, loading.header!!.startHeaderAction)
     }
 
     @Test

@@ -20,7 +20,7 @@ fun buildDecisionTemplate(
     status: ConnectionStatus = ConnectionStatus(),
 ): ListTemplate {
     val headerTitle = card?.title?.takeIf { it.isNotBlank() } ?: title
-    if (loading) return loadingTemplate(headerTitle, status, context)
+    if (loading) return loadingTemplate(headerTitle, status, context, canGoBack = true)
 
     val rows = mutableListOf<Row>()
     rows += statusRows(status)
@@ -62,7 +62,7 @@ fun buildDecisionTemplate(
     val list = ItemList.Builder()
     rows.forEach { list.addItem(it) }
     return ListTemplate.Builder()
-        .setHeader(statusHeader(headerTitle, status, context))
+        .setHeader(statusHeader(headerTitle, status, context, canGoBack = true))
         .setSingleList(list.build())
         .build()
 }

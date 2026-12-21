@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.car
 
+import androidx.car.app.model.Action
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.DecisionOption
@@ -42,6 +43,12 @@ class DecisionTemplateTest {
         assertEquals("00:30 · Recommended", lastNight.texts.single().toString())
         val previous = rows.first { it.title.toString() == "Previous" }
         assertTrue(previous.texts.isEmpty())
+    }
+
+    @Test
+    fun decisionHeaderShowsABackButton() {
+        val template = buildDecisionTemplate("Session", card)
+        assertEquals(Action.BACK, template.header!!.startHeaderAction)
     }
 
     @Test

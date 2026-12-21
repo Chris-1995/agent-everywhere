@@ -41,8 +41,9 @@ fun loadingTemplate(
     title: String,
     status: ConnectionStatus = ConnectionStatus(),
     context: Context? = null,
+    canGoBack: Boolean = false,
 ): ListTemplate =
     ListTemplate.Builder()
-        .setHeader(statusHeader(title, status, context))
+        .setHeader(statusHeader(title, status, context, canGoBack))
         .setLoading(true)
         .build()

@@ -62,7 +62,7 @@ fun buildSessionListTemplate(
     onDelete: (BridgeSession) -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
-    if (loading || creating) return loadingTemplate(SESSIONS_TITLE, status, context)
+    if (loading || creating) return loadingTemplate(SESSIONS_TITLE, status, context, canGoBack = true)
     val offlineRows = statusRows(status)
     val loadErrorRows = if (error != null && offlineRows.isEmpty()) {
         reloadErrorRows(error)
@@ -98,7 +98,7 @@ fun buildSessionListTemplate(
             list.addItem(Row.Builder().setTitle(error ?: "No sessions").build())
         }
         return ListTemplate.Builder()
-            .setHeader(statusHeader(SESSIONS_TITLE, status, context))
+            .setHeader(statusHeader(SESSIONS_TITLE, status, context, canGoBack = true))
             .setSingleList(list.build())
             .build()
     }
@@ -127,7 +127,7 @@ fun buildSessionListTemplate(
         }
         .build()
     return ListTemplate.Builder()
-        .setHeader(statusHeader(SESSIONS_TITLE, status, context))
+        .setHeader(statusHeader(SESSIONS_TITLE, status, context, canGoBack = true))
         .setSingleList(list)
         .build()
 }
@@ -149,7 +149,7 @@ fun buildDeleteConfirmationTemplate(
     onCancel: () -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
-    if (deleting) return loadingTemplate(DELETE_TITLE, status, context)
+    if (deleting) return loadingTemplate(DELETE_TITLE, status, context, canGoBack = true)
     val rows = mutableListOf<Row>()
     rows += statusRows(status)
     val title = sessionTitle(session.title)
@@ -168,7 +168,7 @@ fun buildDeleteConfirmationTemplate(
     val list = ItemList.Builder()
     rows.forEach { list.addItem(it) }
     return ListTemplate.Builder()
-        .setHeader(statusHeader(DELETE_TITLE, status, context))
+        .setHeader(statusHeader(DELETE_TITLE, status, context, canGoBack = true))
         .setSingleList(list.build())
         .build()
 }
