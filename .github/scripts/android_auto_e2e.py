@@ -384,6 +384,7 @@ class Dhu:
         if config:
             args += ["-c", str(config)]
         log(f"starting DHU: {' '.join(args)} (cwd={self.dir})")
+        self.log_path = log_path
         self.log_file = open(log_path, "w", encoding="utf-8")
         env = os.environ.copy()
         env.setdefault("SDL_RENDER_DRIVER", "software")
@@ -400,6 +401,22 @@ class Dhu:
             text=True,
             bufsize=1,
         )
+
+    def wait_for_tls(self, timeout: float = 20) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                log(f"DHU exited before TLS completed ({self.proc.returncode})")
+                return False
+            try:
+                text = self.log_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            if "SSL negotiation finished successfully" in text:
+                return True
+            time.sleep(0.5)
+        log("DHU TLS handshake did not complete")
+        return False
 
     def send(self, *commands: str) -> None:
         assert self.proc.stdin is not None
@@ -436,6 +453,51 @@ class Dhu:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.log_file.close()
+
+
+def restart_head_unit_server(ui: Ui) -> None:
+    log("restarting Android Auto head unit server")
+    dismiss_anr(ui)
+    shell("am force-stop com.google.android.projection.gearhead")
+    time.sleep(1)
+    shell("am start -W -a com.android.settings.action.IA_SETTINGS -p com.google.android.projection.gearhead")
+    time.sleep(2)
+    dismiss_anr(ui)
+    open_overflow(ui, "retry-overflow")
+    nodes = ui.dump("retry-server-menu")
+    server = ui.find(nodes, ["Start head unit server", "Head unit server"])
+    if not server:
+        shell("input keyevent 4")
+        time.sleep(1)
+        open_overflow(ui, "retry-overflow-2")
+        nodes = ui.dump("retry-server-menu-2")
+        server = ui.find(nodes, ["Start head unit server", "Head unit server"])
+    if not server:
+        raise RuntimeError("Start head unit server entry not found after restart")
+    tap_node(server)
+    for _ in range(10):
+        if port_listening(5277):
+            log("head unit server is listening on 5277 after restart")
+            return
+        time.sleep(1)
+    raise RuntimeError("port 5277 not listening after head unit server restart")
+
+
+def connect_dhu(ui: Ui, attempts: int = 3) -> Dhu:
+    for attempt in range(1, attempts + 1):
+        name = "dhu.log" if attempt == 1 else f"dhu-attempt-{attempt}.log"
+        dhu = Dhu(OUT / name)
+        if dhu.wait_for_tls(20):
+            dhu.send("focus video")
+            time.sleep(2)
+            shot = OUT / ("09-dhu-first-connect.png" if attempt == 1 else f"09-dhu-first-connect-{attempt}.png")
+            if dhu.screenshot(shot):
+                return dhu
+        log(f"DHU connection attempt {attempt} did not become ready")
+        dhu.stop()
+        restart_head_unit_server(ui)
+        time.sleep(2)
+    raise RuntimeError("DHU did not connect after retries")
 
 
 def accept_android_auto_onboarding(ui: Ui) -> None:
@@ -492,11 +554,7 @@ def main() -> int:
         grant_notification_listener()
         cp = adb("emu", "redir", "add", "tcp:5277:5277")
         log(f"adb emu redir: {(cp.stdout + cp.stderr).strip()}")
-        dhu = Dhu(OUT / "dhu.log")
-        time.sleep(4)
-        dhu.send("focus video")
-        time.sleep(8)
-        dhu.screenshot(OUT / "09-dhu-first-connect.png")
+        dhu = connect_dhu(ui)
         accept_android_auto_onboarding(ui)
         time.sleep(3)
         dhu.send("focus video")
