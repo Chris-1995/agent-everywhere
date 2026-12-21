@@ -808,6 +808,78 @@ class BridgeHttpTest(unittest.TestCase):
             "/api/session/ses_x/message?limit=20&cursor=c20",
         ])
 
+    def test_history_before_keeps_long_answer_whole_across_returned_pages(self):
+        raw = []
+        expected = []
+        for index in range(12):
+            time = 1000 + index * 10
+            raw.append({"id": f"u{index}", "type": "user", "text": f"q{index}",
+                        "time": {"created": time}})
+            raw.append({"id": f"a{index}", "type": "assistant",
+                        "content": [{"type": "text", "text": f"a{index}"}],
+                        "time": {"created": time + 1}})
+            expected.extend([
+                {"role": "user", "text": f"q{index}", "time": time},
+                {"role": "assistant", "text": f"a{index}", "time": time + 1},
+            ])
+        raw.append({"id": "u_long", "type": "user", "text": "long q",
+                    "time": {"created": 2000}})
+        expected.append({"role": "user", "text": "long q", "time": 2000})
+        for step in range(25):
+            raw.append({
+                "id": f"a_long_{step}", "type": "assistant",
+                "content": [{"type": "text", "text": f"{step},"}],
+                "time": {"created": 2001 + step},
+            })
+        expected.append({
+            "role": "assistant",
+            "text": "".join(f"{step}," for step in range(25)),
+            "time": 2025,
+        })
+        raw.append({"id": "u_new", "type": "user", "text": "new q",
+                    "time": {"created": 3000}})
+        raw.append({"id": "a_new", "type": "assistant",
+                    "content": [{"type": "text", "text": "new a"}],
+                    "time": {"created": 3001}})
+        expected.extend([
+            {"role": "user", "text": "new q", "time": 3000},
+            {"role": "assistant", "text": "new a", "time": 3001},
+        ])
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            query = parse_qs(urlparse(path).query)
+            limit = int(query["limit"][0])
+            cursor = query.get("cursor", [None])[0]
+            offset = int(cursor[1:]) if cursor else 0
+            remaining = raw[:len(raw) - offset] if offset else raw
+            page = list(reversed(remaining[-limit:]))
+            next_offset = offset + len(page)
+            next_cursor = f"c{next_offset}" if next_offset < len(raw) else None
+            body = {"data": page, "cursor": {"next": next_cursor}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(body), "")
+
+        pages = []
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            cursor = ""
+            for _ in range(10):
+                code, body = self._get(
+                    f"/sessions/ses_x/history?limit=2&before={cursor}")
+                self.assertEqual(code, 200)
+                pages.append(body)
+                if body["next"] is None:
+                    self.assertFalse(body["has_more"])
+                    break
+                self.assertTrue(body["has_more"])
+                cursor = body["next"]
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(pages[-1]["messages"] + pages[-2]["messages"], expected)
+        long_turns = [turn for page in pages for turn in page["messages"]
+                      if turn["role"] == "assistant" and turn["text"].startswith("0,")]
+        self.assertEqual(len(long_turns), 1)
+        self.assertEqual(long_turns[0]["text"],
+                         "".join(f"{step}," for step in range(25)))
+
     def test_history_before_dedupes_overlapping_pages_and_caps_raw_limit(self):
         raw = [
             {"id": f"u{index}", "type": "user", "text": f"q{index}",
