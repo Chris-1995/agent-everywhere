@@ -409,6 +409,7 @@ private fun AeTableRow(
             ) {
                 AeMarkdownInlineText(
                     inlines = cell,
+                    modifier = Modifier.fillMaxWidth(),
                     style = if (header) {
                         AeTheme.type.label.copy(fontWeight = FontWeight.SemiBold)
                     } else {

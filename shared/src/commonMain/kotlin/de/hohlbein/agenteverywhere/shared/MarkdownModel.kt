@@ -158,6 +158,10 @@ private fun parseBlocks(
                 val inner = parseBlocks(node.children, text, linkMap)
                 if (inner.isNotEmpty()) blocks += MarkdownBlock.Quote(inner)
             }
+            GFMElementTypes.ALERT -> {
+                val inner = parseBlocks(node.children, text, linkMap)
+                if (inner.isNotEmpty()) blocks += MarkdownBlock.Quote(inner)
+            }
             GFMElementTypes.TABLE -> blocks += parseTable(node, text, linkMap)
             MarkdownTokenTypes.HORIZONTAL_RULE -> blocks += MarkdownBlock.Rule
             MarkdownElementTypes.HTML_BLOCK -> {
@@ -334,7 +338,28 @@ private fun parseInlines(
         }
     }
 
-    for (node in nodes) {
+    var index = 0
+    while (index < nodes.size) {
+        val node = nodes[index]
+        if (node.type != MarkdownTokenTypes.BLOCK_QUOTE &&
+            node.type != MarkdownTokenTypes.WHITE_SPACE
+        ) {
+            skipOneSpace = false
+        }
+        if (node.type == MarkdownTokenTypes.LT &&
+            nodes.getOrNull(index + 1)?.type == MarkdownTokenTypes.EMAIL_AUTOLINK &&
+            nodes.getOrNull(index + 2)?.type == MarkdownTokenTypes.GT
+        ) {
+            val email = cleanUrl(nodes[index + 1].getTextInNode(text).toString())
+            if (email.isNotEmpty()) {
+                out += MarkdownInline.Link(
+                    "mailto:$email",
+                    listOf(MarkdownInline.Text(email, style.bold, style.italic, style.strike)),
+                )
+            }
+            index += 3
+            continue
+        }
         when (node.type) {
             MarkdownTokenTypes.TEXT,
             MarkdownTokenTypes.CODE_LINE,
@@ -391,6 +416,15 @@ private fun parseInlines(
             MarkdownElementTypes.FULL_REFERENCE_LINK,
             MarkdownElementTypes.SHORT_REFERENCE_LINK -> addReferenceLink(out, node, text, linkMap, style)
             MarkdownElementTypes.AUTOLINK -> addAutoLink(out, node, text, style)
+            MarkdownTokenTypes.EMAIL_AUTOLINK -> {
+                val email = cleanUrl(node.getTextInNode(text).toString())
+                if (email.isNotEmpty()) {
+                    out += MarkdownInline.Link(
+                        "mailto:$email",
+                        listOf(MarkdownInline.Text(email, style.bold, style.italic, style.strike)),
+                    )
+                }
+            }
             GFMTokenTypes.GFM_AUTOLINK -> {
                 val raw = node.getTextInNode(text).toString()
                 if (raw.isNotEmpty()) {
@@ -415,6 +449,7 @@ private fun parseInlines(
                 }
             }
         }
+        index += 1
     }
     return out
 }
@@ -502,11 +537,9 @@ private fun addInlineLink(
 ) {
     val labelNode = node.findChildOfType(MarkdownElementTypes.LINK_TEXT)
     val label = parseLinkLabel(labelNode, text, linkMap, style)
-    val url = cleanUrl(
-        node.findChildOfType(MarkdownElementTypes.LINK_DESTINATION)
-            ?.getTextInNode(text)
-            ?.toString(),
-    )
+    val destinationNode = node.findChildOfType(MarkdownElementTypes.AUTOLINK)
+        ?: node.findChildOfType(MarkdownElementTypes.LINK_DESTINATION)
+    val url = cleanUrl(destinationNode?.getTextInNode(text)?.toString())
     when {
         url.isEmpty() -> out += label
         label.isEmpty() -> out += MarkdownInline.Link(url, listOf(MarkdownInline.Text(url, style.bold, style.italic, style.strike)))
@@ -563,8 +596,10 @@ private fun ASTNode.findLinkLabel(): ASTNode? {
     return null
 }
 
-private fun cleanUrl(raw: String?): String =
-    raw.orEmpty().trim().removeSurrounding("<", ">").trim()
+private fun cleanUrl(raw: String?): String {
+    val trimmed = raw.orEmpty().trim().removeSurrounding("<", ">").trim()
+    return decodeLeafText(trimmed)
+}
 
 private fun trimInlines(inlines: List<MarkdownInline>): List<MarkdownInline> {
     if (inlines.isEmpty()) return inlines

@@ -206,4 +206,72 @@ class MarkdownModelTest {
         assertTrue(inlines.any { it is MarkdownInline.Text && it.bold && it.code && it.text == "main" })
         assertNotNull(inlines.firstOrNull())
     }
+
+    @Test
+    fun angleBracketAndEscapedLinkDestinationsAreNormalized() {
+        val blocks = parseMarkdown(
+            "[Docs](<https://example.test/a>) " +
+                "[Titled](<https://example.test/b> \"Title\") " +
+                "[Escaped](https://example.test/a\\(b\\)) " +
+                "[Query](https://a.test/?a=1&amp;b=2)",
+        )
+
+        val links = blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines
+            .filterIsInstance<MarkdownInline.Link>()
+        assertEquals(
+            listOf(
+                "https://example.test/a",
+                "https://example.test/b",
+                "https://example.test/a(b)",
+                "https://a.test/?a=1&b=2",
+            ),
+            links.map { it.url },
+        )
+        assertEquals(
+            listOf("Docs", "Titled", "Escaped", "Query"),
+            links.map { markdownInlineText(it.children) },
+        )
+    }
+
+    @Test
+    fun alertBlockquoteKeepsItsBody() {
+        val note = parseMarkdown("> [!NOTE]\n> alert body")
+        val noteQuote = note.filterIsInstance<MarkdownBlock.Quote>().single()
+        assertEquals(
+            "alert body",
+            markdownInlineText(noteQuote.blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+
+        val warning = parseMarkdown("> [!WARNING]\n> Bridge is down")
+        val warningQuote = warning.filterIsInstance<MarkdownBlock.Quote>().single()
+        assertEquals(
+            "Bridge is down",
+            markdownInlineText(warningQuote.blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+    }
+
+    @Test
+    fun blockQuoteContinuationWithoutSpaceKeepsFollowingSpaces() {
+        val first = parseMarkdown("> a\n>b *c* d")
+        val firstQuote = first.filterIsInstance<MarkdownBlock.Quote>().single()
+        val firstInlines = firstQuote.blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines
+        assertEquals("a\nb c d", markdownInlineText(firstInlines))
+        assertTrue(firstInlines.any { it is MarkdownInline.Text && it.text == "c" && it.italic })
+
+        val second = parseMarkdown("> a\n>**b** c")
+        val secondQuote = second.filterIsInstance<MarkdownBlock.Quote>().single()
+        val secondInlines = secondQuote.blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines
+        assertEquals("a\nb c", markdownInlineText(secondInlines))
+        assertTrue(secondInlines.any { it is MarkdownInline.Text && it.text == "b" && it.bold })
+    }
+
+    @Test
+    fun emailAutolinksBecomeMailtoLinks() {
+        val blocks = parseMarkdown("Mail <user@example.test> now")
+        val inlines = blocks.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines
+        val link = inlines.filterIsInstance<MarkdownInline.Link>().single()
+        assertEquals("mailto:user@example.test", link.url)
+        assertEquals("user@example.test", markdownInlineText(link.children))
+        assertEquals("Mail user@example.test now", markdownInlineText(inlines))
+    }
 }
