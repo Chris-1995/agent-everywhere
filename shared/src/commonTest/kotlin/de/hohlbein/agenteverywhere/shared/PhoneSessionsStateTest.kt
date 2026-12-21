@@ -383,4 +383,21 @@ class PhoneSessionsStateTest {
             latestMessagePreview(messages),
         )
     }
+
+    @Test
+    fun previewInlinesKeepMarkdownFormatting() {
+        val messages = listOf(
+            Message(
+                "assistant",
+                "Merged [PR #65](https://example.test/pull/65)\ninto **`main`**",
+                1,
+            ),
+        )
+
+        val inlines = latestMessagePreviewInlines(messages)!!
+
+        assertEquals("Merged PR #65 into main", markdownInlineText(inlines))
+        assertTrue(inlines.any { it is MarkdownInline.Link })
+        assertTrue(inlines.any { it is MarkdownInline.Text && it.bold && it.code })
+    }
 }

@@ -41,7 +41,7 @@ import de.hohlbein.agenteverywhere.shared.NO_MESSAGES_PREVIEW
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
-import de.hohlbein.agenteverywhere.shared.latestMessagePreview
+import de.hohlbein.agenteverywhere.shared.latestMessagePreviewInlines
 
 @Composable
 fun AeSessionsScreen(
@@ -317,13 +317,27 @@ private fun AeSessionRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    latestMessagePreview(session.messages) ?: NO_MESSAGES_PREVIEW,
-                    style = AeTheme.type.caption,
-                    color = AeTheme.colors.inkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val preview = remember(session.messages) {
+                    latestMessagePreviewInlines(session.messages)
+                }
+                if (preview == null) {
+                    Text(
+                        NO_MESSAGES_PREVIEW,
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    AeMarkdownInlineText(
+                        inlines = preview,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (deleting) {
                 Text(

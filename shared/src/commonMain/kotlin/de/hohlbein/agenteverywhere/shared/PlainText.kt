@@ -21,7 +21,7 @@ private val whitespace = Regex("""\s+""")
 
 /**
  * Renders Markdown as readable plain text for surfaces without a rich text renderer,
- * such as phone session previews and chat bubbles. Links keep their label, code and
+ * such as notifications and one-line fallbacks. Links keep their label, code and
  * emphasis lose their markers, and fenced code blocks keep their content.
  */
 fun markdownToPlainText(markdown: String): String {

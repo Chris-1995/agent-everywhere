@@ -20,9 +20,7 @@ fun phoneChatMessages(state: ChatState): List<Message> {
         .takeIf { state.waiting && it.isNotBlank() }
         ?.let { Message(role = "assistant", text = it) }
     val messages = if (partial == null) state.messages.orEmpty() else state.messages.orEmpty() + partial
-    return messages
-        .map { it.copy(text = markdownToPlainText(it.text)) }
-        .filter { it.text.isNotBlank() }
+    return messages.filter { it.text.isNotBlank() }
 }
 
 fun phoneChatUi(

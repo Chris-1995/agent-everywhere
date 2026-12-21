@@ -144,3 +144,10 @@ fun latestMessagePreview(messages: List<Message>): String? =
         ?.text
         ?.let(::singleLinePreview)
         ?.takeIf { it.isNotEmpty() }
+
+/** Formatted, single-line preview runs for the session row. */
+fun latestMessagePreviewInlines(messages: List<Message>): List<MarkdownInline>? =
+    messages.lastOrNull { it.text.isNotBlank() }
+        ?.text
+        ?.let(::markdownPreviewInlines)
+        ?.takeIf { markdownInlineText(it).isNotEmpty() }

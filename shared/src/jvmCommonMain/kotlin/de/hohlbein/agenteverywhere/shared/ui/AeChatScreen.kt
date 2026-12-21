@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -80,10 +81,13 @@ fun AeChatScreen(
     inputAccessory: @Composable (PhoneChatUi) -> Unit = {},
     onAssistantAnswer: (Message) -> Unit = {},
     cache: ChatCacheStore? = null,
+    onOpenLink: ((url: String, inApp: Boolean) -> Unit)? = null,
 ) {
     val state = remember(session.id) { ChatState(client, session.id, cache) }
     var revision by remember(session.id) { mutableStateOf(0) }
     var loadInFlight by remember(session.id) { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
+    var pendingLink by remember(session.id) { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     // Plain holder: a fast failed send must see the cleared field before recomposition runs.
@@ -243,7 +247,13 @@ fun AeChatScreen(
                         if (ui.waiting) {
                             item { AeWaitingRow() }
                         }
-                        items(ui.messages.asReversed()) { message -> AeMessageRow(message, session.kind) }
+                        items(ui.messages.asReversed()) { message ->
+                            AeMessageRow(
+                                message = message,
+                                kind = session.kind,
+                                onLinkClick = { url -> pendingLink = url },
+                            )
+                        }
                     }
                 }
                 ui.error?.let { message ->
@@ -305,6 +315,28 @@ fun AeChatScreen(
             }
         }
     }
+    pendingLink?.let { url ->
+        AeLinkChooserDialog(
+            url = url,
+            onDismiss = { pendingLink = null },
+            onOpenInApp = {
+                pendingLink = null
+                if (onOpenLink != null) {
+                    onOpenLink(url, true)
+                } else {
+                    runCatching { uriHandler.openUri(url) }
+                }
+            },
+            onOpenInBrowser = {
+                pendingLink = null
+                if (onOpenLink != null) {
+                    onOpenLink(url, false)
+                } else {
+                    runCatching { uriHandler.openUri(url) }
+                }
+            },
+        )
+    }
 }
 
 /**
@@ -362,7 +394,11 @@ private fun AeWaitingRow() {
 }
 
 @Composable
-private fun AeMessageRow(message: Message, kind: SessionKind) {
+private fun AeMessageRow(
+    message: Message,
+    kind: SessionKind,
+    onLinkClick: (String) -> Unit,
+) {
     val fromUser = message.role == "user"
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -395,7 +431,10 @@ private fun AeMessageRow(message: Message, kind: SessionKind) {
                     )
                 }
             }
-            Text(message.text, style = AeTheme.type.body, color = AeTheme.colors.ink)
+            AeMarkdown(
+                markdown = message.text,
+                onLinkClick = onLinkClick,
+            )
         }
     }
 }

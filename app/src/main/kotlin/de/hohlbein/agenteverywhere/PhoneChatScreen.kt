@@ -3,6 +3,7 @@ package de.hohlbein.agenteverywhere
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -112,6 +113,15 @@ fun PhoneChatScreen(
             )
         },
         cache = cache,
+        onOpenLink = { url, inApp ->
+            if (inApp && isWebLink(url)) {
+                overlay = overlay.open(url)
+            } else {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            }
+        },
     )
     if (overlay.isOpen) {
         PageOverlay(
@@ -121,6 +131,9 @@ fun PhoneChatScreen(
         )
     }
 }
+
+private fun isWebLink(url: String): Boolean =
+    url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
 
 @Composable
 private fun MicButton(
