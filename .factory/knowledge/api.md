@@ -131,6 +131,15 @@ Existing routes:
   join of `content[].text` for parts with `type == "text"`; other part types are dropped.
   Errors from opencode keep their status. Session previews (`?history=K`) use the same
   `recent_messages()` path and cache.
+- Older history pages: `GET /sessions/<id>/history?limit=N&before=<cursor>` returns
+  `{"messages", "next", "has_more"}` with visible turns oldest first. A blank `before=`
+  starts at the newest page with `order=desc&limit=min(max(N*4,20),200)`; later pages
+  call `limit<=200&cursor=<before>` without `order`. Raw pages are consumed whole, a
+  leading assistant turn crossing a raw boundary pulls older pages until the turn is
+  whole, duplicate raw ids across pages are dropped, and `next`/`has_more` are
+  null/false at the start of the session. `HISTORY_RAW_MAX` is capped at 200 (opencode
+  rejects larger limits). Plain `/history`, `?after=<hash>` and `/history/hash` keep
+  their old response shapes.
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body
   must be a JSON object with a `questions` list, else 400. Returns the stored card.
 - `GET /sessions/<id>/card` returns the stored card as JSON, gzip-encoded with

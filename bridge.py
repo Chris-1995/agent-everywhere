@@ -28,7 +28,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/share/agent-everywhere"))
 META = STATE / "meta"
@@ -473,7 +473,8 @@ def session_history(sid: str, limit: int = 50, latest: bool = False) -> tuple[in
 
 HISTORY_OVERFETCH = 4
 HISTORY_RAW_MIN = 20
-HISTORY_RAW_MAX = OPENCODE_MESSAGE_LIMIT_MAX
+# opencode rejects message requests with limit > 200.
+HISTORY_RAW_MAX = min(OPENCODE_MESSAGE_LIMIT_MAX, 200)
 
 
 def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
@@ -500,6 +501,65 @@ def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
         if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
             return 200, {"messages": messages[-wanted:]}
         raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
+
+
+def _message_page(sid: str, limit: int, cursor: str | None = None):
+    limit = min(max(1, limit), HISTORY_RAW_MAX)
+    if cursor:
+        path = (f"/api/session/{sid}/message?limit={limit}"
+                f"&cursor={quote(cursor, safe='')}")
+    else:
+        path = f"/api/session/{sid}/message?order=desc&limit={limit}"
+    return _api("GET", path)
+
+
+def history_page(sid: str, limit: int = 50, before: str | None = None):
+    """Older page of visible chat turns, following opencode's backward cursor.
+
+    `before` is the opaque cursor from the previous page's `next`; an empty
+    value starts at the newest page. Raw pages are consumed whole so `next`
+    stays aligned. If a page starts inside a multi-step assistant turn, older
+    pages are joined until that turn is whole. Duplicate raw ids across pages
+    are dropped so overlapping page boundaries never repeat visible messages.
+    """
+    wanted = max(1, limit)
+    raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+    cursor = before or None
+    raw: list = []
+    seen_ids: set[str] = set()
+    next_cursor = None
+    turns: list[dict] = []
+    while True:
+        status, response = _message_page(sid, raw_limit, cursor)
+        if status != 200 or not isinstance(response, dict):
+            return status, response
+        data = response.get("data")
+        page = data if isinstance(data, list) else []
+        cursor_info = response.get("cursor")
+        page_next = cursor_info.get("next") if isinstance(cursor_info, dict) else None
+        next_cursor = page_next if isinstance(page_next, str) and page_next else None
+        oldest_first = []
+        for msg in reversed(page):
+            if isinstance(msg, dict):
+                mid = msg.get("id")
+                if isinstance(mid, str) and mid:
+                    if mid in seen_ids:
+                        continue
+                    seen_ids.add(mid)
+            oldest_first.append(msg)
+        raw = oldest_first + raw
+        turns = chat_turns(raw)
+        if not page:
+            next_cursor = None
+            break
+        if not next_cursor:
+            break
+        if (raw and _is_assistant(raw[0])) or len(turns) < wanted:
+            cursor = next_cursor
+            continue
+        break
+    return 200, {"messages": turns, "next": next_cursor,
+                 "has_more": next_cursor is not None}
 
 
 def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
@@ -1143,6 +1203,10 @@ class Handler(BaseHTTPRequestHandler):
                     "reset": True,
                     "messages": window,
                 })
+            if "before" in query:
+                before = (query.get("before") or [""])[0] or None
+                status, response = history_page(parts[1], limit, before)
+                return self._send(status, response)
             status, response = recent_messages(parts[1], limit)
             return self._send(status, response)
 
