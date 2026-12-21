@@ -12,7 +12,16 @@ mkdir -p "$OUT_DIR" "$APK_DIR"
 rm -f "$OUT_DIR"/*.apkm "$OUT_DIR"/*.apk
 
 echo "Fetching Android Auto variants from $RELEASE_URL"
-"$TOOL" info "$RELEASE_URL" --json > build/android-auto-info.json
+ok=0
+for attempt in 1 2 3 4; do
+  if "$TOOL" info "$RELEASE_URL" --json > build/android-auto-info.json && test -s build/android-auto-info.json; then
+    ok=1
+    break
+  fi
+  echo "APKMirror info attempt $attempt failed; retrying" >&2
+  sleep $((attempt * 10))
+done
+test "$ok" = 1
 INDEX="$(python3 - <<'PY'
 import json
 variants = json.load(open("build/android-auto-info.json"))["variants"]
@@ -25,7 +34,16 @@ else:
 PY
 )"
 echo "Using variant index $INDEX"
-"$TOOL" download "$RELEASE_URL" -i "$INDEX" -o "$OUT_DIR"
+ok=0
+for attempt in 1 2 3 4; do
+  if "$TOOL" download "$RELEASE_URL" -i "$INDEX" -o "$OUT_DIR"; then
+    ok=1
+    break
+  fi
+  echo "APKMirror download attempt $attempt failed; retrying" >&2
+  sleep $((attempt * 10))
+done
+test "$ok" = 1
 
 APKM="$(find "$OUT_DIR" -maxdepth 1 -name '*.apkm' -print -quit)"
 test -n "$APKM"

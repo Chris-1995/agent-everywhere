@@ -197,7 +197,17 @@ jobs:
           python3 -m venv .venv-car
           .venv-car/bin/pip install --quiet \
             "git+https://github.com/chukfinley/apkmirror-dl@5189e2e15ac92474720500512c8dda9271d6cfe7"
+      - name: Restore Android Auto bundle cache
+        id: android-auto-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/android-auto
+            build/android-auto-apks
+            build/android-auto-info.json
+          key: android-auto-18.2.6646-x86_64-v1
       - name: Fetch Android Auto bundle
+        if: steps.android-auto-cache.outputs.cache-hit != 'true'
         run: bash .github/scripts/car-fetch-android-auto.sh .venv-car/bin/apkmirror-dl
       - name: Enable KVM
         run: |
