@@ -8,9 +8,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.debugBridgeUrl
 import de.hohlbein.agenteverywhere.shared.isBridgeUnreachable
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
@@ -30,7 +32,9 @@ private const val DELETE_ERROR = "Could not delete the session"
 
 class SessionsScreen(
     carContext: CarContext,
-    private val client: BridgeClient = HttpBridgeClient(),
+    private val client: BridgeClient = HttpBridgeClient(
+        debugBridgeUrl(carContext) ?: DEFAULT_BRIDGE_URL,
+    ),
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var state = CarSessionsState()

@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Loopback fake bridge for the Android Auto E2E run.
+
+The car app is pointed at http://127.0.0.1:8765 through the debug-only
+`ae_debug_bridge_url` global setting and `adb reverse`. Requests are printed and
+appended to a log file so the E2E run can assert that the car screen loaded
+sessions from the bridge.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+SESSIONS = [
+    {
+        "id": "ses_car_1",
+        "title": "Road trip notes",
+        "kind": "general",
+        "messages": [
+            {"role": "user", "text": "Pack the charger", "time": 1_700_000_000_000},
+            {"role": "assistant", "text": "Charger is on the list.", "time": 1_700_000_001_000},
+        ],
+    },
+    {
+        "id": "ses_car_2",
+        "title": "Build status",
+        "kind": "work",
+        "messages": [
+            {"role": "assistant", "text": "Pipeline is green.", "time": 1_700_000_100_000},
+        ],
+    },
+    {
+        "id": "ses_car_3",
+        "title": "Decide the route",
+        "kind": "decision",
+        "messages": [
+            {"role": "assistant", "text": "Which route should we take?", "time": 1_700_000_200_000},
+        ],
+    },
+]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "CarFakeBridge/1.0"
+    log_file = None
+
+    def log_message(self, fmt: str, *args) -> None:  # noqa: A003
+        return
+
+    def _record(self, method: str, target: str, body: bytes = b"") -> None:
+        line = f"{time.strftime('%H:%M:%S')} {method} {target}"
+        if body:
+            line += f" body={body.decode('utf-8', 'replace')}"
+        print(line, flush=True)
+        if self.log_file:
+            self.log_file.write(line + "\n")
+            self.log_file.flush()
+
+    def _send(self, code: int, payload: object) -> None:
+        data = json.dumps(payload).encode("utf-8") if not isinstance(payload, bytes) else payload
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._record("GET", self.path)
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+        if parsed.path in ("/health", "/"):
+            self._send(200, {"ok": True})
+            return
+        if parsed.path == "/sessions":
+            history_limit = int((query.get("history") or ["0"])[0])
+            sessions = []
+            for session in SESSIONS:
+                item = dict(session)
+                if history_limit > 0:
+                    item["messages"] = session["messages"][-history_limit:]
+                else:
+                    item.pop("messages", None)
+                sessions.append(item)
+            self._send(200, {"sessions": sessions})
+            return
+        if parsed.path.startswith("/sessions/") and parsed.path.endswith("/history"):
+            session_id = parsed.path.split("/")[2]
+            session = next((s for s in SESSIONS if s["id"] == session_id), None)
+            if session is None:
+                self._send(404, {"error": "Unknown session"})
+            else:
+                self._send(200, {"messages": session["messages"]})
+            return
+        if parsed.path.startswith("/sessions/") and parsed.path.endswith("/history/hash"):
+            self._send(200, {"hash": "fakehash"})
+            return
+        self._send(404, {"error": "Not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length) if length else b""
+        self._record("POST", self.path, body)
+        parsed = urlparse(self.path)
+        if parsed.path == "/sessions":
+            self._send(200, {"id": "ses_car_created"})
+            return
+        if parsed.path.startswith("/sessions/") and parsed.path.endswith("/channel"):
+            self._send(200, {"channel": "car"})
+            return
+        self._send(404, {"error": "Not found"})
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--log", default="build/outputs/car-e2e/fake-bridge-requests.log")
+    args = parser.parse_args()
+    log_path = args.log
+    try:
+        fh = open(log_path, "a", encoding="utf-8")
+    except OSError:
+        fh = None
+    Handler.log_file = fh
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    print(f"fake bridge listening on 127.0.0.1:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        if fh:
+            fh.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
