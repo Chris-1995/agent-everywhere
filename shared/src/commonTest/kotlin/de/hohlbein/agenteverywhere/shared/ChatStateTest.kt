@@ -1363,4 +1363,30 @@ class ChatStateTest {
         )
         assertFalse(reopened.hasMoreOlder)
     }
+
+    @Test
+    fun unsupportedHistoryPageKeepsOlderPagesAvailableWithoutPersistingExhaustion() = runBlocking {
+        val one = Message("user", "One", 1)
+        val store = MemoryChatCacheStore()
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(one) },
+            historyPageResult = { null },
+        )
+        val state = ChatState(client, "ses_one", store, historyLimit = 1)
+        state.load()
+        assertTrue(state.hasMoreOlder)
+
+        assertFalse(state.loadOlder())
+
+        assertTrue(state.hasMoreOlder)
+        assertNull(state.error)
+        assertEquals(listOf(one), state.messages)
+        assertTrue(phoneChatUi(state, "").hasMoreOlder)
+        val cached = store.load("ses_one")!!
+        assertFalse(cached.olderExhausted)
+        assertNull(cached.olderNext)
+
+        val reopened = ChatState(client, "ses_one", store, historyLimit = 1)
+        assertTrue(reopened.hasMoreOlder)
+    }
 }

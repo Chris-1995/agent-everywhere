@@ -698,6 +698,13 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun historyPageReturnsNullForLegacyBridgeResponse() = withStub(
+        body = """{"messages":[{"role":"user","text":"Hello","time":1}]}""",
+    ) { stub ->
+        assertNull(HttpBridgeClient(stub.url).historyPage("ses_one", null, limit = 20))
+    }
+
+    @Test
     fun modelsParsesEnabledModelsAndVariants() = withStub(
         body = """{"models":[
             {"id":"glm-5.3-fast","providerID":"opencode-go","name":"GLM-5.3 Fast",

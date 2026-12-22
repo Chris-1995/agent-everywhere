@@ -7,6 +7,7 @@ import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.ToolActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,18 +53,45 @@ class ChatTemplateTest {
     }
 
     @Test
-    fun showsLoadedTurnsIncludingOlderPagesWithSenderAndText() {
+    fun showsNewestTenInConversationAndOlderPagesInHistorySurface() {
         val messages = (1..12).map { index ->
             Message(if (index % 2 == 0) "assistant" else "user", "turn $index", index * 1000L)
         }
 
         val template = buildChatTemplate("ses_one", "Nightly run", messages)
         assertFalse(template.isLoading)
-        val item = template.singleList!!.items.single() as ConversationItem
-
+        val item = template.singleList!!.items.filterIsInstance<ConversationItem>().single()
         assertEquals("ses_one", item.id)
-        assertEquals((1..12).map { "turn $it" },
-            item.messages.map { it.body.toString() })
+        assertEquals((3..12).map { "turn $it" }, item.messages.map { it.body.toString() })
+        val historyLink = template.singleList!!.items.filterIsInstance<Row>()
+            .single { it.title.toString() == "Message history" }
+        assertNotNull(historyLink.onClickDelegate)
+
+        val history = buildChatHistoryTemplate("Nightly run", messages)
+        val historyRows = history.singleList!!.items.filterIsInstance<Row>()
+            .filter { it.title.toString() == "Me" || it.title.toString() == "Agent" }
+        assertEquals((1..12).map { "turn $it" }, historyRows.map { it.texts.single().toString() })
+        assertEquals(
+            (1..12).map { if (it % 2 == 0) "Agent" else "Me" },
+            historyRows.map { it.title.toString() },
+        )
+    }
+
+    @Test
+    fun loadOlderRowShowsProgressAndDisablesASecondTap() {
+        val template = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = listOf(Message("user", "Hello", 1)),
+            hasMoreOlder = true,
+            loadingOlder = true,
+            onLoadOlder = { error("second tap must not load") },
+        )
+
+        val row = template.singleList!!.items.first() as Row
+        assertEquals("Loading older messages…", row.title.toString())
+        assertFalse(row.isEnabled)
+        assertNull(row.onClickDelegate)
     }
 
     @Test

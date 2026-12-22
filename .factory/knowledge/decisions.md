@@ -370,7 +370,9 @@ recognition, no cached answers.
   `mergeOlderMessages`, keeps the existing history hash, saves all loaded pages and the
   cursor/exhausted state to the same cache, and exposes `hasMoreOlder`/`loadingOlder`;
   the `Start of session` hint shows once no older page remains. The car chat gets a
-  `Load older messages` row and renders the loaded pages in its conversation. Shared
+  `Load older messages` row (a disabled loading row while fetching) and a read-only
+  ListTemplate-of-Rows `Message history` view that shows the loaded pages; the
+  ConversationItem keeps the newest ten messages that ListTemplate can render. Shared
   pager and client call live in `shared`; phone and desktop share the Compose pull
   gesture.
 - Shared Markdown renderer (#127, #129, #135, 2026-12-21): chat uses a custom Compose

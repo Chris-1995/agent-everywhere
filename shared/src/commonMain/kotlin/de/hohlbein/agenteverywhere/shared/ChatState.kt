@@ -125,12 +125,10 @@ class ChatState(
         val result = withContext(ioDispatcher) {
             runCatching { fetchOlder(current) }
         }
+        var loadedPage = false
         result.onSuccess { page ->
-            if (page == null) {
-                hasMoreOlder = false
-                olderExhausted = true
-                olderNext = null
-            } else {
+            if (page != null) {
+                loadedPage = true
                 // Merge into the latest list: a send or refresh may have finished while
                 // the older page was in flight. Newer tail messages belong at the end.
                 val withOlder = mergeOlderMessages(messages.orEmpty(), page.older)
@@ -140,6 +138,7 @@ class ChatState(
                 hasMoreOlder = more
                 if (!more) olderExhausted = true
             }
+            // A null page is an unsupported legacy bridge; keep older pages available.
             error = null
             unreachable = false
         }.onFailure {
@@ -147,10 +146,10 @@ class ChatState(
             unreachable = it.isBridgeUnreachable()
         }
         loadingOlder = false
-        if (result.isSuccess) {
+        if (result.isSuccess && loadedPage) {
             withContext(ioDispatcher) { saveCache() }
         }
-        return result.isSuccess
+        return result.isSuccess && loadedPage
     }
 
     /**

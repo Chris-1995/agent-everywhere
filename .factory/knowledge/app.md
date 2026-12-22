@@ -354,7 +354,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Older messages (#141, decisions #112/#114): `ChatState.loadOlder()` calls
   `BridgeClient.historyPage(sessionId, before, limit = CHAT_OLDER_PAGE = 20)`
   (`HttpBridgeClient` requests `/sessions/<id>/history?limit=N&before=<encoded cursor>`
-  and parses `messages`/`next`/`has_more`; a legacy response yields no next page).
+  and parses `messages`/`next`/`has_more`; a response without both `next` and `has_more`
+  is an unsupported legacy bridge and returns `null`).
   When the cursor is unknown it walks from the newest page through `next` until
   messages older than the loaded window appear; raw pages can overlap across calls, so
   boundary messages repeated by an older page are dropped before accumulation,
@@ -366,19 +367,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
   and exhausted flag, so a reload keeps the cursor and a reopened fully loaded chat stays
   exhausted without walking again. `hasMoreOlder` stays true for a non-cleared loaded chat
   and from a cache with `olderExhausted` false, regardless of how many visible messages a
-  raw-limited reset/tail window returned; exhaustion is recorded only when an older page
-  result has no older messages or no next cursor (or an empty reset clears the chat), and
-  the start-of-session hint appears once no older page remains.
+  raw-limited reset/tail window returned; exhaustion is recorded only when a supported
+  older page result has no older messages or no next cursor (or an empty reset clears the
+  chat), and an unsupported `null` page leaves `hasMoreOlder` and the cache unexhausted so
+  a later bridge upgrade can still page; the start-of-session hint appears once no older
+  page remains.
   `PhoneChatUi` carries `hasMoreOlder` and `loadingOlder`; `AeChatScreen` wraps the
   reversed `LazyColumn` in `PullToRefreshBox` (classic indicator while `loadingOlder`),
   keys and markdown control state use stable role/time/text occurrence keys so prepending
   keeps the position and form state, only a changed newest message scrolls to item 0, and
   `Start of session` shows above the oldest message. Car `buildChatTemplate` takes
-  `hasMoreOlder`/`onLoadOlder`, adds a clickable `Load older messages` row above the
-  conversation item and renders every loaded non-blank message in the conversation
-  (previous ten-message truncation would hide loaded pages). `ChatScreen` keeps the list
-  visible while `loadingOlder`. #164 later realizes the car history experience on its
-  dedicated read-only history screen.
+  `hasMoreOlder`/`loadingOlder`/`onLoadOlder`/`onOpenHistory`, keeps the `ConversationItem`
+  to the newest ten messages (ListTemplate truncates a conversation to ten and drops the
+  oldest), adds a clickable `Load older messages` row above it that becomes a disabled
+  `Loading older messages…` row while the fetch runs, and offers a `Message history` row
+  once more than ten messages are loaded. That row switches `ChatScreen` to
+  `buildChatHistoryTemplate`, a read-only ListTemplate of Rows (plain text via
+  `markdownToPlainText`, sender via `messageSenderLabel`) that shows every loaded message
+  oldest-first, a `Back to chat` row, the same loading-aware `Load older messages` row and
+  a `Start of session` hint. `ChatScreen` keeps the list visible while `loadingOlder`.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.

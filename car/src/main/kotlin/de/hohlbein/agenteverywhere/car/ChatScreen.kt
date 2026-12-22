@@ -35,6 +35,7 @@ class ChatScreen(
     private val state = ChatState(client, session.id, historyLimit = CHAT_TURNS)
     private var loadInFlight = false
     private var pendingPoll: Job? = null
+    private var historyOpen = false
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) load()
@@ -73,6 +74,16 @@ class ChatScreen(
             state.loadOlder()
             invalidate()
         }
+        invalidate()
+    }
+
+    private fun openHistory() {
+        historyOpen = true
+        invalidate()
+    }
+
+    private fun closeHistory() {
+        historyOpen = false
         invalidate()
     }
 
@@ -118,8 +129,27 @@ class ChatScreen(
         }
     }
 
-    override fun onGetTemplate(): Template =
-        buildChatTemplate(
+    override fun onGetTemplate(): Template {
+        val status = ConnectionStatus.of(
+            bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
+            vpn.connected,
+        )
+        if (historyOpen) {
+            return buildChatHistoryTemplate(
+                title = session.title,
+                messages = state.messages.orEmpty(),
+                loading = state.messages == null || state.reloading,
+                loadingOlder = state.loadingOlder,
+                hasMoreOlder = state.hasMoreOlder,
+                error = state.error,
+                onLoadOlder = ::loadOlder,
+                onBack = ::closeHistory,
+                kind = session.kind,
+                status = status,
+                context = carContext,
+            )
+        }
+        return buildChatTemplate(
             sessionId = session.id,
             title = session.title,
             messages = state.messages.orEmpty(),
@@ -128,12 +158,12 @@ class ChatScreen(
             onReply = ::reply,
             kind = session.kind,
             context = carContext,
-            status = ConnectionStatus.of(
-                bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
-                vpn.connected,
-            ),
+            status = status,
             activity = state.activityState,
             hasMoreOlder = state.hasMoreOlder,
+            loadingOlder = state.loadingOlder,
             onLoadOlder = ::loadOlder,
+            onOpenHistory = ::openHistory,
         )
+    }
 }

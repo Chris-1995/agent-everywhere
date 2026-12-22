@@ -142,6 +142,8 @@ class HttpBridgeClient(
         val raw = requestOrNull("GET", "/sessions/$sessionId/history?limit=$limit&before=$cursor")
             ?: return null
         val obj = parseObject(raw)
+        // An older bridge ignores `before` and returns only the legacy messages object.
+        if (!obj.has("next") || !obj.has("has_more")) return null
         val next = optionalString(obj, "next")
         return HistoryPage(
             messages = parseMessages(obj.optJSONArray("messages")),
