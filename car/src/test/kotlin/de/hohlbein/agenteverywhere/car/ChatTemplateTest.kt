@@ -172,18 +172,45 @@ class ChatTemplateTest {
     }
 
     @Test
-    fun historyTemplateStaysWithinListTemplateLimit() {
+    fun historyTemplateStaysWithinListTemplateLimitAndPagesTheWindow() {
         val messages = (1..150).map { index -> Message("user", "turn $index", index * 1000L) }
 
         val template = buildChatHistoryTemplate("Nightly run", messages, error = "Bridge down")
 
         val items = template.singleList!!.items
         assertTrue(items.size <= HISTORY_MAX_ITEMS)
-        val texts = items.filterIsInstance<Row>().mapNotNull { it.texts.singleOrNull()?.toString() }
-        assertFalse(texts.contains("turn 1"))
-        assertTrue(texts.contains("turn 150"))
-        assertEquals("turn 150", texts.last())
+        val rows = items.filterIsInstance<Row>()
+        val messageTexts = rows.mapNotNull { row ->
+            row.texts.singleOrNull()?.toString()?.takeIf { it.startsWith("turn ") }
+        }
+        assertTrue(messageTexts.contains("turn 1"))
+        assertFalse(messageTexts.contains("turn 150"))
         assertEquals("Bridge down", (items.last() as Row).title.toString())
+        assertTrue(rows.any { it.title.toString() == "Newer messages" })
+        assertTrue(rows.none { it.title.toString() == "Start of session" })
+
+        val later = buildChatHistoryTemplate("Nightly run", messages, windowStart = 80)
+        val laterRows = later.singleList!!.items.filterIsInstance<Row>()
+        val laterTexts = laterRows.mapNotNull { row ->
+            row.texts.singleOrNull()?.toString()?.takeIf { it.startsWith("turn ") }
+        }
+        assertFalse(laterTexts.contains("turn 1"))
+        assertTrue(laterTexts.contains("turn 150"))
+        assertTrue(laterRows.any { it.title.toString() == "Earlier messages" })
+    }
+
+    @Test
+    fun startOfSessionOnlyShowsWhenAllLoadedMessagesFit() {
+        val short = (1..5).map { Message("user", "turn $it", it * 1000L) }
+        val shortRows = buildChatHistoryTemplate("Nightly run", short).singleList!!.items
+            .filterIsInstance<Row>()
+        assertTrue(shortRows.any { it.title.toString() == "Start of session" })
+        assertTrue(shortRows.none { it.title.toString() == "Newer messages" })
+
+        val long = (1..150).map { Message("user", "turn $it", it * 1000L) }
+        val longRows = buildChatHistoryTemplate("Nightly run", long).singleList!!.items
+            .filterIsInstance<Row>()
+        assertTrue(longRows.none { it.title.toString() == "Start of session" })
     }
 
     @Test

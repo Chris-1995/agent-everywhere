@@ -370,11 +370,13 @@ recognition, no cached answers.
   `mergeOlderMessages`, keeps the existing history hash, saves all loaded pages and the
   cursor/exhausted state to the same cache, and exposes `hasMoreOlder`/`loadingOlder`;
   the `Start of session` hint shows once no older page remains. The car chat gets a
-  `Load older messages` row (a disabled loading row while fetching) and a read-only
-  ListTemplate-of-Rows `Message history` view that shows the loaded pages; the
-  ConversationItem keeps the newest ten messages that ListTemplate can render. Shared
-  pager and client call live in `shared`; phone and desktop share the Compose pull
-  gesture.
+  `Load older messages` row (a disabled loading row while fetching) and a separate
+  pushed `ChatHistoryScreen` with a read-only ListTemplate-of-Rows window over the loaded
+  pages (paged with Earlier/Newer rows within the 100-item limit; `Start of session` only
+  when all loaded messages fit) so host back returns to the chat; the ConversationItem
+  keeps the newest ten messages that ListTemplate can render. Shared pager and client call
+  live in `shared`; phone and desktop share the Compose pull gesture, mounted only while
+  an older page exists.
 - Shared Markdown renderer (#127, #129, #135, 2026-12-21): chat uses a custom Compose
   renderer on `org.jetbrains:markdown:0.7.18` (`GFMFlavourDescriptor`) in `shared`, with a
   pure block/inline model (`MarkdownModel.kt` in commonMain) and token-styled Compose

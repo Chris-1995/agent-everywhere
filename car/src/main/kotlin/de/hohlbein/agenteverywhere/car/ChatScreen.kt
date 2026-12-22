@@ -35,7 +35,6 @@ class ChatScreen(
     private val state = ChatState(client, session.id, historyLimit = CHAT_TURNS)
     private var loadInFlight = false
     private var pendingPoll: Job? = null
-    private var historyOpen = false
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) load()
@@ -46,9 +45,13 @@ class ChatScreen(
     init {
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
-                if (event == Lifecycle.Event.ON_DESTROY) {
-                    vpn.stop()
-                    scope.cancel()
+                when (event) {
+                    Lifecycle.Event.ON_START -> invalidate()
+                    Lifecycle.Event.ON_DESTROY -> {
+                        vpn.stop()
+                        scope.cancel()
+                    }
+                    else -> Unit
                 }
             }
         })
@@ -78,13 +81,7 @@ class ChatScreen(
     }
 
     private fun openHistory() {
-        historyOpen = true
-        invalidate()
-    }
-
-    private fun closeHistory() {
-        historyOpen = false
-        invalidate()
+        screenManager.push(ChatHistoryScreen(carContext, session, state))
     }
 
     private fun followPendingTurn() {
@@ -134,21 +131,6 @@ class ChatScreen(
             bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
             vpn.connected,
         )
-        if (historyOpen) {
-            return buildChatHistoryTemplate(
-                title = session.title,
-                messages = state.messages.orEmpty(),
-                loading = state.messages == null || state.reloading,
-                loadingOlder = state.loadingOlder,
-                hasMoreOlder = state.hasMoreOlder,
-                error = state.error,
-                onLoadOlder = ::loadOlder,
-                onBack = ::closeHistory,
-                kind = session.kind,
-                status = status,
-                context = carContext,
-            )
-        }
         return buildChatTemplate(
             sessionId = session.id,
             title = session.title,

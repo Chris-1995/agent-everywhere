@@ -372,21 +372,27 @@ Application ID: `de.hohlbein.agenteverywhere`.
   chat), and an unsupported `null` page leaves `hasMoreOlder` and the cache unexhausted so
   a later bridge upgrade can still page; the start-of-session hint appears once no older
   page remains.
-  `PhoneChatUi` carries `hasMoreOlder` and `loadingOlder`; `AeChatScreen` wraps the
-  reversed `LazyColumn` in `PullToRefreshBox` (classic indicator while `loadingOlder`),
-  keys and markdown control state use stable role/time/text occurrence keys so prepending
-  keeps the position and form state, only a changed newest message scrolls to item 0, and
-  `Start of session` shows above the oldest message. Car `buildChatTemplate` takes
+  `PhoneChatUi` carries `hasMoreOlder` and `loadingOlder`; `AeChatScreen` mounts the
+  `PullToRefreshBox` only while `hasMoreOlder` is true (so a pull with no older page
+  cannot leave the Material indicator stuck), holds a local `pullRefreshing` flag until
+  two composition frames after the fetch, keys and markdown control state use stable
+  role/time/text occurrence keys so prepending keeps the position and form state, only a
+  changed newest message scrolls to item 0, and `Start of session` shows above the oldest
+  message. Car `buildChatTemplate` takes
   `hasMoreOlder`/`loadingOlder`/`onLoadOlder`/`onOpenHistory`, keeps the `ConversationItem`
   to the newest ten messages (ListTemplate truncates a conversation to ten and drops the
   oldest), adds a clickable `Load older messages` row above it that becomes a disabled
   `Loading older messages…` row while the fetch runs, and offers a `Message history` row
-  once more than ten messages are loaded. That row switches `ChatScreen` to
-  `buildChatHistoryTemplate`, a read-only ListTemplate of Rows (plain text via
-  `markdownToPlainText`, sender via `messageSenderLabel`) that shows the loaded messages
-  oldest-first, capped so the whole list stays within the 100-item `ListTemplate` limit
-  and keeps the newest messages and error row, plus a `Back to chat` row, the same
-  loading-aware `Load older messages` row and a `Start of session` hint. `ChatScreen` keeps the list visible while `loadingOlder`.
+  once more than ten messages are loaded. That row pushes a separate `ChatHistoryScreen`
+  (sharing the chat's `ChatState`, with its own VPN watcher) so the host back action pops
+  back to `ChatScreen`; it builds `buildChatHistoryTemplate`, a read-only ListTemplate of
+  Rows (plain text via `markdownToPlainText`, sender via `messageSenderLabel`) within the
+  100-item `ListTemplate` limit. The history template pages its window (`windowStart`,
+  `HISTORY_WINDOW_STEP = 80` keeps an overlap so no loaded message is skipped, with
+  `Earlier messages`/`Newer messages` rows), adds the same loading-aware
+  `Load older messages` row (which resets the window to the newly loaded older rows) and
+  shows `Start of session` only when all loaded messages fit in the list. `ChatScreen` and
+  `ChatHistoryScreen` keep the list visible while `loadingOlder`.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.

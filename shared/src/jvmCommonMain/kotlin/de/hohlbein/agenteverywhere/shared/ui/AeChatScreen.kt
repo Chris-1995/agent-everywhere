@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -101,6 +102,7 @@ fun AeChatScreen(
     val state = remember(session.id) { ChatState(client, session.id, cache) }
     var revision by remember(session.id) { mutableStateOf(0) }
     var loadInFlight by remember(session.id) { mutableStateOf(false) }
+    var pullRefreshing by remember(session.id) { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     var pendingLink by remember(session.id) { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
@@ -297,19 +299,9 @@ fun AeChatScreen(
                         CircularProgressIndicator()
                     }
                 } else {
-                    PullToRefreshBox(
-                        isRefreshing = ui.loadingOlder,
-                        onRefresh = {
-                            scope.launch {
-                                revision++
-                                state.loadOlder()
-                                revision++
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                    ) {
+                    val chatList: @Composable (Modifier) -> Unit = { listModifier ->
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = listModifier,
                             state = listState,
                             reverseLayout = true,
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
@@ -358,6 +350,30 @@ fun AeChatScreen(
                                 }
                             }
                         }
+                    }
+                    if (ui.hasMoreOlder) {
+                        PullToRefreshBox(
+                            isRefreshing = ui.loadingOlder || pullRefreshing,
+                            onRefresh = {
+                                if (!pullRefreshing) {
+                                    pullRefreshing = true
+                                    scope.launch {
+                                        state.loadOlder()
+                                        revision++
+                                        // Keep the indicator visible through at least one
+                                        // composition frame; a fast page may finish before
+                                        // the refresh state is ever observed.
+                                        repeat(2) { withFrameNanos { } }
+                                        pullRefreshing = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        ) {
+                            chatList(Modifier.fillMaxSize())
+                        }
+                    } else {
+                        chatList(Modifier.fillMaxWidth().weight(1f))
                     }
                 }
                 ui.error?.let { message ->
