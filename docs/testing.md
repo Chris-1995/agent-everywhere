@@ -21,7 +21,7 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `session_row_<id>`, `session_menu_<id>`, `session_remove_<id>`, `delete_dialog`,
   `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`, `sessions_loading`,
   `status_bridge`, `status_vpn`,
-  `chat_back`, `chat_input`, `chat_send`, `markdown_code`, `markdown_table`,
+  `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `markdown_code`, `markdown_table`,
   `link_chooser`, `link_chooser_browser`, `link_chooser_in_app`, `decision_back`,
   `model_chip`, `model_picker`, `model_search`, `model_list`, `model_picker_close`,
   `decision_option_<question>_<option>`, `decision_send`, `decision_send_end`.
@@ -55,7 +55,7 @@ Cases in `PhoneE2ETest`:
 | `pullToRefresh_showsContentIndicatorOnlyDuringGesture` | A swipe-down gesture triggers a second `GET /sessions` and shows the `sessions_reloading` content row and one indeterminate spinner until the response arrives |
 | `chat_composer_pastesShortAndLongMultilineText_atCursor` | Short and long multi-line text in the composer stays visible, keeps the cursor after the inserted text (including an insertion in the middle) and enables Send |
 | `markdown_rendersFormatted_inPreviewAndChat` | Markdown headings, lists, quotes, fenced code with Copy, a wrapping horizontally scrolling table and links render formatted in the list preview and chat; tapping a link opens the chooser and "Open in app" opens the in-app page overlay |
-| `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
+| `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows the `Denkt nach…` thinking state and then clears the activity box; an HTTP 503 restores the failed draft and shows the error |
 | `chat_streamsPartialAnswer_beforeTurnEnds` | Pending turn shows the growing partial text, then the final answer replaces it once with the user message and no duplicate preview |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `removeFromList_asksFirst_andRemovesOnlyLocalEntry` | Open the Remove from list dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only the local entry, server session stays, no DELETE request) |

@@ -12,6 +12,11 @@ const val CHAT_HISTORY_LIMIT = 100
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
+private sealed interface SendUpdate {
+    data class Partial(val text: String) : SendUpdate
+    data class Activity(val activity: ToolActivity?) : SendUpdate
+}
+
 class ChatState(
     private val client: BridgeClient,
     private val sessionId: String,
@@ -33,6 +38,10 @@ class ChatState(
     private var historyHash: String? = null
     var partialAnswer: String = ""
         private set
+    var activity: ToolActivity? = null
+        private set
+
+    val activityState: ActivityState get() = activityStateFor(waiting, activity)
 
     val loading: Boolean get() = messages == null || waiting || reloading
 
@@ -111,21 +120,32 @@ class ChatState(
         if (waiting || messages == null || text.isBlank()) return false
         waiting = true
         partialAnswer = ""
+        activity = null
         error = null
         onChanged()
         val result = coroutineScope {
-            val updates = Channel<String>(Channel.UNLIMITED)
+            val updates = Channel<SendUpdate>(Channel.UNLIMITED)
             val reply = async(ioDispatcher) {
                 runCatching {
-                    sendReply(client, sessionId, text) { partial ->
-                        updates.trySend(partial)
-                    }
+                    sendReply(
+                        client,
+                        sessionId,
+                        text,
+                        onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
+                        onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                    )
                 }.also { updates.close() }
             }
-            for (partial in updates) {
-                if (partial != partialAnswer) {
-                    partialAnswer = partial
-                    onChanged()
+            for (update in updates) {
+                when (update) {
+                    is SendUpdate.Partial -> if (update.text != partialAnswer) {
+                        partialAnswer = update.text
+                        onChanged()
+                    }
+                    is SendUpdate.Activity -> if (update.activity != activity) {
+                        activity = update.activity
+                        onChanged()
+                    }
                 }
             }
             reply.await()
@@ -133,6 +153,7 @@ class ChatState(
         if (result.isSuccess) {
             val reply = result.getOrThrow()
             partialAnswer = ""
+            activity = null
             // A sent turn is always newer than the cached list; append it even when
             // the bridge reuses timestamps for several turns.
             messages = (messages.orEmpty() + listOf(
@@ -143,6 +164,7 @@ class ChatState(
         } else {
             val failure = result.exceptionOrNull()!!
             partialAnswer = ""
+            activity = null
             error = failure.message ?: FALLBACK_ERROR
             unreachable = failure.isBridgeUnreachable()
         }

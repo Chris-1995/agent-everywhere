@@ -29,6 +29,7 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
                     text = text,
                     time = time,
                     agent = item.optString("agent").takeIf { it.isNotBlank() },
+                    activity = parseToolActivity(item.optJSONObject("activity")),
                 )
             }
             ChatCache(
@@ -47,6 +48,16 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
                 .put("text", message.text)
                 .put("time", message.time)
             message.agent?.let { item.put("agent", it) }
+            message.activity?.let { activity ->
+                item.put(
+                    "activity",
+                    JSONObject()
+                        .put("tool", activity.tool)
+                        .put("label", activity.label)
+                        .put("status", activity.status)
+                        .put("input", activity.input),
+                )
+            }
             messages.put(item)
         }
         val body = JSONObject()

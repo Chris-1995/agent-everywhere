@@ -258,6 +258,28 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun historyParsesActivityWithoutReasoningOrToolOutput() = withStub(
+        body = """{"messages":[{"role":"assistant","text":"Done","time":2,
+            "activity":{"tool":"read","label":"Read","status":"completed",
+            "input":"bridge.py","reasoning":"secret thinking","output":"secret output"}}]}""",
+    ) { stub ->
+        val messages = HttpBridgeClient(stub.url).history("ses_one", limit = 5)
+
+        assertEquals(
+            listOf(
+                Message(
+                    "assistant",
+                    "Done",
+                    2,
+                    activity = ToolActivity("read", "Read", "completed", "bridge.py"),
+                ),
+            ),
+            messages,
+        )
+        assertFalse(messages.toString().contains("secret"))
+    }
+
+    @Test
     fun historyParsesTheAssistantAgent() = withStub(
         body = """{"messages":[
             {"role":"user","text":"Hi","time":1},
@@ -361,6 +383,51 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sayReportsPendingActivityUntilFinalAnswer() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        var polls = 0
+        server.createContext("/") { exchange ->
+            exchange.requestBody.bufferedReader().use { it.readText() }
+            val (status, body) = when {
+                exchange.requestMethod == "POST" -> 202 to """{"accepted":true,"pending":true,
+                    "turn":"t1","partial":"",
+                    "activity":{"tool":"shell","label":"Shell","status":"running",
+                    "input":"pytest -q","output":"secret shell output"},
+                    "user":{"text":"hello","time":1}}"""
+                ++polls == 1 -> 202 to """{"accepted":true,"pending":true,"turn":"t1",
+                    "partial":"Long ",
+                    "activity":{"tool":"grep","status":"running","input":"activity",
+                    "reasoning":"secret thinking"},
+                    "user":{"text":"hello","time":1}}"""
+                else -> 200 to """{"accepted":true,"answer":"Long done","time":3,
+                    "user":{"text":"hello","time":1}}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val activities = mutableListOf<ToolActivity?>()
+            val reply = HttpBridgeClient("http://127.0.0.1:${server.address.port}")
+                .say("ses_one", "hello", { }, { activities += it })
+
+            assertEquals(
+                listOf(
+                    ToolActivity("shell", "Shell", "running", "pytest -q"),
+                    ToolActivity("grep", "Search", "running", "activity"),
+                ),
+                activities,
+            )
+            assertFalse(activities.toString().contains("secret"))
+            assertEquals("Long done", reply.answer)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun sayPollRetriesTransientTransportFailures() {
         val server = ServerSocket(0)
         val seen = mutableListOf<String>()
@@ -390,6 +457,8 @@ class HttpBridgeClientTest {
                     val (status, body) = if (index == 0) {
                         "202 Accepted" to """{"accepted":true,"pending":true,"turn":"t1",
                             "partial":"Hel",
+                            "activity":{"tool":"shell","label":"Shell","status":"running",
+                            "input":"ls"},
                             "user":{"text":"hello","time":1}}"""
                     } else {
                         "200 OK" to """{"accepted":true,"answer":"Resumed","time":5,
@@ -408,11 +477,19 @@ class HttpBridgeClientTest {
         responder.start()
         try {
             val partials = mutableListOf<String>()
+            val activities = mutableListOf<ToolActivity?>()
             val reply = HttpBridgeClient("http://127.0.0.1:${server.localPort}")
-                .say("ses_one", "hello") { partials += it }
+                .say("ses_one", "hello", { partials += it }, { activities += it })
 
             assertEquals("Resumed", reply.answer)
             assertEquals(listOf("Hel", ""), partials)
+            assertEquals(
+                listOf(
+                    ToolActivity("shell", "Shell", "running", "ls"),
+                    null,
+                ),
+                activities,
+            )
             assertEquals(
                 listOf(
                     "POST /sessions/ses_one/say HTTP/1.1",

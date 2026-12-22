@@ -21,6 +21,7 @@ private class ChatFakeBridgeClient(
     var lastHistoryLimit: Int? = null
     var lastUpdateLimit: Int? = null
     var onProgress: ((String, (String) -> Unit) -> Reply)? = null
+    var onProgressActivity: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
 
     override fun sessions(limit: Int): List<Session> = emptyList()
 
@@ -50,9 +51,18 @@ private class ChatFakeBridgeClient(
 
     override fun say(sessionId: String, text: String): Reply = say(sessionId, text) {}
 
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply {
+    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
+        say(sessionId, text, onPartial) {}
+
+    override fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
         said += text
         onSay()
+        onProgressActivity?.let { return it(text, onPartial, onActivity) }
         return onProgress?.invoke(text, onPartial) ?: sayResult(text)
     }
 
@@ -316,6 +326,93 @@ class ChatStateTest {
         assertEquals("turn failed", state.error)
         assertFalse(state.unreachable)
         assertEquals(listOf("Hello"), phoneChatUi(state, "").messages.map { it.text })
+    }
+
+    @Test
+    fun activityStateMovesFromThinkingToToolAndBackToNone() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val read = ToolActivity("read", "Read", "running", "bridge.py")
+        client.onProgressActivity = { text, _, onActivity ->
+            onActivity(shell)
+            onActivity(shell)
+            onActivity(read)
+            Reply("Done", Message("user", text, 10), 20)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        assertEquals(ActivityState.None, state.activityState)
+
+        val seen = mutableListOf<ActivityState>()
+        val seenUi = mutableListOf<ActivityState>()
+        val handled = state.send("Question") {
+            seen += state.activityState
+            seenUi += phoneChatUi(state, "").activity
+        }
+
+        assertTrue(handled)
+        assertEquals(
+            listOf(
+                ActivityState.Thinking,
+                ActivityState.Running(shell),
+                ActivityState.Running(read),
+                ActivityState.None,
+            ),
+            seen,
+        )
+        assertEquals(seen, seenUi)
+        assertNull(state.activity)
+        assertFalse(state.waiting)
+    }
+
+    @Test
+    fun failedSendClearsTheActivity() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val tool = ToolActivity("execute", "Execute", "running", "print(1)")
+        client.onProgressActivity = { _, _, onActivity ->
+            onActivity(tool)
+            throw BridgeResponseException(502, "turn failed")
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val seen = mutableListOf<ActivityState>()
+        state.send("Question") { seen += state.activityState }
+
+        assertEquals(
+            listOf(ActivityState.Thinking, ActivityState.Running(tool), ActivityState.None),
+            seen,
+        )
+        assertEquals("turn failed", state.error)
+        assertNull(state.activity)
+    }
+
+    @Test
+    fun noActivityOutsideATurnShowsNothing() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = {
+                listOf(
+                    Message("user", "Hello", 1),
+                    Message(
+                        "assistant",
+                        "Done",
+                        2,
+                        activity = ToolActivity("shell", "Shell", "completed", "ls"),
+                    ),
+                )
+            },
+        )
+        val state = ChatState(client, "ses_one")
+
+        state.load()
+
+        assertEquals(ToolActivity("shell", "Shell", "completed", "ls"), state.messages!!.last().activity)
+        assertEquals(ActivityState.None, state.activityState)
+        assertEquals(ActivityState.None, phoneChatUi(state, "").activity)
     }
 
     @Test

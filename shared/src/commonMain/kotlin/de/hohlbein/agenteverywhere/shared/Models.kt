@@ -13,6 +13,7 @@ data class Message(
     val text: String,
     val time: Long = 0,
     val agent: String? = null,
+    val activity: ToolActivity? = null,
 )
 
 data class Reply(

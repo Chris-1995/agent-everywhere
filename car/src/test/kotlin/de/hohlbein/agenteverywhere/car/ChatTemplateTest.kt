@@ -2,7 +2,9 @@ package de.hohlbein.agenteverywhere.car
 
 import androidx.car.app.messaging.model.ConversationItem
 import androidx.car.app.model.Row
+import de.hohlbein.agenteverywhere.shared.ActivityState
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.ToolActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -82,6 +84,38 @@ class ChatTemplateTest {
             listOf("What was in the nightly run?", "Any failures?", "No failures."),
             item.messages.map { it.body.toString() },
         )
+    }
+
+    @Test
+    fun showsShortActivityLineWhileTurnRuns() {
+        val messages = listOf(Message("user", "Hello", 1))
+        val running = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = messages,
+            activity = ActivityState.Running(
+                ToolActivity("shell", "Shell", "running", "pytest -q\ntests/"),
+            ),
+        )
+        val runningRow = running.singleList!!.items.last() as Row
+        assertEquals("Shell: pytest -q tests/", runningRow.title.toString())
+
+        val thinking = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = messages,
+            activity = ActivityState.Thinking,
+        )
+        val thinkingRow = thinking.singleList!!.items.last() as Row
+        assertEquals("Denkt nach…", thinkingRow.title.toString())
+
+        val none = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = messages,
+            activity = ActivityState.None,
+        )
+        assertTrue(none.singleList!!.items.none { it is Row })
     }
 
     @Test

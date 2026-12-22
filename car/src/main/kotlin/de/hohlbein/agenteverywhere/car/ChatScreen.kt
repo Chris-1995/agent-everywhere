@@ -85,7 +85,7 @@ class ChatScreen(
             sessionId = session.id,
             title = session.title,
             messages = state.messages.orEmpty(),
-            loading = state.loading,
+            loading = state.messages == null || state.reloading,
             error = state.error,
             onReply = ::reply,
             kind = session.kind,
@@ -94,5 +94,6 @@ class ChatScreen(
                 bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
                 vpn.connected,
             ),
+            activity = state.activityState,
         )
 }

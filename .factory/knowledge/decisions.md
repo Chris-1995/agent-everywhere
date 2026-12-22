@@ -61,7 +61,8 @@ recognition, no cached answers.
   `app` and `car`.
 - Car chat uses `ConversationItem` in a `ListTemplate` (not `MessageTemplate`, which is a
   single message); category `androidx.car.app.category.MESSAGING`, `minCarApiLevel` 7.
-  Waiting: `setLoading(true)`, then `invalidate()` when the answer arrives; `onGetTemplate`
+  Waiting: `setLoading(true)` (chat turns show the activity row since #139), then
+  `invalidate()` when the answer arrives; `onGetTemplate`
   builds from cached state only, network runs in coroutines.
 - Voice: the host's reply affordance calls `ConversationCallback.onTextReply(text)`;
   `MessagingStyle` notifications with reply `Action` and `RemoteInput` are required by the
@@ -427,3 +428,10 @@ recognition, no cached answers.
   bridge; new sessions keep the server default. Loading and error states are shown, and
   the chip is disabled while bridge or VPN is unavailable. Phone and desktop share the
   Compose UI; Android Auto is a separate issue.
+
+- Background activity box (#139, 2026-12-22): while a turn runs the chat shows a light
+  grey box under the newest message with the latest tool's readable label and short
+  input (up to 3 lines, no reasoning or tool output); without a tool it shows a spinner
+  and `Denkt nach…`, and outside a turn (also after the final answer or a failure) it is
+  hidden. Activity comes from the pending turn response and from history messages; phone
+  and desktop share the Compose box, Android Auto shows a one-line activity row.
