@@ -40,7 +40,8 @@ class ChatState(
         private set
     var activity: ToolActivity? = null
         private set
-    private var pendingElsewhere = false
+    var pendingElsewhere: Boolean = false
+        private set
 
     val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
 
@@ -83,23 +84,35 @@ class ChatState(
         }
         reloading = false
         if (result.isSuccess) {
-            if (!waiting) {
-                val pending = withContext(ioDispatcher) {
-                    runCatching { client.pendingTurn(sessionId) }.getOrNull()
-                }
-                pendingElsewhere = pending != null
-                activity = if (pending != null) {
-                    pending.activity ?: messages.orEmpty().lastOrNull()
-                        ?.takeIf { it.role == "assistant" }
-                        ?.activity
-                } else {
-                    null
-                }
-            }
+            if (!waiting) applyPending(pendingTurnOrNull())
             withContext(ioDispatcher) { saveCache() }
         } else if (!waiting) {
-            pendingElsewhere = false
-            activity = null
+            applyPending(null)
+        }
+    }
+
+    private suspend fun pendingTurnOrNull(): PendingTurn? = withContext(ioDispatcher) {
+        runCatching { client.pendingTurn(sessionId) }.getOrNull()
+    }
+
+    private fun applyPending(pending: PendingTurn?) {
+        pendingElsewhere = pending != null
+        activity = pending?.activity
+    }
+
+    /** Re-checks a turn started elsewhere; reloads history once it ends. */
+    suspend fun refreshPending() {
+        if (waiting) return
+        val result = withContext(ioDispatcher) {
+            runCatching { client.pendingTurn(sessionId) }
+        }
+        if (result.isFailure) return
+        val pending = result.getOrNull()
+        if (pending != null) {
+            applyPending(pending)
+        } else if (pendingElsewhere) {
+            applyPending(null)
+            load()
         }
     }
 
@@ -136,7 +149,6 @@ class ChatState(
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
         waiting = true
-        pendingElsewhere = false
         partialAnswer = ""
         activity = null
         error = null
@@ -171,7 +183,7 @@ class ChatState(
         if (result.isSuccess) {
             val reply = result.getOrThrow()
             partialAnswer = ""
-            activity = null
+            applyPending(null)
             // A sent turn is always newer than the cached list; append it even when
             // the bridge reuses timestamps for several turns.
             messages = (messages.orEmpty() + listOf(
@@ -182,7 +194,8 @@ class ChatState(
         } else {
             val failure = result.exceptionOrNull()!!
             partialAnswer = ""
-            activity = null
+            // A 409 means a turn still runs elsewhere; keep its activity visible.
+            applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
             error = failure.message ?: FALLBACK_ERROR
             unreachable = failure.isBridgeUnreachable()
         }

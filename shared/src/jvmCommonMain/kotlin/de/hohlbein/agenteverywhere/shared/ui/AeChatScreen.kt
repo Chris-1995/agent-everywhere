@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.hohlbein.agenteverywhere.shared.ACTIVITY_POLL_MS
 import de.hohlbein.agenteverywhere.shared.ActivityState
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
@@ -72,6 +73,7 @@ import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -144,6 +146,15 @@ fun AeChatScreen(
         if (focusInputOnOpen) focusRequester.requestFocus()
         load()
         modelPicker.load()
+    }
+
+    val remotePending = remember(state, revision, loadInFlight) { state.pendingElsewhere }
+    LaunchedEffect(session.id, remotePending) {
+        while (state.pendingElsewhere) {
+            delay(ACTIVITY_POLL_MS)
+            state.refreshPending()
+            revision++
+        }
     }
 
     rememberReconnect(

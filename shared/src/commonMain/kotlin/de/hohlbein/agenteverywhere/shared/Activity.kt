@@ -88,6 +88,9 @@ fun shortActivityInput(raw: String): String {
     return lines.joinToString("\n")
 }
 
+/** How often a chat refreshes a turn running on another device. */
+const val ACTIVITY_POLL_MS = 1_000L
+
 /** One-line activity text for the car template. */
 fun activityLine(state: ActivityState): String? = when (state) {
     ActivityState.None -> null

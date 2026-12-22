@@ -842,15 +842,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - `ChatState.activity`/`activityState` is `None` outside a turn, `Thinking` while waiting
   without a tool, and `Running` for the latest tool; it clears on success and failure.
   `load()` checks `pendingTurn` (unless a local send is waiting) so a chat opened during
-  a turn started elsewhere shows that turn's activity, falling back to the latest
-  assistant message's history activity when the pending turn has none yet; `send()`
-  clears the remote pending flag. `PhoneChatUi.activity` feeds `AeChatScreen`: a
+  a turn started elsewhere shows that turn's activity; a pending turn without a tool is
+  `Thinking`, never an older history message's activity. While `pendingElsewhere` is
+  true, `AeChatScreen` and the car `ChatScreen` poll `refreshPending()` every second,
+  update the tool activity and reload history once the remote turn ends. `send()` clears
+  the remote pending flag only on success and re-queries `pendingTurn()` after a rejected
+  HTTP send, so a 409 keeps the remote activity box visible. `PhoneChatUi.activity` feeds
+  `AeChatScreen`: a
   `surfaceSunken` box under the newest message shows the readable label plus up to three
   input lines, or a spinner with `Denkt nach…`; nothing is rendered when hidden. Car
   `buildChatTemplate(activity = ...)` adds one `Row` with `activityLine`, `ChatScreen` no
   longer treats a running turn as full-template loading so the line stays visible, and a
   conversation reply rejected while `state.waiting` posts a reply-failure notification.
 - Tests: `commonTest/ActivityTest.kt`, `ChatStateTest` transitions including pending-turn
-  load activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
+  load, refresh-to-done and rejected-send activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
   and transport clear, `FileChatCacheStoreTest` roundtrip and `car/ChatTemplateTest`
   activity row; phone E2E waits for `Denkt nach…` and its absence.

@@ -6,6 +6,7 @@ import androidx.car.app.model.Template
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import de.hohlbein.agenteverywhere.shared.ACTIVITY_POLL_MS
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.CHAT_TURNS
 import de.hohlbein.agenteverywhere.shared.ChatState
@@ -18,8 +19,10 @@ import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class ChatScreen(
@@ -30,6 +33,7 @@ class ChatScreen(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val state = ChatState(client, session.id, historyLimit = CHAT_TURNS)
     private var loadInFlight = false
+    private var pendingPoll: Job? = null
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) load()
@@ -59,11 +63,24 @@ class ChatScreen(
         loadInFlight = true
         state.load()
         loadInFlight = false
+        followPendingTurn()
+    }
+
+    private fun followPendingTurn() {
+        if (!state.pendingElsewhere || pendingPoll?.isActive == true) return
+        pendingPoll = scope.launch {
+            while (state.pendingElsewhere) {
+                delay(ACTIVITY_POLL_MS)
+                state.refreshPending()
+                invalidate()
+            }
+        }
     }
 
     private fun reply(text: String) {
         scope.launch {
             val handled = state.send(text, ::invalidate)
+            followPendingTurn()
             if (!handled) {
                 if (state.waiting && text.isNotBlank()) {
                     postReplyFailureNotification(

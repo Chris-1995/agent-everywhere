@@ -434,6 +434,7 @@ class ChatStateTest {
         state.load()
 
         assertEquals(shell, state.activity)
+        assertTrue(state.pendingElsewhere)
         assertEquals(ActivityState.Running(shell), state.activityState)
         assertEquals(ActivityState.Running(shell), phoneChatUi(state, "").activity)
         assertFalse(state.waiting)
@@ -449,13 +450,69 @@ class ChatStateTest {
         state.load()
 
         assertEquals(ActivityState.Thinking, state.activityState)
-        assertEquals(historyShell, state.activity)
+        assertNull(state.activity)
+        assertEquals(historyShell, state.messages!!.last().activity)
 
         client.pendingTurnResult = { null }
         state.load()
 
         assertEquals(ActivityState.None, state.activityState)
         assertNull(state.activity)
+        assertFalse(state.pendingElsewhere)
+    }
+
+    @Test
+    fun refreshPendingFollowsToolChangesAndReloadsWhenTurnEnds() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val read = ToolActivity("read", "Read", "running", "bridge.py")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        client.pendingTurnResult = { PendingTurn(read) }
+        state.refreshPending()
+
+        assertEquals(ActivityState.Running(read), state.activityState)
+        assertTrue(state.pendingElsewhere)
+
+        client.pendingTurnResult = { null }
+        client.historyResult = {
+            listOf(
+                Message("user", "Hello", 1),
+                Message("assistant", "Done", 2),
+            )
+        }
+        state.refreshPending()
+
+        assertEquals(ActivityState.None, state.activityState)
+        assertNull(state.activity)
+        assertFalse(state.pendingElsewhere)
+        assertEquals(listOf("Hello", "Done"), state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun rejectedSendKeepsTheRemotePendingActivity() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+            sayResult = {
+                throw BridgeResponseException(409, "a turn is already running in this session")
+            },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Another question")
+
+        assertFalse(state.waiting)
+        assertEquals("a turn is already running in this session", state.error)
+        assertTrue(state.pendingElsewhere)
+        assertEquals(ActivityState.Running(shell), state.activityState)
+        assertEquals(shell, state.activity)
     }
 
     @Test

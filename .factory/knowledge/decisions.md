@@ -435,10 +435,13 @@ recognition, no cached answers.
   grey box under the newest message with the latest tool's readable label and short
   input (up to 3 lines, no reasoning or tool output); without a tool it shows a spinner
   and `Denkt nach…`, and outside a turn (also after the final answer or a failure) it is
-  hidden. Activity comes from the pending turn response, the pending-turn endpoint on
-  load and the latest history activity; phone and desktop share the Compose box, Android
-  Auto shows a one-line activity row. The bridge `pendingTurn(sessionId)` reads
+  hidden. Activity comes from the pending turn response and the pending-turn endpoint;
+  history messages keep the latest activity but a pending turn without a tool shows
+  `Denkt nach…` rather than an older tool. Phone and desktop share the Compose box,
+  Android Auto shows a one-line activity row. The bridge `pendingTurn(sessionId)` reads
   `GET /sessions/<id>/turn` and returns a `PendingTurn(activity)` only while the turn is
-  pending, so a chat opened during a turn started elsewhere still shows the box. A car
-  conversation reply while a turn runs is rejected by `ChatState.send` and posts a
+  pending, so a chat opened during a turn started elsewhere shows the box. While a turn
+  runs elsewhere the chat polls `pendingTurn` each second and reloads history when it
+  ends; a rejected HTTP send (409) re-queries `pendingTurn` so the box stays visible. A
+  car conversation reply while a turn runs is rejected by `ChatState.send` and posts a
   `postReplyFailureNotification` instead of dropping the text.
