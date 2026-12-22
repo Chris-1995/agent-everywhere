@@ -25,8 +25,9 @@ Runs on `127.0.0.1:49374`. `/api/...` needs a login; `opencode api` carries it a
   used. Tool parts carry `name`, `state.status` (`streaming`, `running`, `completed`,
   `error`) and `state.input` (`command` for shell, `code` for execute, `path` for
   read/edit, search query); the bridge exposes the latest tool as `activity`
-  (`tool`, `label`, `status`, truncated `input` at most 3 lines) in pending turn
-  responses and on completed history messages, ignoring reasoning and tool output.
+  (`tool`, `label`, `status`, truncated `input` at most 3 lines; fallback skips
+  output/content/error keys) in pending turn responses and on completed history
+  messages, ignoring reasoning and tool output.
 - `GET /api/session/<id>/message?type=idle&limit=1` gives the idle message with
   `time.created` and `outcome` (`succeeded`, `failed`, `interrupted`).
 - `POST /api/session/<id>/generate` is transient, writes nothing into the history, and

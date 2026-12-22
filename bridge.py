@@ -833,6 +833,11 @@ _TOOL_INPUT_KEYS = {
 }
 _ACTIVITY_MAX_LINES = 3
 _ACTIVITY_MAX_LINE = 80
+# Fallback string fields that hold tool output or model text, never input.
+_ACTIVITY_OUTPUT_KEYS = {
+    "output", "content", "result", "error", "errors", "reasoning", "text",
+    "stdout", "stderr", "body", "response",
+}
 
 
 def _tool_label(name: str) -> str:
@@ -855,8 +860,10 @@ def _short_activity_input(value) -> str:
                 text = found
                 break
         if not text:
-            for found in value.values():
-                if isinstance(found, str) and found.strip():
+            for key, found in value.items():
+                if (isinstance(key, str)
+                        and key.lower() not in _ACTIVITY_OUTPUT_KEYS
+                        and isinstance(found, str) and found.strip()):
                     text = found
                     break
     else:

@@ -115,7 +115,7 @@ The bridge extracts the latest valid tool part of a turn into `activity`:
 `label` is a readable name for all tools (`Shell`, `Execute`, `Read`, `Edit`, `Search`,
 `Fetch`, `List`, `Task`, `Skill`, `Todo`, or a title-cased fallback). `input` is a short
 summary from the tool input (`command`, `code`, `path`, `query`, falling back to the
-first string field), truncated to at most 3 lines and 80 characters per line. Reasoning
+first non-output string field), truncated to at most 3 lines and 80 characters per line. Reasoning
 parts, tool content and errors are ignored.
 
 While a turn runs, `GET /sessions/<id>/turn` (and `POST .../say` when it returns 202)

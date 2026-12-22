@@ -226,6 +226,29 @@ class ActivityExtractionTest(unittest.TestCase):
                 self.assertEqual(activity["input"], summary)
                 self.assertNotIn("oldString", json.dumps(activity))
 
+    def test_unknown_tool_fallback_never_picks_output_fields(self):
+        activity = self._turn({
+            "type": "tool", "name": "custom_tool",
+            "state": {
+                "status": "completed",
+                "input": {"content": "secret output", "stdout": "secret stdout",
+                          "target": "item-1"},
+                "output": "secret state output",
+            },
+        })
+        self.assertEqual(activity["input"], "item-1")
+        self.assertNotIn("secret", json.dumps(activity))
+
+        only_output = self._turn({
+            "type": "tool", "name": "custom_tool",
+            "state": {
+                "status": "completed",
+                "input": {"content": "secret output", "result": "secret result"},
+            },
+        })
+        self.assertEqual(only_output["input"], "")
+        self.assertNotIn("secret", json.dumps(only_output))
+
     def test_streaming_tool_input_is_summarized_and_truncated(self):
         activity = self._turn({
             "type": "tool", "name": "shell",
