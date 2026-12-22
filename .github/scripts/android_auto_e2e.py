@@ -498,15 +498,20 @@ def restart_head_unit_server(ui: Ui) -> None:
     raise RuntimeError("port 5277 not listening after head unit server restart")
 
 
-def connect_dhu(ui: Ui, attempts: int = 3) -> Dhu:
+def connect_dhu(ui: Ui, attempts: int = 5) -> Dhu:
     for attempt in range(1, attempts + 1):
         name = "dhu.log" if attempt == 1 else f"dhu-attempt-{attempt}.log"
         dhu = Dhu(OUT / name)
-        if dhu.wait_for_tls(20) and dhu.send("focus video"):
+        if dhu.wait_for_tls(30) and dhu.send("focus video"):
             time.sleep(2)
             shot = OUT / ("09-dhu-first-connect.png" if attempt == 1 else f"09-dhu-first-connect-{attempt}.png")
             if dhu.screenshot(shot):
                 return dhu
+        try:
+            tail = dhu.log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-5:]
+            log("DHU log tail: " + " | ".join(line.strip() for line in tail if line.strip()))
+        except OSError:
+            pass
         log(f"DHU connection attempt {attempt} did not become ready")
         dhu.stop()
         restart_head_unit_server(ui)
