@@ -50,6 +50,9 @@ fun defaultDesktopChatCacheDir(): Path {
     return Paths.get(dataDir, "agent-everywhere", "chat-cache")
 }
 
+fun defaultDesktopChatListFile(): Path =
+    defaultDesktopChatCacheDir().parent.resolve("local-chats.json")
+
 class DesktopSettingsStore(
     private val file: Path = defaultSettingsFile(),
 ) {

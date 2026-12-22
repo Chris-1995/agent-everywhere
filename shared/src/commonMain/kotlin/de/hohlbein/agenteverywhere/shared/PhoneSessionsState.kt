@@ -1,11 +1,11 @@
 package de.hohlbein.agenteverywhere.shared
 
 /**
- * Phone session list and new-session flow.
+ * Phone session list and new-session flow over the device-local chat list.
  *
- * `sessions == null` means the first load has not finished yet. A successful load of an
- * empty list sets [createDirectly], so the screen calls `createSession` once without a
- * title prompt. A failed creation clears [creating] and keeps [createError] for a retry.
+ * `sessions == null` means the first load has not finished yet. A fresh install starts
+ * with an empty list; nothing is created automatically. A failed creation clears
+ * [creating] and keeps [createError] for a retry.
  */
 data class PhoneSessionsState(
     val sessions: List<Session>? = null,
@@ -13,31 +13,15 @@ data class PhoneSessionsState(
     val loadError: String? = null,
     val creating: Boolean = false,
     val createError: String? = null,
-    val openedSessionId: String? = null,
     val loaded: Boolean = false,
     val unreachable: Boolean = false,
     val pendingDeleteId: String? = null,
-    val deletingSessionId: String? = null,
-    val deleteError: String? = null,
 ) {
-    val hasNewSessionRow: Boolean get() = !sessions.isNullOrEmpty()
-
-    val createDirectly: Boolean
-        get() = loaded &&
-            !loading &&
-            !unreachable &&
-            loadError == null &&
-            sessions?.isEmpty() == true &&
-            !creating &&
-            createError == null &&
-            openedSessionId == null
-
     fun startLoad(): PhoneSessionsState =
         copy(
             loading = true,
             loadError = null,
             createError = null,
-            deleteError = null,
             unreachable = false,
         )
 
@@ -56,7 +40,6 @@ data class PhoneSessionsState(
             loading = false,
             loadError = null,
             createError = null,
-            deleteError = null,
             loaded = true,
             unreachable = false,
         )
@@ -67,17 +50,25 @@ data class PhoneSessionsState(
         val previews = list.associateBy { it.id }
         return copy(
             sessions = sessions?.map { session ->
-                val preview = previews[session.id]
-                if (preview == null || preview.messages.isEmpty()) {
-                    session
-                } else {
-                    session.copy(messages = preview.messages)
-                }
+                val preview = previews[session.id] ?: return@map session
+                session.copy(
+                    title = preview.title.ifBlank { session.title },
+                    kind = preview.kind,
+                    page = preview.page ?: session.page,
+                    messages = if (preview.messages.isEmpty()) session.messages else preview.messages,
+                )
             },
         )
     }
 
-    fun loadFailed(message: String, unreachable: Boolean = false): PhoneSessionsState = copy(
+    fun loadFailed(
+        message: String,
+        unreachable: Boolean = false,
+        cached: List<Session> = emptyList(),
+    ): PhoneSessionsState = copy(
+        // The local list is authoritative even when it is empty: a failed refresh on a
+        // fresh install still knows the list has no entries.
+        sessions = sessions ?: cached,
         loading = false,
         loaded = false,
         unreachable = unreachable,
@@ -90,46 +81,49 @@ data class PhoneSessionsState(
     fun createFailed(message: String, unreachable: Boolean = false): PhoneSessionsState =
         copy(creating = false, createError = message, unreachable = unreachable)
 
-    fun created(session: Session): PhoneSessionsState = copy(
+    fun created(session: Session): PhoneSessionsState =
+        withSession(session).copy(
+            creating = false,
+            createError = null,
+        )
+
+    /** Add a session that was opened, created or picked via Add Existing, or refresh it. */
+    fun withSession(session: Session): PhoneSessionsState = copy(
         sessions = sessions.orEmpty().let { list ->
-            if (list.any { it.id == session.id }) list else list + session
+            if (list.any { it.id == session.id }) {
+                list.map { existing ->
+                    if (existing.id == session.id) {
+                        existing.copy(
+                            title = session.title.ifBlank { existing.title },
+                            kind = session.kind,
+                            page = session.page ?: existing.page,
+                            messages = session.messages.ifEmpty { existing.messages },
+                        )
+                    } else {
+                        existing
+                    }
+                }
+            } else {
+                list + session
+            }
         },
         loading = false,
         loadError = null,
-        creating = false,
         createError = null,
-        openedSessionId = session.id,
         loaded = true,
         unreachable = false,
     )
 
-    fun openedSessionHandled(): PhoneSessionsState =
-        copy(openedSessionId = null)
-
     fun requestDelete(sessionId: String): PhoneSessionsState =
-        copy(pendingDeleteId = sessionId, deleteError = null)
+        copy(pendingDeleteId = sessionId)
 
     fun cancelDelete(): PhoneSessionsState =
         copy(pendingDeleteId = null)
 
-    fun startDelete(sessionId: String): PhoneSessionsState = copy(
-        pendingDeleteId = null,
-        deletingSessionId = sessionId,
-        deleteError = null,
-        unreachable = false,
-    )
-
+    /** Local removal: only the device-local list entry disappears, the server session stays. */
     fun deleted(sessionId: String): PhoneSessionsState = copy(
         sessions = sessions?.filterNot { it.id == sessionId },
-        deletingSessionId = null,
-        deleteError = null,
-        unreachable = false,
-    )
-
-    fun deleteFailed(message: String, unreachable: Boolean = false): PhoneSessionsState = copy(
-        deletingSessionId = null,
-        deleteError = if (unreachable) null else message,
-        unreachable = unreachable,
+        pendingDeleteId = null,
     )
 
     fun find(sessionId: String?): Session? =

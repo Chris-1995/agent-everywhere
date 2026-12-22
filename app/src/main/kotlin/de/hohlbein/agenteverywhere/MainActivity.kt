@@ -36,7 +36,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private var openSession by mutableStateOf<Session?>(null)
-    private var directDecisionId by mutableStateOf<String?>(null)
     private var openRequest by mutableStateOf(0)
 
     private val requestNotifications =
@@ -64,21 +63,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             AgentEverywhereTheme {
                 val client = remember { HttpBridgeClient(bridgeUrl ?: DEFAULT_BRIDGE_URL) }
-                val decisionId = directDecisionId
-                if (decisionId != null) {
-                    DecisionPage(
-                        sessionId = decisionId,
-                        client = client,
-                        vpnConnectedOverride = vpnConnected,
-                    )
-                } else {
-                    PhoneApp(
-                        client = client,
-                        initialSession = openSession,
-                        openRequest = openRequest,
-                        vpnConnectedOverride = vpnConnected,
-                    )
-                }
+                PhoneApp(
+                    client = client,
+                    initialSession = openSession,
+                    openRequest = openRequest,
+                    vpnConnectedOverride = vpnConnected,
+                )
             }
         }
     }
@@ -103,18 +93,14 @@ class MainActivity : ComponentActivity() {
 
     private fun applyIntent(intent: Intent) {
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
-        val kind = intent.getStringExtra(EXTRA_SESSION_KIND)
-        if (kind == null) {
-            directDecisionId = sessionId
-            openSession = null
-        } else {
-            directDecisionId = null
-            openSession = Session(
-                id = sessionId,
-                title = intent.getStringExtra(EXTRA_SESSION_TITLE).orEmpty(),
-                kind = SessionKind.fromWire(kind),
-            )
-            openRequest++
-        }
+        // Older decision links carry only the id; route them through PhoneApp so the
+        // session is added to the device-local list like any other open.
+        val kind = intent.getStringExtra(EXTRA_SESSION_KIND) ?: SessionKind.DECISION.wire
+        openSession = Session(
+            id = sessionId,
+            title = intent.getStringExtra(EXTRA_SESSION_TITLE).orEmpty(),
+            kind = SessionKind.fromWire(kind),
+        )
+        openRequest++
     }
 }
