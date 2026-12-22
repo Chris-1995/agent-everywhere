@@ -177,6 +177,7 @@ class PhoneE2ETest {
         screenshot("02-chat")
 
         onNodeWithTag("chat_input").performTextInput("Hello bridge")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").assertIsEnabled().performClick()
         waitForText("Answer from bridge")
         onNodeWithText("Hello bridge").assertIsDisplayed()
@@ -410,6 +411,7 @@ class PhoneE2ETest {
         waitForTag("chat_input")
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What happened last night?")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
         waitForText("Denkt nach…")
         screenshot("04-chat-waiting")
@@ -419,6 +421,7 @@ class PhoneE2ETest {
 
         server.sayFailureStatus = 503
         onNodeWithTag("chat_input").performTextInput("Please retry this")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
         waitForText("Send failed")
         waitForInputText("Please retry this")
@@ -440,6 +443,7 @@ class PhoneE2ETest {
         waitForTag("chat_input")
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What changed last night?")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
         waitForText("Denkt nach…")
 
@@ -714,6 +718,7 @@ class PhoneE2ETest {
         assertFalse(body.has("device"))
 
         onNodeWithTag("chat_input").performTextInput("Plan the garden")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
         waitForText("Answer from bridge")
         onNodeWithTag("chat_back").performClick()

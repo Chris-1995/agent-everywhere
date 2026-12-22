@@ -692,7 +692,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
-  `No compose hierarchies found` exception and retry until timeout. Workflow job `emulator-e2e`
+  `No compose hierarchies found` exception and retry until timeout. On the slow
+  software-rendered emulator the new input text can arrive one composition after
+  `performTextInput`, so send clicks first call `waitUntilTagEnabled("chat_send")` (an
+  earlier click on the still-disabled node is a silent no-op). Workflow job `emulator-e2e`
   depends on `debug`,
   boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
   it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
