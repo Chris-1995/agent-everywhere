@@ -556,11 +556,12 @@ def accept_android_auto_onboarding(ui: Ui) -> None:
             time.sleep(1)
 
 
-LAUNCHER_CANDIDATES = [
-    (389, 100), (95, 100), (683, 100), (977, 100), (1120, 100),
-    (389, 300), (95, 300), (683, 300), (977, 300), (1120, 300),
-    (389, 500), (95, 500), (683, 500), (977, 500),
-]
+LAUNCHER_CANDIDATES = (
+    # App carousel / tile area.
+    [(x, y) for y in (100, 200, 300, 400, 500) for x in (95, 389, 683, 977, 1120)]
+    # Label strip at the bottom.
+    + [(x, 628) for x in range(200, 1150, 100)]
+)
 
 
 def bridge_request_seen(requests_log: Path, timeout: float) -> bool:
@@ -579,27 +580,34 @@ def bridge_request_seen(requests_log: Path, timeout: float) -> bool:
 def open_agent_everywhere(dhu: Dhu, ui: Ui, requests_log: Path) -> Dhu:
     """Open Agent Everywhere from the Android Auto launcher, returning the live DHU.
 
-    The launcher tile position changes between runs (the grid order is not stable), so
-    each candidate is tapped and checked against the fake bridge's request log. A wrong
-    tile reconnects the DHU before the next candidate.
+    The launcher order changes between runs, so the tap positions are scanned and each
+    one is checked against the fake bridge's request log; only Agent Everywhere talks
+    to that URL. After a wrong tap the app grid is opened again; if that fails, the DHU
+    is reconnected before the scan continues.
     """
+    dhu = ensure_dhu(dhu, ui)
+    dhu.send("tap 40 678")
+    time.sleep(2)
+    dhu.screenshot(OUT / "12-dhu-apps.png")
+    misses = 0
     for index, (x, y) in enumerate(LAUNCHER_CANDIDATES, start=1):
-        dhu = ensure_dhu(dhu, ui)
-        dhu.send("tap 40 678")
-        time.sleep(2)
-        dhu.screenshot(OUT / f"12-dhu-apps-{index}.png")
         dhu.send(f"tap {x} {y}")
-        time.sleep(2)
-        dhu.screenshot(OUT / f"13-dhu-tap-{index}-{x}-{y}.png")
-        if bridge_request_seen(requests_log, 6):
+        time.sleep(1.5)
+        dhu.screenshot(OUT / f"13-dhu-tap-{index:02d}-{x}-{y}.png")
+        if bridge_request_seen(requests_log, 3):
             log(f"Agent Everywhere opened at ({x}, {y})")
             return dhu
-        log(f"no bridge request after tapping ({x}, {y}); reconnecting the DHU")
-        dhu.stop()
-        restart_head_unit_server(ui)
-        time.sleep(2)
-        dhu = connect_dhu(ui)
-        accept_android_auto_onboarding(ui)
+        misses += 1
+        if misses % 5 == 0:
+            log(f"no bridge request after {misses} taps; reconnecting the DHU")
+            dhu.stop()
+            restart_head_unit_server(ui)
+            time.sleep(2)
+            dhu = connect_dhu(ui)
+            accept_android_auto_onboarding(ui)
+        # Back to the app grid for the next candidate.
+        dhu.send("tap 40 678")
+        time.sleep(1.5)
     raise RuntimeError("Agent Everywhere was not reachable in the Android Auto launcher")
 
 
