@@ -12,6 +12,7 @@ private class ChatFakeBridgeClient(
     var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
     var hashResult: (String) -> String? = { null },
     var updateResult: (String, String?) -> HistoryUpdate? = { _, _ -> null },
+    var pendingTurnResult: () -> PendingTurn? = { null },
 ) : BridgeClient {
     val said = mutableListOf<String>()
     var onSay: () -> Unit = {}
@@ -22,7 +23,6 @@ private class ChatFakeBridgeClient(
     var lastUpdateLimit: Int? = null
     var onProgress: ((String, (String) -> Unit) -> Reply)? = null
     var onProgressActivity: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
-    var pendingTurnResult: () -> PendingTurn? = { null }
     var pendingTurnCalls = 0
 
     override fun sessions(limit: Int): List<Session> = emptyList()
