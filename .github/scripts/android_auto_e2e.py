@@ -137,6 +137,15 @@ class Ui:
                 return n
         return None
 
+    def find_button(self, nodes: list[dict], candidates: list[str]) -> dict | None:
+        """Find a dialog button by its exact label, never a sentence containing the word."""
+        wanted = {c.strip().casefold() for c in candidates if c.strip()}
+        for n in nodes:
+            for field in (n["text"], n["desc"]):
+                if field.strip().casefold() in wanted:
+                    return n
+        return None
+
     def find_text(self, candidates: list[str], timeout: float = 15, tag: str = "find") -> dict | None:
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -262,21 +271,32 @@ def enable_developer_mode(ui: Ui) -> None:
     log("enabling Android Auto developer mode")
     node = scroll_to_version(ui)
     screenshot("02-aa-version.png")
+    accepted = False
     for i in range(12):
         tap_node(node)
-        time.sleep(0.25)
+        time.sleep(0.4)
         nodes = ui.dump(f"devmode-tap-{i}")
         dialog_text = ui.find(nodes, ["development settings", "You are now a developer", "Allow development"])
-        ok = ui.find(nodes, ["OK", "Allow", "Yes", "Agree"])
-        if dialog_text or (ok and i >= 6):
-            if ok:
-                tap_node(ok)
-                log("accepted development settings dialog")
+        confirm = ui.find_button(nodes, ["OK", "Allow", "Yes", "Agree"])
+        # Only a real dialog counts: a plain substring match on "Allow" would hit the
+        # notification permission row's description on the settings screen instead.
+        if dialog_text and confirm:
+            tap_node(confirm)
+            log("accepted development settings dialog")
+            accepted = True
             time.sleep(1)
             break
+    if not accepted:
+        log("development settings dialog did not appear while tapping Version")
     screenshot("03-aa-after-devmode.png")
     nodes = ui.dump("after-devmode")
     log("UI after developer mode:\n" + ui.describe(nodes))
+    if ui.find(nodes, ["Turn off notifications", "Turn off"]):
+        cancel = ui.find_button(nodes, ["Cancel", "No", "Keep on"])
+        if cancel:
+            log("dismissing unexpected confirmation dialog")
+            tap_node(cancel)
+            time.sleep(1)
 
 
 def open_overflow(ui: Ui, tag: str) -> None:
@@ -292,49 +312,54 @@ def open_overflow(ui: Ui, tag: str) -> None:
     screenshot(f"{tag}.png")
 
 
+def find_overflow_item(ui: Ui, candidates: list[str], tag: str, attempts: int = 3) -> dict | None:
+    for attempt in range(attempts):
+        suffix = "" if attempt == 0 else f"-retry-{attempt}"
+        open_overflow(ui, f"{tag}{suffix}")
+        nodes = ui.dump(f"{tag}-items{suffix}")
+        log(f"{tag} items{suffix}:\n" + ui.describe(nodes))
+        item = ui.find(nodes, candidates)
+        if item:
+            return item
+        time.sleep(1)
+    return None
+
+
 def configure_android_auto(ui: Ui) -> None:
     open_android_auto_settings(ui)
     enable_developer_mode(ui)
 
     log("enabling Unknown sources")
-    open_overflow(ui, "04-overflow-menu")
-    nodes = ui.dump("overflow-items")
-    log("overflow items:\n" + ui.describe(nodes))
-    dev = ui.find(nodes, ["Developer settings"])
-    if dev:
-        tap_node(dev)
-        time.sleep(1.5)
-        screenshot("05-developer-settings.png")
-        nodes = ui.dump("developer-settings")
-        log("developer settings:\n" + ui.describe(nodes))
-        unknown = ui.find(nodes, ["Unknown sources", "Add new cars to Android Auto"])
-        if not unknown:
-            raise RuntimeError("Unknown sources toggle not found")
-        log(f"unknown sources node checked={unknown['checked']} checkable={unknown['checkable']}")
-        if unknown["checked"] != "true":
-            tap_node(unknown)
-            time.sleep(1)
-            nodes = ui.dump("unknown-sources-after")
-            after = ui.find(nodes, ["Unknown sources", "Add new cars to Android Auto"])
-            log(f"unknown sources after click checked={after['checked'] if after else None}")
-        shell("input keyevent 4")
-        time.sleep(1)
-    else:
+    dev = find_overflow_item(ui, ["Developer settings"], "04-overflow-menu")
+    if not dev:
         raise RuntimeError("Developer settings entry not found in overflow menu")
+    tap_node(dev)
+    time.sleep(1.5)
+    screenshot("05-developer-settings.png")
+    nodes = ui.dump("developer-settings")
+    log("developer settings:\n" + ui.describe(nodes))
+    unknown = ui.find(nodes, ["Unknown sources", "Add new cars to Android Auto"])
+    if not unknown:
+        raise RuntimeError("Unknown sources toggle not found")
+    log(f"unknown sources node checked={unknown['checked']} checkable={unknown['checkable']}")
+    if unknown["checked"] != "true":
+        tap_node(unknown)
+        time.sleep(1)
+        nodes = ui.dump("unknown-sources-after")
+        after = ui.find(nodes, ["Unknown sources", "Add new cars to Android Auto"])
+        log(f"unknown sources after click checked={after['checked'] if after else None}")
+    shell("input keyevent 4")
+    time.sleep(1)
 
     log("starting head unit server")
-    open_overflow(ui, "06-overflow-before-server")
-    nodes = ui.dump("server-menu")
-    log("menu before server:\n" + ui.describe(nodes))
-    server = ui.find(nodes, ["Start head unit server", "Head unit server"])
+    server = find_overflow_item(ui, ["Start head unit server", "Head unit server"], "06-overflow-before-server")
     if not server:
         # Maybe still inside Developer settings; go back to the main settings screen.
         shell("input keyevent 4")
         time.sleep(1)
-        open_overflow(ui, "06b-overflow-before-server")
-        nodes = ui.dump("server-menu-2")
-        log("menu before server (after back):\n" + ui.describe(nodes))
-        server = ui.find(nodes, ["Start head unit server", "Head unit server"])
+        server = find_overflow_item(
+            ui, ["Start head unit server", "Head unit server"], "06b-overflow-before-server"
+        )
     if not server:
         raise RuntimeError("Start head unit server entry not found")
     tap_node(server)
@@ -443,6 +468,10 @@ class Dhu:
     def screenshot(self, path: Path, timeout: float = 45) -> bool:
         if path.exists():
             path.unlink()
+        try:
+            offset = self.log_path.stat().st_size
+        except OSError:
+            offset = 0
         if not self.send(f"screenshot {path}"):
             return False
         deadline = time.time() + timeout
@@ -452,6 +481,15 @@ class Dhu:
                 return True
             if not self.alive():
                 log(f"DHU exited early with {self.proc.returncode}")
+                return False
+            try:
+                with open(self.log_path, encoding="utf-8", errors="replace") as handle:
+                    handle.seek(offset)
+                    fresh = handle.read()
+            except OSError:
+                fresh = ""
+            if "Don't have video focus" in fresh:
+                log(f"DHU screenshot {path.name}: no video focus yet")
                 return False
             time.sleep(0.5)
         log(f"DHU screenshot {path.name} timed out")
@@ -504,9 +542,20 @@ def connect_dhu(ui: Ui, attempts: int = 5) -> Dhu:
         dhu = Dhu(OUT / name)
         if dhu.wait_for_tls(30) and dhu.send("focus video"):
             time.sleep(2)
+            # The first connection usually shows Android Auto's onboarding on the phone.
+            # While that dialog is up the head unit has no video focus, so accept it
+            # before taking the first screenshot instead of waiting out the timeout.
+            tap_visible_onboarding(ui)
+            dhu.send("focus video")
+            time.sleep(1)
             shot = OUT / ("09-dhu-first-connect.png" if attempt == 1 else f"09-dhu-first-connect-{attempt}.png")
             if dhu.screenshot(shot):
                 return dhu
+            if tap_visible_onboarding(ui):
+                time.sleep(2)
+                dhu.send("focus video")
+                if dhu.screenshot(shot):
+                    return dhu
         try:
             tail = dhu.log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-5:]
             log("DHU log tail: " + " | ".join(line.strip() for line in tail if line.strip()))
@@ -535,20 +584,34 @@ def ensure_dhu(dhu: Dhu, ui: Ui) -> Dhu:
     return connect_dhu(ui)
 
 
+def onboarding_candidate(ui: Ui, nodes: list[dict]) -> dict | None:
+    for label in ("Continue", "Get started", "Allow", "Agree", "Accept", "Next"):
+        found = ui.find_button(nodes, [label])
+        if found and (
+            "gearhead" in found["package"]
+            or found["package"].startswith("com.android.permissioncontroller")
+            or found["package"] == "android"
+        ):
+            return found
+    return None
+
+
+def tap_visible_onboarding(ui: Ui) -> bool:
+    """Tap an onboarding or permission button if one is on screen right now."""
+    candidate = onboarding_candidate(ui, ui.dump("onboarding-check"))
+    if not candidate:
+        return False
+    tap_node(candidate)
+    time.sleep(2)
+    screenshot("08-onboarding-quick.png")
+    return True
+
+
 def accept_android_auto_onboarding(ui: Ui) -> None:
     log("checking for Android Auto onboarding / permission dialogs on the phone screen")
     for attempt in range(15):
         nodes = ui.dump(f"onboarding-{attempt}")
-        candidate = None
-        for label in ("Continue", "Get started", "Allow", "Agree", "Accept", "Next"):
-            found = ui.find(nodes, [label])
-            if found and (
-                "gearhead" in found["package"]
-                or found["package"].startswith("com.android.permissioncontroller")
-                or found["package"] == "android"
-            ):
-                candidate = found
-                break
+        candidate = onboarding_candidate(ui, nodes)
         if candidate:
             tap_node(candidate)
             time.sleep(2)

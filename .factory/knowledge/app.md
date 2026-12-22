@@ -980,3 +980,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ChatListTest` fixtures for `messagePageButtons` must use real Lavish URLs
   (`http(s)://host:4387/session/<key>`); plain `https://example.test/one` links are
   ignored by design.
+
+- Car E2E driver hardening (round 4, 2026-12-22): `enable_developer_mode` matched
+  dialog buttons with the substring `Ui.find("Allow")`, which hit the
+  "Allow Android Auto to send your notifications..." row description, toggled that
+  setting off and broke out before Version was tapped 10 times, so developer mode was
+  never enabled and the overflow had no `Developer settings` entry. Dialog buttons now
+  use exact matching (`Ui.find_button`), an unexpected `Turn off notifications?` dialog
+  is cancelled, and the overflow menu is retried (`find_overflow_item`). `Dhu.screenshot`
+  stops early on the DHU log line `Don't have video focus`, and `connect_dhu` taps a
+  visible onboarding button before the first screenshot because the onboarding dialog
+  withholds video focus.
