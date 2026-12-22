@@ -172,6 +172,21 @@ class ChatTemplateTest {
     }
 
     @Test
+    fun historyTemplateStaysWithinListTemplateLimit() {
+        val messages = (1..150).map { index -> Message("user", "turn $index", index * 1000L) }
+
+        val template = buildChatHistoryTemplate("Nightly run", messages, error = "Bridge down")
+
+        val items = template.singleList!!.items
+        assertTrue(items.size <= HISTORY_MAX_ITEMS)
+        val texts = items.filterIsInstance<Row>().mapNotNull { it.texts.singleOrNull()?.toString() }
+        assertFalse(texts.contains("turn 1"))
+        assertTrue(texts.contains("turn 150"))
+        assertEquals("turn 150", texts.last())
+        assertEquals("Bridge down", (items.last() as Row).title.toString())
+    }
+
+    @Test
     fun showsLoadOlderMessagesRowAtTheTop() {
         val template = buildChatTemplate(
             sessionId = "ses_one",

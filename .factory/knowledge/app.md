@@ -383,9 +383,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `Loading older messages…` row while the fetch runs, and offers a `Message history` row
   once more than ten messages are loaded. That row switches `ChatScreen` to
   `buildChatHistoryTemplate`, a read-only ListTemplate of Rows (plain text via
-  `markdownToPlainText`, sender via `messageSenderLabel`) that shows every loaded message
-  oldest-first, a `Back to chat` row, the same loading-aware `Load older messages` row and
-  a `Start of session` hint. `ChatScreen` keeps the list visible while `loadingOlder`.
+  `markdownToPlainText`, sender via `messageSenderLabel`) that shows the loaded messages
+  oldest-first, capped so the whole list stays within the 100-item `ListTemplate` limit
+  and keeps the newest messages and error row, plus a `Back to chat` row, the same
+  loading-aware `Load older messages` row and a `Start of session` hint. `ChatScreen` keeps the list visible while `loadingOlder`.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.

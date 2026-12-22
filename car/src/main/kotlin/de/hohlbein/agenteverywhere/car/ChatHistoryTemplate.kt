@@ -14,7 +14,9 @@ private const val BACK_TO_CHAT_TITLE = "Back to chat"
 private const val NO_MESSAGES_TITLE = "No messages yet"
 private const val START_OF_SESSION_TITLE = "Start of session"
 
-// Rows can hold every loaded message; a ConversationItem in ListTemplate keeps only the newest ten.
+// ListTemplate.Builder.build() keeps only the first 100 items.
+internal const val HISTORY_MAX_ITEMS = 100
+
 fun buildChatHistoryTemplate(
     title: String,
     messages: List<Message>,
@@ -32,22 +34,33 @@ fun buildChatHistoryTemplate(
     if (loading) return loadingTemplate(headerTitle, status, context)
     val visible = messages.filter { it.text.isNotBlank() }
     val list = ItemList.Builder()
-    statusRows(status).forEach { list.addItem(it) }
+    var fixedRows = 0
+    statusRows(status).forEach {
+        list.addItem(it)
+        fixedRows++
+    }
     list.addItem(
         Row.Builder()
             .setTitle(BACK_TO_CHAT_TITLE)
             .setOnClickListener { onBack() }
             .build(),
     )
+    fixedRows++
     if (hasMoreOlder) {
         list.addItem(loadOlderRow(loadingOlder, onLoadOlder))
+        fixedRows++
     } else if (visible.isNotEmpty()) {
         list.addItem(Row.Builder().setTitle(START_OF_SESSION_TITLE).build())
+        fixedRows++
     }
     if (visible.isEmpty()) {
         list.addItem(Row.Builder().setTitle(NO_MESSAGES_TITLE).build())
+        fixedRows++
     } else {
-        visible.forEach { message -> list.addItem(historyMessageRow(message, kind)) }
+        // Keep the newest messages so the start-of-session rows and the error stay visible.
+        val messageSlots = HISTORY_MAX_ITEMS - fixedRows - if (error != null) 1 else 0
+        visible.takeLast(messageSlots.coerceAtLeast(0))
+            .forEach { message -> list.addItem(historyMessageRow(message, kind)) }
     }
     if (error != null) {
         list.addItem(Row.Builder().setTitle(error).build())
