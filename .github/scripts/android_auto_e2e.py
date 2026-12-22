@@ -498,15 +498,20 @@ def restart_head_unit_server(ui: Ui) -> None:
     raise RuntimeError("port 5277 not listening after head unit server restart")
 
 
-def connect_dhu(ui: Ui, attempts: int = 3) -> Dhu:
+def connect_dhu(ui: Ui, attempts: int = 5) -> Dhu:
     for attempt in range(1, attempts + 1):
         name = "dhu.log" if attempt == 1 else f"dhu-attempt-{attempt}.log"
         dhu = Dhu(OUT / name)
-        if dhu.wait_for_tls(20) and dhu.send("focus video"):
+        if dhu.wait_for_tls(30) and dhu.send("focus video"):
             time.sleep(2)
             shot = OUT / ("09-dhu-first-connect.png" if attempt == 1 else f"09-dhu-first-connect-{attempt}.png")
             if dhu.screenshot(shot):
                 return dhu
+        try:
+            tail = dhu.log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-5:]
+            log("DHU log tail: " + " | ".join(line.strip() for line in tail if line.strip()))
+        except OSError:
+            pass
         log(f"DHU connection attempt {attempt} did not become ready")
         dhu.stop()
         restart_head_unit_server(ui)
@@ -556,11 +561,12 @@ def accept_android_auto_onboarding(ui: Ui) -> None:
             time.sleep(1)
 
 
-LAUNCHER_CANDIDATES = [
-    (389, 100), (95, 100), (683, 100), (977, 100), (1120, 100),
-    (389, 300), (95, 300), (683, 300), (977, 300), (1120, 300),
-    (389, 500), (95, 500), (683, 500), (977, 500),
-]
+LAUNCHER_CANDIDATES = (
+    # App carousel / tile area.
+    [(x, y) for y in (100, 200, 300, 400, 500) for x in (95, 389, 683, 977, 1120)]
+    # Label strip at the bottom.
+    + [(x, 628) for x in range(200, 1150, 100)]
+)
 
 
 def bridge_request_seen(requests_log: Path, timeout: float) -> bool:
@@ -579,27 +585,33 @@ def bridge_request_seen(requests_log: Path, timeout: float) -> bool:
 def open_agent_everywhere(dhu: Dhu, ui: Ui, requests_log: Path) -> Dhu:
     """Open Agent Everywhere from the Android Auto launcher, returning the live DHU.
 
-    The launcher tile position changes between runs (the grid order is not stable), so
-    each candidate is tapped and checked against the fake bridge's request log. A wrong
-    tile reconnects the DHU before the next candidate.
+    The launcher order changes between runs, so the tap positions are scanned and each
+    one is checked against the fake bridge's request log; only Agent Everywhere talks to
+    that URL. `keycode home` returns to the launcher after every attempt, because a
+    wrong app otherwise keeps the focus and later taps do nothing.
     """
+    dhu = ensure_dhu(dhu, ui)
+    dhu.send("keycode home")
+    time.sleep(1.5)
+    dhu.screenshot(OUT / "12-dhu-home.png")
     for index, (x, y) in enumerate(LAUNCHER_CANDIDATES, start=1):
-        dhu = ensure_dhu(dhu, ui)
-        dhu.send("tap 40 678")
-        time.sleep(2)
-        dhu.screenshot(OUT / f"12-dhu-apps-{index}.png")
+        dhu.send("keycode home")
+        time.sleep(1.2)
         dhu.send(f"tap {x} {y}")
-        time.sleep(2)
-        dhu.screenshot(OUT / f"13-dhu-tap-{index}-{x}-{y}.png")
-        if bridge_request_seen(requests_log, 6):
+        time.sleep(1.2)
+        dhu.screenshot(OUT / f"13-dhu-tap-{index:02d}-{x}-{y}.png")
+        if bridge_request_seen(requests_log, 2.5):
             log(f"Agent Everywhere opened at ({x}, {y})")
             return dhu
-        log(f"no bridge request after tapping ({x}, {y}); reconnecting the DHU")
-        dhu.stop()
-        restart_head_unit_server(ui)
-        time.sleep(2)
-        dhu = connect_dhu(ui)
-        accept_android_auto_onboarding(ui)
+        dhu.send("keycode back")
+        time.sleep(0.8)
+        if index % 10 == 0:
+            log(f"no bridge request after {index} taps; reconnecting the DHU")
+            dhu.stop()
+            restart_head_unit_server(ui)
+            time.sleep(2)
+            dhu = connect_dhu(ui)
+            accept_android_auto_onboarding(ui)
     raise RuntimeError("Agent Everywhere was not reachable in the Android Auto launcher")
 
 
