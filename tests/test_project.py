@@ -207,6 +207,75 @@ class ActivityExtractionTest(unittest.TestCase):
         self.assertIn("…", activity["input"])
         self.assertLessEqual(len(activity["input"]), 3 * 80 + 2)
 
+    def test_file_path_and_pattern_inputs_from_opencode_schema(self):
+        cases = [
+            ("read", {"filePath": "/home/pi/code/app.py"}, "Read", "/home/pi/code/app.py"),
+            ("edit", {"filePath": "bridge.py", "oldString": "a", "newString": "b"},
+             "Edit", "bridge.py"),
+            ("grep", {"pattern": "latest activity", "path": "docs"},
+             "Search", "latest activity"),
+            ("glob", {"pattern": "**/*.py"}, "Search", "**/*.py"),
+        ]
+        for name, tool_input, label, summary in cases:
+            with self.subTest(name=name):
+                activity = self._turn({
+                    "type": "tool", "name": name,
+                    "state": {"status": "running", "input": tool_input},
+                })
+                self.assertEqual(activity["label"], label)
+                self.assertEqual(activity["input"], summary)
+                self.assertNotIn("oldString", json.dumps(activity))
+
+    def test_streaming_tool_input_is_summarized_and_truncated(self):
+        activity = self._turn({
+            "type": "tool", "name": "shell",
+            "state": {"status": "streaming",
+                      "input": "one\ntwo\nthree\nfour"},
+        })
+        self.assertEqual(activity["status"], "streaming")
+        self.assertEqual(len(activity["input"].split("\n")), 3)
+        self.assertTrue(activity["input"].endswith("\u2026"))
+
+    def test_activity_from_earlier_turn_does_not_leak_into_next_turn(self):
+        raw = [
+            {"id": "msg_u1", "type": "user", "text": "first",
+             "time": {"created": 1000}},
+            {"id": "msg_a1", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "tool", "name": "shell",
+                  "state": {"status": "completed", "input": {"command": "ls"}}},
+                 {"type": "text", "text": "first answer"},
+             ]},
+            {"id": "msg_u2", "type": "user", "text": "second",
+             "time": {"created": 3000}},
+            {"id": "msg_a2", "type": "assistant", "time": {"created": 4000},
+             "content": [{"type": "text", "text": "second answer"}]},
+        ]
+        self.assertIsNone(self.bridge.turn_activity(raw, None, "msg_u2"))
+        turns = self.bridge.chat_turns(raw)
+        self.assertNotIn("activity", turns[3])
+        self.assertEqual(turns[1]["activity"]["input"], "ls")
+
+    def test_history_keeps_activity_when_final_assistant_step_has_no_tool(self):
+        raw = [
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+            {"id": "msg_a1", "type": "assistant", "time": {"created": 1500},
+             "content": [{"type": "tool", "name": "execute",
+                          "state": {"status": "completed",
+                                    "input": {"code": "print(1)"}}}]},
+            {"id": "msg_a2", "type": "assistant", "time": {"created": 2000},
+             "content": [{"type": "text", "text": "done"}]},
+        ]
+        turns = self.bridge.chat_turns(raw)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["activity"], {
+            "tool": "execute",
+            "label": "Execute",
+            "status": "completed",
+            "input": "print(1)",
+        })
+
     def test_history_uses_last_tool_activity_across_assistant_steps(self):
         raw = [
             {"id": "msg_u", "type": "user", "text": "go",
