@@ -386,6 +386,7 @@ class Dhu:
         log(f"starting DHU: {' '.join(args)} (cwd={self.dir})")
         self.log_path = log_path
         self.log_file = open(log_path, "w", encoding="utf-8")
+        self.broken = False
         env = os.environ.copy()
         env.setdefault("SDL_RENDER_DRIVER", "software")
         env.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -418,33 +419,38 @@ class Dhu:
         log("DHU TLS handshake did not complete")
         return False
 
-    def send(self, *commands: str) -> None:
+    def alive(self) -> bool:
+        return not self.broken and self.proc.poll() is None
+
+    def send(self, *commands: str) -> bool:
+        """Write commands to the DHU; False when it already exited or the pipe broke."""
+        if not self.alive():
+            log("DHU is not running; command skipped")
+            return False
         assert self.proc.stdin is not None
         for command in commands:
-            if self.proc.poll() is not None:
-                raise RuntimeError(f"DHU exited with {self.proc.returncode}")
             log(f"DHU> {command}")
             try:
                 self.proc.stdin.write(command + "\n")
                 self.proc.stdin.flush()
             except (BrokenPipeError, OSError) as exc:
-                raise RuntimeError(f"DHU connection lost: {exc}") from exc
+                log(f"DHU write failed: {exc}")
+                self.broken = True
+                return False
             time.sleep(0.2)
+        return True
 
     def screenshot(self, path: Path, timeout: float = 45) -> bool:
         if path.exists():
             path.unlink()
-        try:
-            self.send(f"screenshot {path}")
-        except RuntimeError as exc:
-            log(f"DHU screenshot {path.name} failed: {exc}")
+        if not self.send(f"screenshot {path}"):
             return False
         deadline = time.time() + timeout
         while time.time() < deadline:
             if path.is_file() and path.stat().st_size > 0:
                 log(f"DHU screenshot {path.name} ({path.stat().st_size} bytes)")
                 return True
-            if self.proc.poll() is not None:
+            if not self.alive():
                 log(f"DHU exited early with {self.proc.returncode}")
                 return False
             time.sleep(0.5)
@@ -496,20 +502,32 @@ def connect_dhu(ui: Ui, attempts: int = 3) -> Dhu:
     for attempt in range(1, attempts + 1):
         name = "dhu.log" if attempt == 1 else f"dhu-attempt-{attempt}.log"
         dhu = Dhu(OUT / name)
-        if dhu.wait_for_tls(20):
-            try:
-                dhu.send("focus video")
-                time.sleep(2)
-                shot = OUT / ("09-dhu-first-connect.png" if attempt == 1 else f"09-dhu-first-connect-{attempt}.png")
-                if dhu.screenshot(shot):
-                    return dhu
-            except RuntimeError as exc:
-                log(f"DHU connection attempt {attempt} failed: {exc}")
+        if dhu.wait_for_tls(20) and dhu.send("focus video"):
+            time.sleep(2)
+            shot = OUT / ("09-dhu-first-connect.png" if attempt == 1 else f"09-dhu-first-connect-{attempt}.png")
+            if dhu.screenshot(shot):
+                return dhu
         log(f"DHU connection attempt {attempt} did not become ready")
         dhu.stop()
         restart_head_unit_server(ui)
         time.sleep(2)
     raise RuntimeError("DHU did not connect after retries")
+
+
+def ensure_dhu(dhu: Dhu, ui: Ui) -> Dhu:
+    """Reconnect the DHU when the projection dropped it, for example after onboarding.
+
+    Accepting Android Auto's onboarding restarts the projection on the phone, which
+    closes the DHU's transport; writing to it then raises BrokenPipeError. The head
+    unit server is restarted and a fresh DHU connected instead.
+    """
+    if dhu.alive():
+        return dhu
+    log("DHU connection is gone; reconnecting")
+    dhu.stop()
+    restart_head_unit_server(ui)
+    time.sleep(2)
+    return connect_dhu(ui)
 
 
 def accept_android_auto_onboarding(ui: Ui) -> None:
@@ -566,19 +584,19 @@ def main() -> int:
         grant_notification_listener()
         cp = adb("emu", "redir", "add", "tcp:5277:5277")
         log(f"adb emu redir: {(cp.stdout + cp.stderr).strip()}")
+        # Accept onboarding before the DHU connects: tapping it restarts projection
+        # and would otherwise drop the DHU connection mid-test.
+        accept_android_auto_onboarding(ui)
         dhu = connect_dhu(ui)
         accept_android_auto_onboarding(ui)
         time.sleep(3)
-        if dhu.proc.poll() is not None:
-            # Accepting the onboarding terms restarts Android Auto and drops the connection.
-            log(f"DHU exited during onboarding ({dhu.proc.returncode}), reconnecting")
-            dhu.stop()
-            dhu = connect_dhu(ui)
+        dhu = ensure_dhu(dhu, ui)
         dhu.send("focus video")
         time.sleep(3)
         dhu.screenshot(OUT / "10-dhu-after-onboarding.png")
         accept_android_auto_onboarding(ui)
         time.sleep(2)
+        dhu = ensure_dhu(dhu, ui)
         dhu.send("focus video")
         dhu.screenshot(OUT / "11-dhu-launcher.png")
         dhu.send("tap 40 678")
@@ -610,6 +628,12 @@ def main() -> int:
         return 0
     except Exception as exc:
         log(f"FAILED: {exc}")
+        if dhu is not None:
+            try:
+                tail = dhu.log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
+                log("DHU log tail: " + " | ".join(line.strip() for line in tail if line.strip()))
+            except OSError:
+                pass
         try:
             screenshot("99-failure-phone.png")
         except Exception:
@@ -626,7 +650,14 @@ def main() -> int:
                 except subprocess.TimeoutExpired:
                     process.kill()
         try:
-            logcat = subprocess.run(["adb", "logcat", "-d", "-b", "all"], capture_output=True, text=True, timeout=60)
+            logcat = subprocess.run(
+                ["adb", "logcat", "-d", "-b", "all"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
             (OUT / "logcat.txt").write_text(logcat.stdout, encoding="utf-8", errors="replace")
             log(f"saved logcat ({len(logcat.stdout.splitlines())} lines)")
         except Exception as exc:
