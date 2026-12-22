@@ -3252,6 +3252,378 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(self.bridge.get_pages("ses_x"), [])
 
 
+class ModelApiTest(unittest.TestCase):
+    MODELS = [
+        {
+            "id": "glm-5.3-fast",
+            "modelID": "glm-5.3-fast",
+            "providerID": "opencode-go",
+            "type": "chat",
+            "name": "GLM-5.3 Fast",
+            "capabilities": {
+                "tools": True,
+                "input": ["text", "image"],
+                "output": ["text"],
+                "temperature": True,
+            },
+            "variants": [
+                {"id": "low", "settings": {"reasoningEffort": "low"}},
+                {"id": "high", "settings": {"reasoningEffort": "high"}},
+            ],
+            "enabled": True,
+        },
+        {
+            "id": "deepseek-v4.1-flash",
+            "modelID": "deepseek-v4.1-flash",
+            "providerID": "opencode-go",
+            "type": "chat",
+            "name": "DeepSeek V4.1 Flash",
+            "capabilities": {
+                "tools": False,
+                "input": ["text"],
+                "output": ["text"],
+                "temperature": False,
+            },
+            "variants": [],
+            "enabled": False,
+        },
+        {
+            "id": "image-model",
+            "providerID": "openrouter",
+            "type": "image",
+            "name": "Image Model",
+            "variants": [],
+            "enabled": True,
+        },
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+        class QuietHandler(self.bridge.Handler):
+            def log_message(self, fmt, *args):
+                pass
+
+        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _get(self, path: str):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}") as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def _post(self, path: str, payload: dict):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=json.dumps(payload).encode(),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def _model_run(self, sent=None, switched=None):
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if cmd[2] == "POST" and path.endswith("/model"):
+                if sent is not None:
+                    sent.append(json.loads(cmd[-1]))
+                if isinstance(switched, subprocess.CompletedProcess):
+                    return switched
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if path.startswith("/api/model/default"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "data": {
+                        "id": "subq-savant-1.4-free",
+                        "providerID": "opencode-go",
+                        "type": "chat",
+                        "name": "SubQ Savant 1.4 Free",
+                        "experimental": {"defaultVariant": "high"},
+                    },
+                }), "")
+            if path.startswith("/api/model"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "location": {"directory": "/home/pi/code"},
+                    "data": self.MODELS,
+                }), "")
+            raise AssertionError(f"unexpected call: {cmd}")
+        return run
+
+    def test_models_parses_chat_models_and_caches(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return self._model_run()(cmd, **kwargs)
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/models")
+            self.assertEqual(code, 200)
+            self.assertEqual([m["id"] for m in body["models"]], [
+                "glm-5.3-fast", "deepseek-v4.1-flash"])
+            first = body["models"][0]
+            self.assertEqual(first["id"], "glm-5.3-fast")
+            self.assertEqual(first["providerID"], "opencode-go")
+            self.assertEqual(first["name"], "GLM-5.3 Fast")
+            self.assertEqual(first["variants"], ["low", "high"])
+            self.assertTrue(first["enabled"])
+            self.assertEqual(first["capabilities"], {
+                "tools": True,
+                "input": ["text", "image"],
+                "output": ["text"],
+                "temperature": True,
+            })
+            self.assertFalse(body["models"][1]["enabled"])
+            self.assertEqual(body["models"][1]["variants"], [])
+
+            query = parse_qs(urlparse(seen[0][3]).query)
+            self.assertTrue(seen[0][3].startswith("/api/model?"))
+            self.assertEqual(query["location[directory]"], ["/home/pi/code"])
+            self.assertEqual(query["types"], ["chat"])
+
+            code, again = self._get("/models")
+            self.assertEqual(code, 200)
+            self.assertEqual(again, body)
+            self.assertEqual(len(seen), 1)
+
+    def test_models_cache_expires_after_ttl(self):
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            return self._model_run()(cmd, **kwargs)
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            with unittest.mock.patch.object(
+                self.bridge.time, "monotonic", side_effect=[100.0, 120.0]
+            ):
+                status, first = self.bridge.list_models()
+                status2, second = self.bridge.list_models()
+            self.assertEqual((status, status2), (200, 200))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(first, second)
+            with unittest.mock.patch.object(
+                self.bridge.time,
+                "monotonic",
+                return_value=100.0 + self.bridge.MODEL_CACHE_TTL + 1,
+            ):
+                status, _ = self.bridge.list_models()
+            self.assertEqual(status, 200)
+            self.assertEqual(len(calls), 2)
+
+    def test_models_errors_are_clear_and_not_cached(self):
+        def missing(cmd, **kwargs):
+            raise FileNotFoundError("opencode")
+
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=missing
+        ):
+            code, body = self._get("/models")
+        self.assertEqual(code, 503)
+        self.assertIn("opencode", body["error"].lower())
+
+        def unavailable(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 1, json.dumps({"message": "provider catalog down"}),
+                "HTTP 502 Bad Gateway\n")
+
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=unavailable
+        ):
+            code, body = self._get("/models")
+        self.assertEqual(code, 502)
+        self.assertEqual(body["error"], "provider catalog down")
+
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=self._model_run()
+        ):
+            code, body = self._get("/models")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(body["models"]), 2)
+
+    def test_parse_model_skips_malformed_entries(self):
+        self.assertIsNone(self.bridge.parse_model(None))
+        self.assertIsNone(self.bridge.parse_model({"id": "x"}))
+        self.assertIsNone(self.bridge.parse_model({"providerID": "p"}))
+        self.assertIsNone(self.bridge.parse_model_ref({"id": "x"}))
+        parsed = self.bridge.parse_model({
+            "id": "m", "providerID": "p", "variants": ["a", {"id": "b"}, {"id": "b"}, 3],
+        })
+        self.assertEqual(parsed["name"], "m")
+        self.assertEqual(parsed["variants"], ["a", "b"])
+        self.assertTrue(parsed["enabled"])
+        self.assertNotIn("capabilities", parsed)
+        self.assertEqual(
+            self.bridge.parse_model_ref({"id": " m ", "providerID": " p ", "variant": " "}),
+            {"id": "m", "providerID": "p", "variant": None},
+        )
+
+    def test_session_model_returns_current_model(self):
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[2], "GET")
+            self.assertEqual(cmd[3], "/api/session/ses_x")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                "data": {
+                    "id": "ses_x",
+                    "model": {
+                        "id": "glm-5.3-fast",
+                        "providerID": "opencode-go",
+                        "variant": "high",
+                    },
+                },
+            }), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/model")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {
+            "id": "glm-5.3-fast",
+            "providerID": "opencode-go",
+            "variant": "high",
+        })
+
+    def test_session_model_falls_back_to_default_model(self):
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path == "/api/session/ses_x":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "data": {
+                        "id": "ses_x",
+                        "model": None,
+                        "location": {"directory": "/home/pi/code"},
+                    },
+                }), "")
+            self.assertTrue(path.startswith("/api/model/default?"))
+            query = parse_qs(urlparse(path).query)
+            self.assertEqual(query["location[directory]"], ["/home/pi/code"])
+            return self._model_run()(cmd, **kwargs)
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/model")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {
+            "id": "subq-savant-1.4-free",
+            "providerID": "opencode-go",
+            "variant": "high",
+        })
+
+    def test_session_model_maps_missing_session_error(self):
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 1,
+                json.dumps({"_tag": "SessionNotFoundError",
+                            "message": "Session not found: ses_x"}),
+                "HTTP 404 Not Found\n")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/model")
+        self.assertEqual(code, 404)
+        self.assertEqual(body["error"], "Session not found: ses_x")
+
+    def test_session_model_switch_posts_model_ref_and_returns_it(self):
+        sent = []
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=self._model_run(sent=sent)
+        ):
+            code, body = self._post("/sessions/ses_x/model", {
+                "model": {
+                    "id": "glm-5.3-fast",
+                    "providerID": "opencode-go",
+                    "variant": "high",
+                },
+            })
+            self.assertEqual(code, 200)
+            self.assertEqual(body, {
+                "id": "glm-5.3-fast",
+                "providerID": "opencode-go",
+                "variant": "high",
+            })
+            self.assertEqual(sent, [{
+                "model": {
+                    "id": "glm-5.3-fast",
+                    "providerID": "opencode-go",
+                    "variant": "high",
+                },
+            }])
+
+            code, body = self._post("/sessions/ses_x/model", {
+                "model": {"id": "glm-5.3-fast", "providerID": "opencode-go"},
+            })
+        self.assertEqual(code, 200)
+        self.assertEqual(body["variant"], "default")
+        self.assertNotIn("variant", sent[-1]["model"])
+
+    def test_session_model_switch_validates_body_and_model_choice(self):
+        sent = []
+        invalid_payloads = [
+            {},
+            {"model": "glm-5.3-fast"},
+            {"model": {"providerID": "opencode-go"}},
+            {"model": {"id": "glm-5.3-fast"}},
+            {"model": {"id": "glm-5.3-fast", "providerID": "opencode-go", "variant": 3}},
+            {"model": {"id": "nope", "providerID": "opencode-go"}},
+            {"model": {"id": "glm-5.3-fast", "providerID": "nope"}},
+            {"model": {"id": "glm-5.3-fast", "providerID": "opencode-go",
+                       "variant": "bogus"}},
+            {"model": {"id": "deepseek-v4.1-flash", "providerID": "opencode-go",
+                       "variant": "high"}},
+        ]
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=self._model_run(sent=sent)
+        ):
+            for payload in invalid_payloads:
+                code, body = self._post("/sessions/ses_x/model", payload)
+                self.assertEqual(code, 400, payload)
+                self.assertIn("error", body)
+        self.assertEqual(sent, [])
+
+    def test_session_model_switch_maps_opencode_errors(self):
+        switched = subprocess.CompletedProcess(
+            ["opencode"], 1,
+            json.dumps({"_tag": "SessionNotFoundError",
+                        "message": "Session not found: ses_x"}),
+            "HTTP 404 Not Found\n")
+        with unittest.mock.patch.object(
+            self.bridge.subprocess,
+            "run",
+            side_effect=self._model_run(switched=switched),
+        ):
+            code, body = self._post("/sessions/ses_x/model", {
+                "model": {"id": "glm-5.3-fast", "providerID": "opencode-go"},
+            })
+        self.assertEqual(code, 404)
+        self.assertEqual(body["error"], "Session not found: ses_x")
+
+    def test_session_model_switch_reports_model_list_outage(self):
+        sent = []
+
+        def run(cmd, **kwargs):
+            if cmd[2] == "POST":
+                sent.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise FileNotFoundError("opencode")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions/ses_x/model", {
+                "model": {"id": "glm-5.3-fast", "providerID": "opencode-go"},
+            })
+        self.assertEqual(code, 503)
+        self.assertIn("opencode", body["error"].lower())
+        self.assertEqual(sent, [])
+
+
 class SessionKindRuleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
