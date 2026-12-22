@@ -700,7 +700,10 @@ class ChatStateTest {
         assertEquals(1, client.hashCalls)
         assertEquals(1, client.updateCalls)
         assertEquals(0, client.historyCalls)
-        assertEquals(ChatCache("hash-2", listOf(first, second, third)), store.load("ses_one"))
+        assertEquals(
+            ChatCache("hash-2", listOf(first, second, third), olderExhausted = true),
+            store.load("ses_one"),
+        )
     }
 
     @Test
@@ -774,7 +777,10 @@ class ChatStateTest {
 
         assertFalse(state.unreachable)
         assertEquals(listOf("Fresh"), state.messages!!.map { it.text })
-        assertEquals(ChatCache("hash-2", listOf(Message("user", "Fresh", 2))), store.load("ses_one"))
+        assertEquals(
+            ChatCache("hash-2", listOf(Message("user", "Fresh", 2)), olderExhausted = true),
+            store.load("ses_one"),
+        )
         assertEquals(0, client.hashCalls)
         assertEquals(0, client.historyCalls)
         assertEquals(1, client.updateCalls)
@@ -797,7 +803,10 @@ class ChatStateTest {
         state.load()
 
         assertEquals(listOf(message), state.messages)
-        assertEquals(ChatCache("hash-1", listOf(message)), store.load("ses_one"))
+        assertEquals(
+            ChatCache("hash-1", listOf(message), olderExhausted = true),
+            store.load("ses_one"),
+        )
         assertEquals(0, client.hashCalls)
         assertEquals(0, client.historyCalls)
         assertEquals(1, client.updateCalls)
@@ -818,7 +827,7 @@ class ChatStateTest {
         state.load()
 
         assertEquals(emptyList<Message>(), state.messages)
-        assertEquals(ChatCache("hash-2", emptyList()), store.load("ses_one"))
+        assertEquals(ChatCache("hash-2", emptyList(), olderExhausted = true), store.load("ses_one"))
         assertEquals(0, client.historyCalls)
     }
 
@@ -863,7 +872,10 @@ class ChatStateTest {
         assertEquals(1, client.updateCalls)
         assertEquals(0, client.historyCalls)
         assertEquals(listOf("Hello", "Next", "Answer"), reopened.messages!!.map { it.text })
-        assertEquals(ChatCache("hash-2", listOf(first, ownUser, ownAnswer)), store.load("ses_one"))
+        assertEquals(
+            ChatCache("hash-2", listOf(first, ownUser, ownAnswer), olderExhausted = true),
+            store.load("ses_one"),
+        )
     }
 
     @Test
@@ -1153,6 +1165,110 @@ class ChatStateTest {
             four,
         )
         assertEquals(expected, state.messages)
-        assertEquals(ChatCache("hash-1", expected), store.load("ses_one"))
+        assertEquals(
+            ChatCache(
+                hash = "hash-1",
+                messages = expected,
+                olderExhausted = true,
+            ),
+            store.load("ses_one"),
+        )
+    }
+
+    @Test
+    fun loadOlderMergesIntoMessagesAppendedWhileThePageWasInFlight() = runBlocking {
+        val two = Message("user", "Two", 2)
+        val three = Message("assistant", "Three", 3)
+        val older = Message("user", "One", 1)
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(two, three) },
+            sayResult = { Reply("Answer", Message("user", it, 4), 5) },
+        )
+        val state = ChatState(client, "ses_one", historyLimit = 2)
+        state.load()
+        client.historyPageResult = {
+            runBlocking { state.send("Question") }
+            HistoryPage(listOf(older), next = null, hasMore = false)
+        }
+
+        assertTrue(state.loadOlder())
+
+        assertEquals(
+            listOf("One", "Two", "Three", "Question", "Answer"),
+            state.messages!!.map { it.text },
+        )
+    }
+
+    @Test
+    fun reopenedFullyLoadedChatStaysExhaustedAndShowsStartOfSession() = runBlocking {
+        val one = Message("user", "One", 1)
+        val two = Message("user", "Two", 2)
+        val three = Message("assistant", "Three", 3)
+        val store = MemoryChatCacheStore()
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(two, three) },
+            historyPageResult = {
+                HistoryPage(listOf(one), next = null, hasMore = false)
+            },
+        )
+        val state = ChatState(client, "ses_one", store, historyLimit = 2)
+        state.load()
+        assertTrue(state.hasMoreOlder)
+        assertTrue(state.loadOlder())
+        assertFalse(state.hasMoreOlder)
+        val pagesFetched = client.historyPageBefores.size
+
+        val persisted = store.load("ses_one")!!
+        assertTrue(persisted.olderExhausted)
+        val reopened = ChatState(client, "ses_one", store, historyLimit = 2)
+
+        assertFalse(reopened.hasMoreOlder)
+        assertFalse(phoneChatUi(reopened, "").hasMoreOlder)
+        reopened.load()
+        assertFalse(reopened.hasMoreOlder)
+        assertEquals(pagesFetched, client.historyPageBefores.size)
+        assertEquals(listOf("One", "Two", "Three"), reopened.messages!!.map { it.text })
+    }
+
+    @Test
+    fun reloadKeepsTheOlderCursorAndReopenUsesIt() = runBlocking {
+        val one = Message("user", "One", 1)
+        val two = Message("assistant", "Two", 2)
+        val three = Message("user", "Three", 3)
+        val four = Message("assistant", "Four", 4)
+        val zero = Message("user", "Zero", 0)
+        val store = MemoryChatCacheStore(
+            mapOf("ses_one" to ChatCache("hash-1", listOf(three, four))),
+        )
+        val client = ChatFakeBridgeClient(
+            hashResult = { "hash-1" },
+            historyPageResult = { before ->
+                when (before) {
+                    null -> HistoryPage(listOf(one, two), next = "cursor-2", hasMore = true)
+                    else -> HistoryPage(listOf(zero), next = null, hasMore = false)
+                }
+            },
+        )
+        val state = ChatState(client, "ses_one", store, historyLimit = 2)
+        state.load()
+        assertTrue(state.loadOlder())
+        state.load()
+
+        val persisted = store.load("ses_one")!!
+        assertEquals("cursor-2", persisted.olderNext)
+        assertTrue(persisted.olderCursorKnown)
+        assertFalse(persisted.olderExhausted)
+
+        val reopened = ChatState(client, "ses_one", store, historyLimit = 2)
+        assertTrue(reopened.hasMoreOlder)
+        reopened.load()
+        assertTrue(reopened.loadOlder())
+
+        assertEquals(listOf<String?>(null, "cursor-2"), client.historyPageBefores)
+        assertEquals(
+            listOf("Zero", "One", "Two", "Three", "Four"),
+            reopened.messages!!.map { it.text },
+        )
+        assertFalse(reopened.hasMoreOlder)
     }
 }

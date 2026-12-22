@@ -52,7 +52,7 @@ class ChatTemplateTest {
     }
 
     @Test
-    fun showsLatestTenTurnsWithSenderAndText() {
+    fun showsLoadedTurnsIncludingOlderPagesWithSenderAndText() {
         val messages = (1..12).map { index ->
             Message(if (index % 2 == 0) "assistant" else "user", "turn $index", index * 1000L)
         }
@@ -62,7 +62,7 @@ class ChatTemplateTest {
         val item = template.singleList!!.items.single() as ConversationItem
 
         assertEquals("ses_one", item.id)
-        assertEquals((3..12).map { "turn $it" },
+        assertEquals((1..12).map { "turn $it" },
             item.messages.map { it.body.toString() })
     }
 

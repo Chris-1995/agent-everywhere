@@ -62,9 +62,12 @@ class ChatState(
         if (cached != null) {
             messages = cached.messages.filter { it.text.isNotBlank() }
             historyHash = cached.hash
+            olderNext = cached.olderNext
+            olderCursorKnown = cached.olderCursorKnown
+            olderExhausted = cached.olderExhausted
             loaded = true
-            hasMoreOlder = messages.orEmpty().size >= historyLimit
-            olderExhausted = !hasMoreOlder
+            hasMoreOlder = !olderExhausted && messages.orEmpty().size >= historyLimit
+            if (!hasMoreOlder) olderExhausted = true
         }
     }
 
@@ -80,18 +83,21 @@ class ChatState(
         }
         result.onSuccess { update ->
             val incoming = update.messages.filter { it.text.isNotBlank() }
+            val cleared = update.reset && incoming.isEmpty()
             messages = when {
-                update.reset && incoming.isEmpty() -> emptyList()
+                cleared -> emptyList()
                 update.changed -> mergeChatMessages(messages.orEmpty(), incoming)
                 else -> messages ?: emptyList()
             }
             update.hash?.let { historyHash = it }
+            if (cleared) {
+                olderNext = null
+                olderCursorKnown = false
+            }
             if (!olderExhausted) {
                 hasMoreOlder = messages.orEmpty().size >= historyLimit
                 if (!hasMoreOlder) olderExhausted = true
             }
-            olderNext = null
-            olderCursorKnown = false
             error = null
             unreachable = false
             loaded = true
@@ -124,11 +130,14 @@ class ChatState(
                 olderNext = null
                 olderCursorKnown = false
             } else {
-                messages = mergeOlderMessages(current, page.messages)
-                olderNext = page.next
-                olderCursorKnown = true
-                hasMoreOlder = page.hasMore && page.next != null
-                if (!hasMoreOlder) olderExhausted = true
+                // Merge into the latest list: a send or refresh may have finished while
+                // the older page was in flight.
+                messages = mergeOlderMessages(messages.orEmpty(), page.messages)
+                val more = page.hasMore && page.next != null
+                olderNext = if (more) page.next else null
+                olderCursorKnown = more
+                hasMoreOlder = more
+                if (!more) olderExhausted = true
             }
             error = null
             unreachable = false
@@ -297,6 +306,11 @@ class ChatState(
     private fun saveCache() {
         val store = cache ?: return
         val current = messages ?: return
-        runCatching { store.save(sessionId, ChatCache(historyHash, current)) }
+        runCatching {
+            store.save(
+                sessionId,
+                ChatCache(historyHash, current, olderNext, olderCursorKnown, olderExhausted),
+            )
+        }
     }
 }

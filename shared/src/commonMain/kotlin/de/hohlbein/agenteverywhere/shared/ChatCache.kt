@@ -1,9 +1,12 @@
 package de.hohlbein.agenteverywhere.shared
 
-/** Persistent messages and bridge hash for one chat. */
+/** Persistent messages, bridge hash and older-page state for one chat. */
 data class ChatCache(
     val hash: String? = null,
     val messages: List<Message> = emptyList(),
+    val olderNext: String? = null,
+    val olderCursorKnown: Boolean = false,
+    val olderExhausted: Boolean = false,
 )
 
 /** Result of comparing a cached hash with the bridge before fetching history. */

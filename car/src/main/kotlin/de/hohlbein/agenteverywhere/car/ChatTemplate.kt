@@ -39,7 +39,7 @@ fun buildChatTemplate(
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
-    val turns = recentMessages(messages).map(::carMessage)
+    val turns = messages.filter { it.text.isNotBlank() }.map(::carMessage)
     val list = ItemList.Builder()
     statusRows(status).forEach { list.addItem(it) }
     if (hasMoreOlder) {

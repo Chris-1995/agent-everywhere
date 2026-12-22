@@ -53,6 +53,25 @@ class FileChatCacheStoreTest {
     }
 
     @Test
+    fun savesAndLoadsOlderPageState() {
+        val dir = Files.createTempDirectory("chat-cache-test")
+        try {
+            val cache = ChatCache(
+                hash = "abc123",
+                messages = listOf(Message("user", "Hello", 1)),
+                olderNext = "cursor-2",
+                olderCursorKnown = true,
+                olderExhausted = true,
+            )
+            FileChatCacheStore(dir).save("ses_one", cache)
+
+            assertEquals(cache, FileChatCacheStore(dir).load("ses_one"))
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
     fun loadsNullForMissingSession() {
         val dir = Files.createTempDirectory("chat-cache-test")
         try {

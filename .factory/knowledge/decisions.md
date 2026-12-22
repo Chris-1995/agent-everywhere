@@ -367,11 +367,12 @@ recognition, no cached answers.
   `limit=20`) with the classic pull-to-refresh loading indicator and prepends the
   returned visible messages oldest-first. `ChatState` walks the bridge `before` cursor
   from newest when no cursor is known yet, deduplicates by role and time via
-  `mergeOlderMessages`, keeps the existing history hash, saves all loaded pages to the
-  same cache, and exposes `hasMoreOlder`/`loadingOlder`; the `Start of session` hint
-  shows once no older page remains. The car chat gets a `Load older messages` row
-  (deferred to the dedicated history screen in #164). Shared pager and client call
-  live in `shared`; phone and desktop share the Compose pull gesture.
+  `mergeOlderMessages`, keeps the existing history hash, saves all loaded pages and the
+  cursor/exhausted state to the same cache, and exposes `hasMoreOlder`/`loadingOlder`;
+  the `Start of session` hint shows once no older page remains. The car chat gets a
+  `Load older messages` row and renders the loaded pages in its conversation. Shared
+  pager and client call live in `shared`; phone and desktop share the Compose pull
+  gesture.
 - Shared Markdown renderer (#127, #129, #135, 2026-12-21): chat uses a custom Compose
   renderer on `org.jetbrains:markdown:0.7.18` (`GFMFlavourDescriptor`) in `shared`, with a
   pure block/inline model (`MarkdownModel.kt` in commonMain) and token-styled Compose

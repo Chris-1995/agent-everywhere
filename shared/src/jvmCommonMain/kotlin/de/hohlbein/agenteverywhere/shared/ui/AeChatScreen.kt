@@ -183,15 +183,13 @@ fun AeChatScreen(
     val listState = rememberLazyListState()
     val controlStates = remember(session.id) { mutableStateMapOf<String, MarkdownControlState>() }
     val imageCache = remember { AeMarkdownImageCache() }
-    val lastItemIndex = when {
-        ui.messages.isNotEmpty() -> ui.messages.lastIndex + if (ui.waiting) 1 else 0
-        ui.waiting -> 0
-        else -> null
-    }
-    LaunchedEffect(session.id, ui.loading, ui.messages, ui.waiting, lastItemIndex) {
-        if (!ui.loading && lastItemIndex != null) {
+    val messageKeys = remember(ui.messages) { messageItemKeys(ui.messages) }
+    val newestMessageKey = ui.messages.lastOrNull()?.let(::messageControlStateKey)
+    LaunchedEffect(session.id, ui.loading, newestMessageKey, ui.waiting) {
+        if (!ui.loading && (newestMessageKey != null || ui.waiting)) {
             // The reversed LazyColumn keeps the newest message at the bottom; index 0
             // is the newest item, including when the IME changes the viewport height.
+            // Only a new newest message scrolls, not older pages prepended at the top.
             listState.scrollToItem(0)
         }
     }
@@ -329,11 +327,11 @@ fun AeChatScreen(
                                 item { AeActivityBox(ui.activity) }
                             }
                             items(
-                                items = ui.messages.withIndex().toList().asReversed(),
-                                key = { it.index },
+                                items = messageKeys.withIndex().toList().asReversed(),
+                                key = { it.value },
                             ) { entry ->
-                                val message = entry.value
-                                val stateKey = messageControlStateKey(entry.index, message)
+                                val message = ui.messages[entry.index]
+                                val stateKey = entry.value
                                 val controlState = controlStates[stateKey] ?: MarkdownControlState()
                                 AeMessageRow(
                                     message = message,
@@ -478,8 +476,23 @@ internal fun composerFieldValue(current: TextFieldValue, input: String): TextFie
 
 private class InputDraft(var value: String)
 
-internal fun messageControlStateKey(index: Int, message: Message): String =
-    "$index|${message.role}|${message.time}|${message.text.hashCode()}"
+internal fun messageControlStateKey(message: Message): String =
+    "${message.role}|${message.time}|${message.text.hashCode()}"
+
+/**
+ * Stable per-message keys in oldest-first order. An occurrence suffix separates
+ * duplicates with the same role, time and text, counted from the oldest side so
+ * prepending an older page never changes an existing message's key.
+ */
+internal fun messageItemKeys(messages: List<Message>): List<String> {
+    val seen = mutableMapOf<String, Int>()
+    return messages.map { message ->
+        val base = messageControlStateKey(message)
+        val occurrence = seen[base] ?: 0
+        seen[base] = occurrence + 1
+        if (occurrence == 0) base else "$base#$occurrence"
+    }
+}
 
 @Composable
 private fun AePageLinkRow(onClick: () -> Unit) {
