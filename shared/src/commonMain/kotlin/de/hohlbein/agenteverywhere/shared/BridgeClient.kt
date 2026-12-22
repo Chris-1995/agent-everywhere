@@ -25,11 +25,22 @@ interface BridgeClient {
 
     fun historyUpdate(sessionId: String, after: String?, limit: Int = 5): HistoryUpdate? = null
 
+    /** The turn still pending for this session, or null when no turn runs. */
+    fun pendingTurn(sessionId: String): PendingTurn? = null
+
     fun say(sessionId: String, text: String): Reply
 
     /** Same as [say], reporting growing answer text while the bridge turn is pending. */
     fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
         say(sessionId, text)
+
+    /** Same as [say], reporting answer text and latest tool activity while pending. */
+    fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = say(sessionId, text, onPartial)
 
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
@@ -60,7 +71,8 @@ fun sendReply(
     sessionId: String,
     text: String,
     onPartial: (String) -> Unit = {},
-): Reply = client.say(sessionId, text, onPartial)
+    onActivity: (ToolActivity?) -> Unit = {},
+): Reply = client.say(sessionId, text, onPartial, onActivity)
 
 /** Updates the channel card when a screen opens a session; a failed update stays silent. */
 suspend fun BridgeClient.syncChannel(sessionId: String, channel: String) {

@@ -410,10 +410,11 @@ class PhoneE2ETest {
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What happened last night?")
         onNodeWithTag("chat_send").performClick()
-        waitForText("Waiting for the answer")
+        waitForText("Denkt nach…")
         screenshot("04-chat-waiting")
         server.sayGate?.countDown()
         waitForText("Answer from bridge")
+        assertFalse(hasText("Denkt nach…"))
 
         server.sayFailureStatus = 503
         onNodeWithTag("chat_input").performTextInput("Please retry this")
@@ -439,7 +440,7 @@ class PhoneE2ETest {
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What changed last night?")
         onNodeWithTag("chat_send").performClick()
-        waitForText("Waiting for the answer")
+        waitForText("Denkt nach…")
 
         server.partialAnswer = partialOne
         waitForText(partialOne)
@@ -458,6 +459,7 @@ class PhoneE2ETest {
         waitForText("What changed last night?")
         assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
         assertFalse(hasText(partialTwo))
+        assertFalse(hasText("Denkt nach…"))
         onNodeWithText("What changed last night?").assertIsDisplayed()
         screenshot("07-chat-streamed-answer")
     }

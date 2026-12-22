@@ -51,6 +51,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.hohlbein.agenteverywhere.shared.ACTIVITY_POLL_MS
+import de.hohlbein.agenteverywhere.shared.ActivityState
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.ChatState
@@ -71,6 +73,7 @@ import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -145,6 +148,15 @@ fun AeChatScreen(
         modelPicker.load()
     }
 
+    val remotePending = remember(state, revision, loadInFlight) { state.pendingElsewhere }
+    LaunchedEffect(session.id, remotePending) {
+        while (state.pendingElsewhere) {
+            delay(ACTIVITY_POLL_MS)
+            state.refreshPending()
+            revision++
+        }
+    }
+
     rememberReconnect(
         key = session.id,
         vpnConnected = vpnConnected,
@@ -162,7 +174,7 @@ fun AeChatScreen(
     val messages = remember(state, state.messages, state.partialAnswer, state.waiting) {
         phoneChatMessages(state)
     }
-    val ui = remember(state, messages, revision, loadInFlight, input, page) {
+    val ui = remember(state, messages, revision, loadInFlight, input, page, state.activity) {
         phoneChatUi(messages, state, input, page)
     }
     val listState = rememberLazyListState()
@@ -299,8 +311,8 @@ fun AeChatScreen(
                                 )
                             }
                         }
-                        if (ui.waiting) {
-                            item { AeWaitingRow() }
+                        if (ui.activity != ActivityState.None) {
+                            item { AeActivityBox(ui.activity) }
                         }
                         items(
                             items = ui.messages.withIndex().toList().asReversed(),
@@ -466,21 +478,59 @@ private fun AePageLinkRow(onClick: () -> Unit) {
 }
 
 @Composable
-private fun AeWaitingRow() {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+private fun AeActivityBox(state: ActivityState) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("chat_activity"),
+        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+        color = AeTheme.colors.surfaceSunken,
+        contentColor = AeTheme.colors.ink,
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
-            color = AeTheme.colors.primary,
-            strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
-        )
-        Text(
-            "Waiting for the answer",
-            style = AeTheme.type.body,
-            color = AeTheme.colors.inkMuted,
-        )
+        when (state) {
+            ActivityState.None -> {}
+            ActivityState.Thinking -> Row(
+                modifier = Modifier.padding(
+                    horizontal = DesignTokens.Spacing.Space3.dp,
+                    vertical = DesignTokens.Spacing.Space2.dp,
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
+                    color = AeTheme.colors.inkMuted,
+                    strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
+                )
+                Text(
+                    "Denkt nach…",
+                    style = AeTheme.type.body,
+                    color = AeTheme.colors.inkMuted,
+                )
+            }
+            is ActivityState.Running -> Column(
+                modifier = Modifier.padding(
+                    horizontal = DesignTokens.Spacing.Space3.dp,
+                    vertical = DesignTokens.Spacing.Space2.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+            ) {
+                val activity = state.activity
+                Text(
+                    activity.title,
+                    style = AeTheme.type.label,
+                    color = AeTheme.colors.ink,
+                )
+                val input = activity.input.trim()
+                if (input.isNotEmpty()) {
+                    Text(
+                        input,
+                        style = AeTheme.type.mono,
+                        color = AeTheme.colors.inkMuted,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

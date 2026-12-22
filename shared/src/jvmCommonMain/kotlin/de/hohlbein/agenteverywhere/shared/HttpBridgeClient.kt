@@ -64,6 +64,7 @@ class HttpBridgeClient(
                     text = item.optString("text"),
                     time = item.optLong("time", 0L),
                     agent = optionalString(item, "agent"),
+                    activity = parseToolActivity(item.optJSONObject("activity")),
                 )
             }
         }
@@ -111,10 +112,25 @@ class HttpBridgeClient(
         )
     }
 
+    override fun pendingTurn(sessionId: String): PendingTurn? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/turn") ?: return null
+        val response = parseObject(raw)
+        if (!response.optBoolean("pending", false)) return null
+        return PendingTurn(parseToolActivity(response.optJSONObject("activity")))
+    }
+
     override fun say(sessionId: String, text: String): Reply =
         say(sessionId, text) {}
 
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply {
+    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
+        say(sessionId, text, onPartial) {}
+
+    override fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
         val body = JSONObject().put("text", text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
         val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
@@ -126,21 +142,31 @@ class HttpBridgeClient(
             "/sessions/$sessionId/turn?turn=$turn"
         }
         var shown = ""
+        var shownActivity: ToolActivity? = null
         fun update(raw: JSONObject) {
             val partial = raw.optString("partial")
             if (partial != shown) {
                 shown = partial
                 onPartial(partial)
             }
+            val activity = parseToolActivity(raw.optJSONObject("activity"))
+            if (activity != null && activity != shownActivity) {
+                shownActivity = activity
+                onActivity(activity)
+            }
         }
         update(response)
         while (true) {
             Thread.sleep(TURN_POLL_MS)
             val polled = parseObject(pollTurn(path) {
-                // A dropped connection must not leave a stale preview on screen.
+                // A dropped connection must not leave a stale preview or activity on screen.
                 if (shown.isNotEmpty()) {
                     shown = ""
                     onPartial("")
+                }
+                if (shownActivity != null) {
+                    shownActivity = null
+                    onActivity(null)
                 }
             })
             if (!polled.optBoolean("pending", false)) return parseReply(polled, text)
@@ -350,3 +376,20 @@ class HttpBridgeClient(
         return if (error.isNullOrEmpty()) "bridge returned HTTP $status" else error
     }
 }
+
+/** Parses only the bridge activity fields; reasoning and tool output are never included. */
+internal fun parseToolActivity(obj: JSONObject?): ToolActivity? {
+    if (obj == null) return null
+    val tool = jsonString(obj, "tool").trim()
+    if (tool.isEmpty()) return null
+    val label = jsonString(obj, "label").trim().ifEmpty { readableToolLabel(tool) }
+    return ToolActivity(
+        tool = tool,
+        label = label,
+        status = jsonString(obj, "status").trim(),
+        input = shortActivityInput(jsonString(obj, "input")),
+    )
+}
+
+internal fun jsonString(obj: JSONObject, key: String): String =
+    if (obj.isNull(key)) "" else obj.optString(key)

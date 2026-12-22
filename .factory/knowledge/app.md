@@ -145,7 +145,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   non-blank messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
   wrapper that owns a `ChatState`, launches on `Dispatchers.Main` and
   calls `invalidate()` on load completion and through the change callback around a send.
-  `send` sets `waiting` and calls the callback before `say` (loading template), appends
+  `send` sets `waiting` and calls the callback before `say` (activity row while the
+  turn runs), appends
   `reply.user` plus assistant message with `reply.time` or sets `error`, drops blank
   entries and trims `messages` to the latest ten, then clears `waiting` and calls the
   callback again. `waiting`
@@ -202,8 +203,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   and car unit tests with `gradle :car:testDebugUnitTest --no-daemon` after
   `:app:assembleDebug`. A local `Remove from list` also removes the session's
   `filesDir/chat-cache/<session>.json` through the shared `FileChatCacheStore`.
-- Waiting: the template `setLoading(true)` while sessions or an answer are pending,
-  `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
+- Waiting: the session and decision lists use the loading template while loading; chat
+  shows the latest activity row during a turn, then `invalidate()` when answers or
+  activity arrive. `ListTemplate.Builder.build()` throws when loading is
   false and the list is empty, so an empty or failed session list shows one hint `Row`.
   `onGetTemplate` uses cached state only; the network runs in a coroutine. No interim text
   messages.
@@ -823,3 +825,38 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Tests: `commonTest/ModelPickerTest.kt` (state, search/grouping, recents, request refs),
   `androidUnitTest/HttpBridgeClientTest.kt` (models JSON, session model GET, switch POST
   body/error) and `desktopTest/FileModelRecentsStoreTest.kt`.
+
+## Background activity box (#139, 2026-12-22)
+
+- `Activity.kt` (commonMain) holds `ToolActivity(tool, label, status, input)` with a
+  readable `title` fallback matching the bridge labels, `shortActivityInput` (at most
+  three lines and 80 characters per line), `ActivityState` (`None`, `Thinking`, `Running`)
+  and the one-line `activityLine` used by the car.
+- `HttpBridgeClient` parses `activity` from history messages (only the four bridge fields;
+  reasoning and tool output are never read), reports pending-turn `activity` through
+  the four-argument `say(sessionId, text, onPartial, onActivity)`; the three-argument
+  overload delegates with an empty callback. Activity clears on a transport retry.
+  `pendingTurn(sessionId)` reads `GET /sessions/<id>/turn` and returns
+  `PendingTurn(activity)` only while the response says `pending`. `Message.activity`
+  round-trips through `FileChatCacheStore`.
+- `ChatState.activity`/`activityState` is `None` outside a turn, `Thinking` while waiting
+  without a tool, and `Running` for the latest tool; it clears on success and failure.
+  `load()` checks `pendingTurn` (unless a local send is waiting) so a chat opened during
+  a turn started elsewhere shows that turn's activity; a pending turn without a tool is
+  `Thinking`, never an older history message's activity. While `pendingElsewhere` is
+  true, `AeChatScreen` and the car `ChatScreen` poll `refreshPending()` every second,
+  update the tool activity and reload history once the remote turn ends (a reachable HTTP
+  error such as the bridge's 502 for a failed turn also ends it; transport failures are
+  retried). `send()` clears
+  the remote pending flag only on success and re-queries `pendingTurn()` after a rejected
+  HTTP send, so a 409 keeps the remote activity box visible. `PhoneChatUi.activity` feeds
+  `AeChatScreen`: a
+  `surfaceSunken` box under the newest message shows the readable label plus up to three
+  input lines, or a spinner with `Denkt nach…`; nothing is rendered when hidden. Car
+  `buildChatTemplate(activity = ...)` adds one `Row` with `activityLine`, `ChatScreen` no
+  longer treats a running turn as full-template loading so the line stays visible, and a
+  conversation reply rejected while `state.waiting` posts a reply-failure notification.
+- Tests: `commonTest/ActivityTest.kt`, `ChatStateTest` transitions including pending-turn
+  load, refresh-to-done and rejected-send activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
+  and transport clear, `FileChatCacheStoreTest` roundtrip and `car/ChatTemplateTest`
+  activity row; phone E2E waits for `Denkt nach…` and its absence.

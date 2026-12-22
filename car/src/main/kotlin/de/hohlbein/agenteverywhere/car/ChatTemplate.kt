@@ -8,9 +8,11 @@ import androidx.car.app.model.CarText
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
+import de.hohlbein.agenteverywhere.shared.ActivityState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.SessionKind
+import de.hohlbein.agenteverywhere.shared.activityLine
 
 fun chatCallback(onReply: (String) -> Unit): ConversationCallback =
     object : ConversationCallback {
@@ -31,6 +33,7 @@ fun buildChatTemplate(
     kind: SessionKind = SessionKind.GENERAL,
     context: Context? = null,
     status: ConnectionStatus = ConnectionStatus(),
+    activity: ActivityState = ActivityState.None,
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
@@ -47,6 +50,9 @@ fun buildChatTemplate(
             context,
         ),
     )
+    activityLine(activity)?.let { line ->
+        list.addItem(Row.Builder().setTitle(line).build())
+    }
     if (error != null) {
         list.addItem(Row.Builder().setTitle(error).build())
     }

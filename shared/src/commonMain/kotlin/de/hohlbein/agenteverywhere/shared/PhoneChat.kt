@@ -9,6 +9,7 @@ data class PhoneChatUi(
     val bridgeOffline: Boolean = false,
     val canSend: Boolean = false,
     val page: String? = null,
+    val activity: ActivityState = ActivityState.None,
 )
 
 fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneChatUi =
@@ -39,6 +40,7 @@ fun phoneChatUi(
         bridgeOffline = state.unreachable,
         canSend = !state.loading && input.isNotBlank(),
         page = page?.trim()?.takeIf { it.isNotEmpty() },
+        activity = state.activityState,
     )
 
 /** Sender label shown above a chat message. */

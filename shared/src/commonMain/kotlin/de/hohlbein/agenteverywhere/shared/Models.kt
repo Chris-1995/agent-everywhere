@@ -13,12 +13,18 @@ data class Message(
     val text: String,
     val time: Long = 0,
     val agent: String? = null,
+    val activity: ToolActivity? = null,
 )
 
 data class Reply(
     val answer: String,
     val user: Message,
     val time: Long = 0,
+)
+
+/** A turn the bridge still runs for a session, outside a local send. */
+data class PendingTurn(
+    val activity: ToolActivity? = null,
 )
 
 

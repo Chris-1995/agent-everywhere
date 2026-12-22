@@ -12,6 +12,7 @@ private class ChatFakeBridgeClient(
     var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
     var hashResult: (String) -> String? = { null },
     var updateResult: (String, String?) -> HistoryUpdate? = { _, _ -> null },
+    var pendingTurnResult: () -> PendingTurn? = { null },
 ) : BridgeClient {
     val said = mutableListOf<String>()
     var onSay: () -> Unit = {}
@@ -21,6 +22,8 @@ private class ChatFakeBridgeClient(
     var lastHistoryLimit: Int? = null
     var lastUpdateLimit: Int? = null
     var onProgress: ((String, (String) -> Unit) -> Reply)? = null
+    var onProgressActivity: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
+    var pendingTurnCalls = 0
 
     override fun sessions(limit: Int): List<Session> = emptyList()
 
@@ -48,11 +51,25 @@ private class ChatFakeBridgeClient(
         return updateResult(sessionId, after)
     }
 
+    override fun pendingTurn(sessionId: String): PendingTurn? {
+        pendingTurnCalls++
+        return pendingTurnResult()
+    }
+
     override fun say(sessionId: String, text: String): Reply = say(sessionId, text) {}
 
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply {
+    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
+        say(sessionId, text, onPartial) {}
+
+    override fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
         said += text
         onSay()
+        onProgressActivity?.let { return it(text, onPartial, onActivity) }
         return onProgress?.invoke(text, onPartial) ?: sayResult(text)
     }
 
@@ -316,6 +333,232 @@ class ChatStateTest {
         assertEquals("turn failed", state.error)
         assertFalse(state.unreachable)
         assertEquals(listOf("Hello"), phoneChatUi(state, "").messages.map { it.text })
+    }
+
+    @Test
+    fun activityStateMovesFromThinkingToToolAndBackToNone() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val read = ToolActivity("read", "Read", "running", "bridge.py")
+        client.onProgressActivity = { text, _, onActivity ->
+            onActivity(shell)
+            onActivity(shell)
+            onActivity(read)
+            Reply("Done", Message("user", text, 10), 20)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        assertEquals(ActivityState.None, state.activityState)
+
+        val seen = mutableListOf<ActivityState>()
+        val seenUi = mutableListOf<ActivityState>()
+        val handled = state.send("Question") {
+            seen += state.activityState
+            seenUi += phoneChatUi(state, "").activity
+        }
+
+        assertTrue(handled)
+        assertEquals(
+            listOf(
+                ActivityState.Thinking,
+                ActivityState.Running(shell),
+                ActivityState.Running(read),
+                ActivityState.None,
+            ),
+            seen,
+        )
+        assertEquals(seen, seenUi)
+        assertNull(state.activity)
+        assertFalse(state.waiting)
+    }
+
+    @Test
+    fun failedSendClearsTheActivity() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val tool = ToolActivity("execute", "Execute", "running", "print(1)")
+        client.onProgressActivity = { _, _, onActivity ->
+            onActivity(tool)
+            throw BridgeResponseException(502, "turn failed")
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val seen = mutableListOf<ActivityState>()
+        state.send("Question") { seen += state.activityState }
+
+        assertEquals(
+            listOf(ActivityState.Thinking, ActivityState.Running(tool), ActivityState.None),
+            seen,
+        )
+        assertEquals("turn failed", state.error)
+        assertNull(state.activity)
+    }
+
+    @Test
+    fun noActivityOutsideATurnShowsNothing() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = {
+                listOf(
+                    Message("user", "Hello", 1),
+                    Message(
+                        "assistant",
+                        "Done",
+                        2,
+                        activity = ToolActivity("shell", "Shell", "completed", "ls"),
+                    ),
+                )
+            },
+        )
+        val state = ChatState(client, "ses_one")
+
+        state.load()
+
+        assertEquals(ToolActivity("shell", "Shell", "completed", "ls"), state.messages!!.last().activity)
+        assertEquals(ActivityState.None, state.activityState)
+        assertEquals(ActivityState.None, phoneChatUi(state, "").activity)
+    }
+
+    @Test
+    fun loadUsesPendingTurnActivityForATurnRunningElsewhere() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+        )
+        val state = ChatState(client, "ses_one")
+
+        state.load()
+
+        assertEquals(shell, state.activity)
+        assertTrue(state.pendingElsewhere)
+        assertEquals(ActivityState.Running(shell), state.activityState)
+        assertEquals(ActivityState.Running(shell), phoneChatUi(state, "").activity)
+        assertFalse(state.waiting)
+
+        val historyShell = ToolActivity("read", "Read", "completed", "bridge.py")
+        client.historyResult = {
+            listOf(
+                Message("user", "Hello", 1),
+                Message("assistant", "Partial", 2, activity = historyShell),
+            )
+        }
+        client.pendingTurnResult = { PendingTurn(null) }
+        state.load()
+
+        assertEquals(ActivityState.Thinking, state.activityState)
+        assertNull(state.activity)
+        assertEquals(historyShell, state.messages!!.last().activity)
+
+        client.pendingTurnResult = { null }
+        state.load()
+
+        assertEquals(ActivityState.None, state.activityState)
+        assertNull(state.activity)
+        assertFalse(state.pendingElsewhere)
+    }
+
+    @Test
+    fun refreshPendingFollowsToolChangesAndReloadsWhenTurnEnds() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val read = ToolActivity("read", "Read", "running", "bridge.py")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        client.pendingTurnResult = { PendingTurn(read) }
+        state.refreshPending()
+
+        assertEquals(ActivityState.Running(read), state.activityState)
+        assertTrue(state.pendingElsewhere)
+
+        client.pendingTurnResult = { null }
+        client.historyResult = {
+            listOf(
+                Message("user", "Hello", 1),
+                Message("assistant", "Done", 2),
+            )
+        }
+        state.refreshPending()
+
+        assertEquals(ActivityState.None, state.activityState)
+        assertNull(state.activity)
+        assertFalse(state.pendingElsewhere)
+        assertEquals(listOf("Hello", "Done"), state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun refreshPendingTreatsAReachableTurnErrorAsEnded() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+        assertTrue(state.pendingElsewhere)
+
+        client.pendingTurnResult = { throw BridgeResponseException(502, "turn failed") }
+        client.historyResult = {
+            listOf(
+                Message("user", "Hello", 1),
+                Message("assistant", "Done", 2),
+            )
+        }
+        val historyCallsBefore = client.historyCalls
+        state.refreshPending()
+
+        assertFalse(state.pendingElsewhere)
+        assertNull(state.activity)
+        assertEquals(ActivityState.None, state.activityState)
+        assertTrue(client.historyCalls > historyCallsBefore)
+        assertEquals(listOf("Hello", "Done"), state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun rejectedSendKeepsTheRemotePendingActivity() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+            sayResult = {
+                throw BridgeResponseException(409, "a turn is already running in this session")
+            },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Another question")
+
+        assertFalse(state.waiting)
+        assertEquals("a turn is already running in this session", state.error)
+        assertTrue(state.pendingElsewhere)
+        assertEquals(ActivityState.Running(shell), state.activityState)
+        assertEquals(shell, state.activity)
+    }
+
+    @Test
+    fun failedLoadClearsARemotePendingActivity() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(ToolActivity("shell", "Shell", "running", "ls")) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val expected = ToolActivity("shell", "Shell", "running", "ls")
+        assertEquals(ActivityState.Running(expected), state.activityState)
+
+        client.historyResult = { throw IllegalStateException("Bridge down") }
+        state.load()
+
+        assertEquals(ActivityState.None, state.activityState)
+        assertNull(state.activity)
     }
 
     @Test

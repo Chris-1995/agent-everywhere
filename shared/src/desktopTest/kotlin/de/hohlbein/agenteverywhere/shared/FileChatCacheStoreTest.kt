@@ -30,6 +30,29 @@ class FileChatCacheStoreTest {
     }
 
     @Test
+    fun savesAndLoadsMessageActivity() {
+        val dir = Files.createTempDirectory("chat-cache-test")
+        try {
+            val cache = ChatCache(
+                hash = "abc123",
+                messages = listOf(
+                    Message(
+                        "assistant",
+                        "Done",
+                        2,
+                        activity = ToolActivity("shell", "Shell", "completed", "pytest -q"),
+                    ),
+                ),
+            )
+            FileChatCacheStore(dir).save("ses_one", cache)
+
+            assertEquals(cache, FileChatCacheStore(dir).load("ses_one"))
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
     fun loadsNullForMissingSession() {
         val dir = Files.createTempDirectory("chat-cache-test")
         try {
