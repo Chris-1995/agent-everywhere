@@ -420,6 +420,42 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ChatStateTest.partialAnswerKeepsMarkdownForTheRenderer` and the phone E2E test
   `markdown_rendersFormatted_inPreviewAndChat`, which checks the preview, rendered
   spans, code scroll/copy, wrapping/scrolling table cell and link chooser/page overlay.
+- Phone Markdown extras (#137): `MarkdownInline.Image` (URL + alt) renders through
+  `AeMarkdownImage` in `AeMarkdownExtras.kt` (http/https/data URIs; bitmap decode is an
+  expect/actual `decodeImageBytes` in jvmCommonMain with `BitmapFactory` on Android and
+  Skia `Image.makeFromEncoded` on desktop; `.svg` URLs and `data:image/svg+xml` go through
+  `parseSvg`, 4 MiB cap, 5 s connect / 10 s read timeout). `MarkdownSvg.kt` parses inline
+  SVG into `SvgGraphic` (`viewBox`, shapes, path data, text, inherited fill/stroke/opacity,
+  translate/scale/rotate, `currentColor`) and `AeMarkdownSvg.kt` draws it on a Compose Canvas
+  using `PathParser`, design tokens and `AeSvgGraphic`; single-line `<svg>` paragraphs that
+  the Markdown parser emits as HTML_TAG tokens are also recognized. HTML blocks/fragments
+  with radio inputs, text inputs/textarea and buttons become `MarkdownBlock.Interactive`;
+  `MarkdownInteractive.kt` parses them and holds `MarkdownControlState` (radio map, text map,
+  pressed button) with pure `apply(MarkdownControlEvent)`. `AeInteractiveBlock` renders
+  Material3 `RadioButton`, `OutlinedTextField`, `Button`/`OutlinedButton` with `AeTheme` and
+  `DesignTokens`, test tags `markdown_radio_*`, `markdown_text_*`, `markdown_button_*`;
+  `AeMarkdown` keeps local control state and accepts `controlState`/`onControlEvent`
+  overrides (also passed from `AeChatScreen`). Covered by `commonTest/MarkdownExtrasTest.kt`
+  (image, SVG, controls parsing and interaction state; `MarkdownModelTest` still passes).
+  Follow-up hardening (round 2): HTML/SVG mentions inside Markdown code spans or ordinary
+  prose stay literal text; a paragraph containing SVG plus prose splits into text paragraphs
+  and SVG blocks (wrapper-only HTML dropped, multiple SVGs preserved); interactive blocks in
+  one message get collision-free keys/groups (`b<n>_` prefix on repeats). `AeMarkdown` also
+  renders images inside headings, table cells and linked inline content via
+  `markdownInlineSegments` (linked images stay clickable). `AeChatScreen` keys LazyColumn
+  rows by original message index and hoists `MarkdownControlState` per message
+  (`messageControlStateKey` = index, role, time, text hash) so scrolling keeps field values;
+  a pressed button sends its label as a chat message when no host `onControlEvent` is set,
+  which gives phone and desktop a bridge path without extra wiring.
+  Follow-up hardening (round 3): `markdownControlPrompt` builds that button message from
+  the message's control state (selected radio labels, non-blank text box values and the
+  button label). Standalone radios pair with a following text or a `<label for=...>`
+  matching their `id`. SVG transforms are kept as an affine matrix in source order
+  (`SvgTransform(a,b,c,d,e,f)`, rotate centre and matrix supported) and applied in
+  `AeSvgGraphic`, default fill is `currentColor`, the common CSS named colours resolve,
+  and the Canvas clips to its bounds. Data URIs load on `ioDispatcher` with the same
+  4 MiB cap as network images; `AeMarkdownImageCache` (screen-level, including failed
+  loads, 32 entries) keeps images instant when LazyColumn rows remount.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions, chat and
   decision) and once in a direct `DecisionPage`; updates arrive from the network callback
