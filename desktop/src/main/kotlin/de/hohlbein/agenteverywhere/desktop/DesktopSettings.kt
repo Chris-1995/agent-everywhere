@@ -53,6 +53,9 @@ fun defaultDesktopChatCacheDir(): Path {
 fun defaultDesktopChatListFile(): Path =
     defaultDesktopChatCacheDir().parent.resolve("local-chats.json")
 
+fun defaultDesktopModelRecentsFile(): Path =
+    defaultDesktopChatCacheDir().parent.resolve("model-recents.json")
+
 class DesktopSettingsStore(
     private val file: Path = defaultSettingsFile(),
 ) {

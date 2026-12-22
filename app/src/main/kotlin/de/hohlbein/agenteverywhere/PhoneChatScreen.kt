@@ -54,6 +54,7 @@ import de.hohlbein.agenteverywhere.car.postAnswerNotification
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.ModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.PageOverlayState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.syncChannel
@@ -68,6 +69,7 @@ fun PhoneChatScreen(
     vpnConnected: Boolean,
     onBack: () -> Unit,
     cache: ChatCacheStore? = null,
+    modelRecents: ModelRecentsStore? = null,
 ) {
     var input by remember(session.id) { mutableStateOf("") }
     var overlay by remember(session.id) { mutableStateOf(PageOverlayState()) }
@@ -113,6 +115,7 @@ fun PhoneChatScreen(
             )
         },
         cache = cache,
+        modelRecents = modelRecents,
         onOpenLink = { url, inApp ->
             if (inApp && isWebLink(url)) {
                 overlay = overlay.open(url)

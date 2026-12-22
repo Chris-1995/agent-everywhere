@@ -55,7 +55,10 @@ import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.InMemoryModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
+import de.hohlbein.agenteverywhere.shared.ModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
@@ -82,6 +85,7 @@ fun AeChatScreen(
     onAssistantAnswer: (Message) -> Unit = {},
     cache: ChatCacheStore? = null,
     onOpenLink: ((url: String, inApp: Boolean) -> Unit)? = null,
+    modelRecents: ModelRecentsStore? = null,
 ) {
     val state = remember(session.id) { ChatState(client, session.id, cache) }
     var revision by remember(session.id) { mutableStateOf(0) }
@@ -90,6 +94,21 @@ fun AeChatScreen(
     var pendingLink by remember(session.id) { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
+    var pickerOpen by remember(session.id) { mutableStateOf(false) }
+    var modelRevision by remember(session.id) { mutableStateOf(0) }
+    val recentsStore = remember(session.id, modelRecents) {
+        modelRecents ?: InMemoryModelRecentsStore()
+    }
+    val modelPicker = remember(session.id, client, recentsStore) {
+        ModelPickerFlow(
+            client = client,
+            sessionId = session.id,
+            scope = scope,
+            recents = recentsStore,
+            onChange = { modelRevision++ },
+        )
+    }
+    val modelState = remember(modelRevision, modelPicker) { modelPicker.state }
     // Plain holder: a fast failed send must see the cleared field before recomposition runs.
     val draft = remember { InputDraft(input) }
     draft.value = input
@@ -118,14 +137,22 @@ fun AeChatScreen(
     LaunchedEffect(session.id) {
         if (focusInputOnOpen) focusRequester.requestFocus()
         load()
+        modelPicker.load()
     }
 
     rememberReconnect(
         key = session.id,
         vpnConnected = vpnConnected,
         loaded = state.loaded,
-        unreachable = state.unreachable,
-    ) { load() }
+        unreachable = state.unreachable || modelPicker.state.unreachable,
+    ) {
+        load()
+        modelPicker.reloadIfNeeded()
+    }
+
+    LaunchedEffect(session.id, vpnConnected) {
+        if (vpnConnected) modelPicker.reloadIfNeeded()
+    }
 
     val messages = remember(state, state.messages, state.partialAnswer, state.waiting) {
         phoneChatMessages(state)
@@ -153,6 +180,7 @@ fun AeChatScreen(
         ),
         vpnConnected,
     )
+    val modelChipEnabled = vpnConnected && !ui.bridgeOffline && !modelState.unreachable
 
     val send: () -> Unit = {
         if (ui.canSend) {
@@ -259,6 +287,13 @@ fun AeChatScreen(
                 ui.error?.let { message ->
                     Text(message, style = AeTheme.type.body, color = AeTheme.colors.danger)
                 }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    AeModelChip(
+                        state = modelState,
+                        enabled = modelChipEnabled,
+                        onClick = { pickerOpen = true },
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -314,6 +349,18 @@ fun AeChatScreen(
                 }
             }
         }
+    }
+    if (pickerOpen) {
+        AeModelPickerDialog(
+            state = modelState,
+            onDismiss = { pickerOpen = false },
+            onRetry = { modelPicker.load() },
+            onSelect = { model, variant ->
+                modelPicker.select(model, variant) { ok ->
+                    if (ok) pickerOpen = false
+                }
+            },
+        )
     }
     pendingLink?.let { url ->
         AeLinkChooserDialog(

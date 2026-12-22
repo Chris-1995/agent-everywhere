@@ -20,3 +20,18 @@ data class Reply(
     val user: Message,
     val time: Long = 0,
 )
+
+
+data class ModelInfo(
+    val id: String,
+    val providerID: String,
+    val name: String,
+    val variants: List<String> = emptyList(),
+    val enabled: Boolean = true,
+)
+
+data class ModelRef(
+    val id: String,
+    val providerID: String,
+    val variant: String? = null,
+)

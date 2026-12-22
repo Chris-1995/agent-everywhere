@@ -46,6 +46,12 @@ interface BridgeClient {
     fun deleteSession(sessionId: String): Boolean
 
     fun setChannel(sessionId: String, channel: String) {}
+
+    fun models(): List<ModelInfo> = emptyList()
+
+    fun sessionModel(sessionId: String): ModelRef? = null
+
+    fun switchModel(sessionId: String, model: ModelRef): ModelRef = model
 }
 
 // One send path for the conversation reply and the notification reply.

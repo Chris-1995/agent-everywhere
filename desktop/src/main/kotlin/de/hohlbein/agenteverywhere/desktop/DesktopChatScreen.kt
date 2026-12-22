@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.ModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.ui.AeChatScreen
 
@@ -18,6 +19,7 @@ fun DesktopChatScreen(
     client: BridgeClient,
     onBack: () -> Unit,
     cache: ChatCacheStore? = null,
+    modelRecents: ModelRecentsStore? = null,
 ) {
     var input by remember(session.id) { mutableStateOf("") }
     AeChatScreen(
@@ -29,5 +31,6 @@ fun DesktopChatScreen(
         vpnConnected = true,
         contentPadding = DesignTokens.Spacing.Space6.dp,
         cache = cache,
+        modelRecents = modelRecents,
     )
 }

@@ -201,6 +201,58 @@ class HttpBridgeClient(
         request("POST", "/sessions/$sessionId/channel", body)
     }
 
+    override fun models(): List<ModelInfo> {
+        val array = parseObject(request("GET", "/models")).optJSONArray("models") ?: JSONArray()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.optString("id").trim()
+            val provider = item.optString("providerID").trim()
+            if (id.isEmpty() || provider.isEmpty()) return@mapNotNull null
+            val variantsJson = item.optJSONArray("variants")
+            val variants = buildList {
+                if (variantsJson != null) {
+                    for (variantIndex in 0 until variantsJson.length()) {
+                        val variant = variantsJson.optString(variantIndex).trim()
+                        if (variant.isNotEmpty() && variant !in this) add(variant)
+                    }
+                }
+            }
+            ModelInfo(
+                id = id,
+                providerID = provider,
+                name = item.optString("name").trim().ifEmpty { id },
+                variants = variants,
+                enabled = item.optBoolean("enabled", true),
+            )
+        }
+    }
+
+    override fun sessionModel(sessionId: String): ModelRef? =
+        requestOrNull("GET", "/sessions/$sessionId/model")?.let { parseModelRef(parseObject(it)) }
+
+    override fun switchModel(sessionId: String, model: ModelRef): ModelRef {
+        val ref = JSONObject()
+            .put("id", model.id)
+            .put("providerID", model.providerID)
+        val variant = model.variant?.trim().orEmpty()
+        if (variant.isNotEmpty() && variant != "default") ref.put("variant", variant)
+        val body = JSONObject().put("model", ref).toString()
+        val response = parseObject(request("POST", "/sessions/$sessionId/model", body))
+        return parseModelRef(response)
+            ?: throw BridgeResponseException(200, "bridge response has no model")
+    }
+
+    private fun parseModelRef(obj: JSONObject): ModelRef? {
+        val id = obj.optString("id").trim()
+        val provider = obj.optString("providerID").trim()
+        if (id.isEmpty() || provider.isEmpty()) return null
+        return ModelRef(
+            id = id,
+            providerID = provider,
+            variant = optionalString(obj, "variant"),
+        )
+    }
+
     private fun parseCard(raw: String): DecisionCard {
         val obj = parseObject(raw)
         val questionsJson = obj.optJSONArray("questions") ?: JSONArray()

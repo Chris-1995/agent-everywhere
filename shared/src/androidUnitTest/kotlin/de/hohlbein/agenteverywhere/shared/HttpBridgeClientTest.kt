@@ -539,4 +539,97 @@ class HttpBridgeClientTest {
         assertEquals("limit=100&after=", stub.requests.single().query)
     }
 
+    @Test
+    fun modelsParsesEnabledModelsAndVariants() = withStub(
+        body = """{"models":[
+            {"id":"glm-5.3-fast","providerID":"opencode-go","name":"GLM-5.3 Fast",
+             "variants":["low","high"],"enabled":true},
+            {"id":"savant","providerID":"opencode-free","name":"","variants":[],
+             "enabled":false}
+        ]}""",
+    ) { stub ->
+        val models = HttpBridgeClient(stub.url).models()
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/models", request.path)
+        assertEquals(
+            listOf(
+                ModelInfo(
+                    id = "glm-5.3-fast",
+                    providerID = "opencode-go",
+                    name = "GLM-5.3 Fast",
+                    variants = listOf("low", "high"),
+                    enabled = true,
+                ),
+                ModelInfo(
+                    id = "savant",
+                    providerID = "opencode-free",
+                    name = "savant",
+                    variants = emptyList(),
+                    enabled = false,
+                ),
+            ),
+            models,
+        )
+    }
+
+    @Test
+    fun sessionModelReadsTheFlatRef() = withStub(
+        body = """{"id":"glm-5.3-fast","providerID":"opencode-go","variant":"high"}""",
+    ) { stub ->
+        val model = HttpBridgeClient(stub.url).sessionModel("ses_one")
+
+        assertEquals(ModelRef("glm-5.3-fast", "opencode-go", "high"), model)
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_one/model", request.path)
+    }
+
+    @Test
+    fun switchModelPostsModelRefWithVariant() = withStub(
+        body = """{"id":"glm-5.3-fast","providerID":"opencode-go","variant":"high"}""",
+    ) { stub ->
+        val model = HttpBridgeClient(stub.url).switchModel(
+            "ses_one",
+            ModelRef("glm-5.3-fast", "opencode-go", "high"),
+        )
+
+        assertEquals(ModelRef("glm-5.3-fast", "opencode-go", "high"), model)
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions/ses_one/model", request.path)
+        val ref = JSONObject(request.body).getJSONObject("model")
+        assertEquals("glm-5.3-fast", ref.getString("id"))
+        assertEquals("opencode-go", ref.getString("providerID"))
+        assertEquals("high", ref.getString("variant"))
+    }
+
+    @Test
+    fun switchModelOmitsDefaultVariant() = withStub(
+        body = """{"id":"glm-5.3-fast","providerID":"opencode-go","variant":"default"}""",
+    ) { stub ->
+        val model = HttpBridgeClient(stub.url).switchModel(
+            "ses_one",
+            ModelRef("glm-5.3-fast", "opencode-go", "default"),
+        )
+
+        assertEquals("default", model.variant)
+        val ref = JSONObject(stub.requests.single().body).getJSONObject("model")
+        assertEquals(setOf("id", "providerID"), ref.keys().asSequence().toSet())
+    }
+
+    @Test
+    fun switchModelMapsNon2xxErrorText() = withStub(
+        status = 400,
+        body = """{"error":"unknown model: opencode-go/nope"}""",
+    ) { stub ->
+        val error = assertFailsWith<BridgeResponseException> {
+            HttpBridgeClient(stub.url).switchModel("ses_one", ModelRef("nope", "opencode-go"))
+        }
+
+        assertEquals(400, error.status)
+        assertEquals("unknown model: opencode-go/nope", error.message)
+    }
+
 }
