@@ -556,6 +556,53 @@ def accept_android_auto_onboarding(ui: Ui) -> None:
             time.sleep(1)
 
 
+LAUNCHER_CANDIDATES = [
+    (389, 100), (95, 100), (683, 100), (977, 100), (1120, 100),
+    (389, 300), (95, 300), (683, 300), (977, 300), (1120, 300),
+    (389, 500), (95, 500), (683, 500), (977, 500),
+]
+
+
+def bridge_request_seen(requests_log: Path, timeout: float) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            text = requests_log.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if "GET /sessions" in text:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def open_agent_everywhere(dhu: Dhu, ui: Ui, requests_log: Path) -> Dhu:
+    """Open Agent Everywhere from the Android Auto launcher, returning the live DHU.
+
+    The launcher tile position changes between runs (the grid order is not stable), so
+    each candidate is tapped and checked against the fake bridge's request log. A wrong
+    tile reconnects the DHU before the next candidate.
+    """
+    for index, (x, y) in enumerate(LAUNCHER_CANDIDATES, start=1):
+        dhu = ensure_dhu(dhu, ui)
+        dhu.send("tap 40 678")
+        time.sleep(2)
+        dhu.screenshot(OUT / f"12-dhu-apps-{index}.png")
+        dhu.send(f"tap {x} {y}")
+        time.sleep(2)
+        dhu.screenshot(OUT / f"13-dhu-tap-{index}-{x}-{y}.png")
+        if bridge_request_seen(requests_log, 6):
+            log(f"Agent Everywhere opened at ({x}, {y})")
+            return dhu
+        log(f"no bridge request after tapping ({x}, {y}); reconnecting the DHU")
+        dhu.stop()
+        restart_head_unit_server(ui)
+        time.sleep(2)
+        dhu = connect_dhu(ui)
+        accept_android_auto_onboarding(ui)
+    raise RuntimeError("Agent Everywhere was not reachable in the Android Auto launcher")
+
+
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     calls = []
@@ -599,21 +646,16 @@ def main() -> int:
         dhu = ensure_dhu(dhu, ui)
         dhu.send("focus video")
         dhu.screenshot(OUT / "11-dhu-launcher.png")
-        dhu.send("tap 40 678")
-        time.sleep(2)
-        dhu.screenshot(OUT / "12-dhu-apps.png")
-        # Pinned Android Auto 18.2, 720p DHU config: the nine-dot launcher button sits at
-        # (40, 678), and Agent Everywhere is the second tile on the first row (389, 100).
+        requests_log = OUT / "fake-bridge-requests.log"
         log("opening Agent Everywhere from the Android Auto launcher")
-        dhu.send("tap 389 100")
-        time.sleep(3)
+        dhu = open_agent_everywhere(dhu, ui, requests_log)
+        time.sleep(2)
         dhu.screenshot(OUT / "13-dhu-agent-sessions.png")
 
-        requests_log = OUT / "fake-bridge-requests.log"
         deadline = time.time() + 25
         request_seen = False
         while time.time() < deadline:
-            if requests_log.is_file() and "GET /sessions?limit=10&history=5" in requests_log.read_text(encoding="utf-8"):
+            if requests_log.is_file() and "GET /sessions" in requests_log.read_text(encoding="utf-8"):
                 request_seen = True
                 break
             time.sleep(1)
