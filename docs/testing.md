@@ -23,6 +23,7 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `status_bridge`, `status_vpn`,
   `chat_back`, `chat_input`, `chat_send`, `markdown_code`, `markdown_table`,
   `link_chooser`, `link_chooser_browser`, `link_chooser_in_app`, `decision_back`,
+  `model_chip`, `model_picker`, `model_search`, `model_list`, `model_picker_close`,
   `decision_option_<question>_<option>`, `decision_send`, `decision_send_end`.
 - Every test saves a full-screen PNG through `UiAutomation.executeShellCommand` and
   `screencap` in `/data/local/tmp/agenteverywhere-e2e`. In CI the workflow pulls the

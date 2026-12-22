@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.FileChatListStore
+import de.hohlbein.agenteverywhere.shared.FileModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
@@ -42,6 +43,9 @@ fun PhoneApp(
     }
     val chatList = remember(context) {
         FileChatListStore(File(context.filesDir, "local-chats.json").toPath())
+    }
+    val modelRecents = remember(context) {
+        FileModelRecentsStore(File(context.filesDir, "model-recents.json").toPath())
     }
     val flow = remember(client, chatCache, chatList) {
         SessionsFlow(
@@ -100,6 +104,7 @@ fun PhoneApp(
                 vpnConnected = vpnConnected,
                 onBack = backToList,
                 cache = chatCache,
+                modelRecents = modelRecents,
             )
         }
     } else {

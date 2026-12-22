@@ -799,3 +799,27 @@ Application ID: `de.hohlbein.agenteverywhere`.
   auto-add, Add Existing, remove, local delete, metadata offline), `commonTest/
   PhoneSessionsStateTest.kt`, `desktopTest/FileChatListStoreTest.kt` (fresh install,
   round trip, corrupt fallback), car state/template tests.
+
+## Phone/desktop model picker (#138, 2026-12-22)
+
+- `Models.kt` adds `ModelInfo(id, providerID, name, variants, enabled)` and
+  `ModelRef(id, providerID, variant)`; `BridgeClient` adds defaulted `models()`,
+  `sessionModel(sessionId)` and `switchModel(sessionId, model)`; `HttpBridgeClient` calls
+  `GET /models`, `GET /sessions/<id>/model` and `POST /sessions/<id>/model`
+  (`{"model":{"id","providerID","variant"}}`, omitting `variant` for `"default"`).
+- `ModelPicker.kt` (commonMain) holds the pure helpers `groupModels` (enabled only, search
+  by name/id/provider, grouped by provider), `recentModelEntries` (max 5,
+  `withRecentModel`), `modelProviderLabel`, `modelChipLabel`, `ModelPickerState` and
+  `ModelPickerFlow` (parallel load of current model + catalog, switch current session,
+  switch error/unreachable states). Recents persist in `FileModelRecentsStore`
+  (`model-recents.json` in phone `filesDir` and desktop data dir) via `ModelRecentsStore`.
+- `AeModelPicker.kt` (jvmCommonMain) puts the compact model chip above the composer
+  (`model_chip`) with a `BasicAlertDialog` selector overlay (`model_picker`): search field
+  at top (`model_search`), recent section, provider groups in a scrollable `LazyColumn`,
+  current marker (`Current`), inline variant chips with a `Default` choice first, loading,
+  error/retry and switching states. The chip disables while bridge/VPN is offline; only the
+  current session is switched, new sessions keep the server default. Android Auto stays a
+  separate issue.
+- Tests: `commonTest/ModelPickerTest.kt` (state, search/grouping, recents, request refs),
+  `androidUnitTest/HttpBridgeClientTest.kt` (models JSON, session model GET, switch POST
+  body/error) and `desktopTest/FileModelRecentsStoreTest.kt`.

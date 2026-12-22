@@ -15,6 +15,8 @@ import kotlin.concurrent.thread
 import org.json.JSONArray
 import org.json.JSONObject
 import de.hohlbein.agenteverywhere.shared.Message as SharedMessage
+import de.hohlbein.agenteverywhere.shared.ModelInfo as SharedModelInfo
+import de.hohlbein.agenteverywhere.shared.ModelRef as SharedModelRef
 import de.hohlbein.agenteverywhere.shared.Session as SharedSession
 import de.hohlbein.agenteverywhere.shared.SessionKind as SharedSessionKind
 
@@ -67,6 +69,26 @@ internal class FakeBridgeServer {
     private val cards = mutableMapOf<String, FakeCard>()
     private val channels = mutableMapOf<String, String>()
     private val turns = mutableMapOf<String, FakeTurn>()
+    private val sessionModels = mutableMapOf<String, SharedModelRef>()
+    private val models = listOf(
+        SharedModelInfo(
+            id = "deepseek-v4.1-flash",
+            providerID = "opencode-go",
+            name = "DeepSeek V4.1 Flash",
+            variants = listOf("low", "high"),
+        ),
+        SharedModelInfo(
+            id = "claude-sonnet",
+            providerID = "anthropic",
+            name = "Claude Sonnet",
+            variants = listOf("low", "high"),
+        ),
+        SharedModelInfo(
+            id = "savant-free",
+            providerID = "opencode-free",
+            name = "Savant Free",
+        ),
+    )
     private val nextSessionId = AtomicInteger(0)
     private val nextTurnId = AtomicInteger(0)
 
@@ -187,6 +209,22 @@ internal class FakeBridgeServer {
     private fun route(request: RecordedRequest): Pair<Int, String> {
         val method = request.method
         val path = request.path
+        if (method == "GET" && path == "/models") {
+            val array = JSONArray()
+            models.forEach { model ->
+                val variants = JSONArray()
+                model.variants.forEach { variants.put(it) }
+                array.put(
+                    JSONObject()
+                        .put("id", model.id)
+                        .put("providerID", model.providerID)
+                        .put("name", model.name)
+                        .put("variants", variants)
+                        .put("enabled", model.enabled),
+                )
+            }
+            return 200 to JSONObject().put("models", array).toString()
+        }
         if (method == "GET" && path == "/sessions") {
             sessionListGate?.await(15, TimeUnit.SECONDS)
             if (failNextSessionList) {
@@ -226,7 +264,7 @@ internal class FakeBridgeServer {
         }
         val hashMatch = Regex("^/sessions/([^/]+)/history/hash$").matchEntire(path)
         if (method == "GET" && hashMatch != null) return historyHash(hashMatch.groupValues[1])
-        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel|turn)$")
+        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel|turn|model)$")
             .matchEntire(path) ?: return status(404, "Not found")
         val sessionId = match.groupValues[1]
         return when (match.groupValues[2]) {
@@ -236,6 +274,7 @@ internal class FakeBridgeServer {
             "say" -> say(sessionId, request.body)
             "channel" -> channel(sessionId, request.body)
             "turn" -> turn(sessionId, request.query)
+            "model" -> model(sessionId, method, request.body)
             else -> status(404, "Not found")
         }
     }
@@ -256,6 +295,32 @@ internal class FakeBridgeServer {
         }
         Thread.sleep(delay)
     }
+
+    private fun model(sessionId: String, method: String, rawBody: String): Pair<Int, String> {
+        if (method == "GET") {
+            val ref = synchronized(this) { sessionModels[sessionId] }
+                ?: SharedModelRef("deepseek-v4.1-flash", "opencode-go", "default")
+            return 200 to modelRefJson(ref)
+        }
+        if (method == "POST") {
+            val body = JSONObject(rawBody).getJSONObject("model")
+            val ref = SharedModelRef(
+                id = body.getString("id"),
+                providerID = body.getString("providerID"),
+                variant = if (body.has("variant")) body.getString("variant") else "default",
+            )
+            synchronized(this) { sessionModels[sessionId] = ref }
+            return 200 to modelRefJson(ref)
+        }
+        return status(405, "Method not allowed")
+    }
+
+    private fun modelRefJson(ref: SharedModelRef): String =
+        JSONObject()
+            .put("id", ref.id)
+            .put("providerID", ref.providerID)
+            .put("variant", ref.variant ?: "default")
+            .toString()
 
     private fun channel(sessionId: String, rawBody: String): Pair<Int, String> {
         val channel = JSONObject(rawBody).getString("channel")

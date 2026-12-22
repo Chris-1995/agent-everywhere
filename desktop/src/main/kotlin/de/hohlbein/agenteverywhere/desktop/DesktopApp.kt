@@ -14,6 +14,7 @@ import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.FileChatListStore
+import de.hohlbein.agenteverywhere.shared.FileModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
@@ -76,6 +77,7 @@ private fun DesktopScreens(
     val scope = rememberCoroutineScope()
     val chatCache = remember { FileChatCacheStore(defaultDesktopChatCacheDir()) }
     val chatList = remember { FileChatListStore(defaultDesktopChatListFile()) }
+    val modelRecents = remember { FileModelRecentsStore(defaultDesktopModelRecentsFile()) }
     val flow = remember(client, chatCache, chatList, settings.channel) {
         SessionsFlow(
             client = client,
@@ -126,6 +128,7 @@ private fun DesktopScreens(
                 client = client,
                 onBack = backToList,
                 cache = chatCache,
+                modelRecents = modelRecents,
             )
         }
     } else {

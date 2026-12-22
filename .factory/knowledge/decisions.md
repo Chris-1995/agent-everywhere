@@ -418,3 +418,12 @@ recognition, no cached answers.
   in the overflow, swipe/confirm delete removes only the local entry); server sessions
   are never deleted from the app. Add Existing lists all server sessions newest first
   with title search, title/kind/preview/time rows and 20-per-page loading.
+
+- Phone model picker (#138, 2026-12-22): the chat shows a compact chip above the composer
+  with the current model name; tapping opens an overlay with a search field, up to five
+  recently used models at the top and the remaining enabled models grouped by provider.
+  Model and variant are selectable (default variant when none chosen), the current model
+  and variant are marked, and selecting switches only the current session through the
+  bridge; new sessions keep the server default. Loading and error states are shown, and
+  the chip is disabled while bridge or VPN is unavailable. Phone and desktop share the
+  Compose UI; Android Auto is a separate issue.
