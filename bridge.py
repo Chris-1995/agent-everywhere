@@ -29,7 +29,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/share/agent-everywhere"))
 META = STATE / "meta"
@@ -75,6 +75,11 @@ _PAGE_GEN: dict[str, int] = {}
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
+# The opencode model catalog changes rarely; a short cache keeps repeated
+# /models and model-switch validation calls off the 0.5 s subprocess path.
+MODEL_CACHE_TTL = 60
+_MODEL_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_MODEL_CACHE_LOCK = threading.Lock()
 
 SESSION_KINDS = ("general", "decision", "work", "factory")
 
@@ -112,6 +117,10 @@ def _api(*args: str, body: dict | None = None,
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 504, {"error": f"opencode does not respond within {timeout} s"}
+    except FileNotFoundError:
+        return 503, {"error": f"opencode command not found: {OPENCODE}"}
+    except OSError as exc:
+        return 503, {"error": f"opencode is not reachable: {exc}"}
     raw = out.stdout.strip()
     err = out.stderr.strip()
     status = None
@@ -500,6 +509,159 @@ def send_sentence(sid: str, text: str) -> tuple[int, dict]:
 
 def delete_session(sid: str) -> tuple[int, dict]:
     return _api("DELETE", f"/api/session/{sid}")
+
+
+def _model_list_path(directory: str) -> str:
+    query = urlencode({"location[directory]": directory, "types": "chat"})
+    return f"/api/model?{query}"
+
+
+def parse_model(info) -> dict | None:
+    """Chat model entry from opencode's Model.Info."""
+    if not isinstance(info, dict):
+        return None
+    mid = info.get("id") or info.get("modelID")
+    provider = info.get("providerID")
+    if not isinstance(mid, str) or not mid.strip():
+        return None
+    if not isinstance(provider, str) or not provider.strip():
+        return None
+    variants: list[str] = []
+    raw_variants = info.get("variants")
+    if isinstance(raw_variants, list):
+        for variant in raw_variants:
+            vid = variant.get("id") if isinstance(variant, dict) else variant
+            if isinstance(vid, str) and vid and vid not in variants:
+                variants.append(vid)
+    name = info.get("name")
+    model = {
+        "id": mid.strip(),
+        "providerID": provider.strip(),
+        "name": name.strip() if isinstance(name, str) and name.strip() else mid.strip(),
+        "variants": variants,
+        "enabled": bool(info.get("enabled", True)),
+    }
+    caps = info.get("capabilities")
+    if isinstance(caps, dict):
+        model["capabilities"] = {
+            "tools": bool(caps.get("tools", False)),
+            "input": [i for i in caps.get("input") or [] if isinstance(i, str)],
+            "output": [o for o in caps.get("output") or [] if isinstance(o, str)],
+            "temperature": bool(caps.get("temperature", False)),
+        }
+    return model
+
+
+def parse_model_ref(ref) -> dict | None:
+    """Session model reference: id, providerID and optional variant."""
+    if not isinstance(ref, dict):
+        return None
+    mid = ref.get("id")
+    provider = ref.get("providerID")
+    if not isinstance(mid, str) or not mid.strip():
+        return None
+    if not isinstance(provider, str) or not provider.strip():
+        return None
+    variant = ref.get("variant")
+    if not isinstance(variant, str) or not variant.strip():
+        variant = None
+    return {"id": mid.strip(), "providerID": provider.strip(), "variant": variant}
+
+
+def list_models(directory: str | None = None) -> tuple[int, dict]:
+    """Chat models for the session directory, cached briefly in memory."""
+    directory = directory or SESSION_DIRECTORY
+    now = time.monotonic()
+    with _MODEL_CACHE_LOCK:
+        cached = _MODEL_CACHE.get(directory)
+        if cached is not None and now - cached[0] < MODEL_CACHE_TTL:
+            return 200, {"models": [dict(m) for m in cached[1]]}
+    status, response = _api("GET", _model_list_path(directory))
+    if status != 200:
+        return status, {"error": _error_text(response, "model list unavailable")}
+    if not isinstance(response, dict) or not isinstance(response.get("data"), list):
+        return 502, {"error": "invalid model list from opencode"}
+    models = []
+    for info in response["data"]:
+        if isinstance(info, dict) and info.get("type") not in (None, "chat"):
+            continue
+        model = parse_model(info)
+        if model is not None:
+            models.append(model)
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE[directory] = (now, models)
+    return 200, {"models": [dict(m) for m in models]}
+
+
+def session_model(sid: str) -> tuple[int, dict]:
+    status, response = _api("GET", f"/api/session/{sid}")
+    if status != 200:
+        return status, {"error": _error_text(response, "session unavailable")}
+    data = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(data, dict):
+        return 502, {"error": "invalid session from opencode"}
+    model = parse_model_ref(data.get("model"))
+    if model is None:
+        location = data.get("location")
+        directory = location.get("directory") if isinstance(location, dict) else None
+        if not isinstance(directory, str) or not directory.strip():
+            directory = SESSION_DIRECTORY
+        query = urlencode({"location[directory]": directory})
+        status, default = _api("GET", f"/api/model/default?{query}")
+        if status != 200:
+            return status, {"error": _error_text(default, "default model unavailable")}
+        info = default.get("data") if isinstance(default, dict) else None
+        if isinstance(info, dict):
+            experimental = info.get("experimental")
+            experimental = experimental if isinstance(experimental, dict) else {}
+            variant = experimental.get("defaultVariant")
+            if not isinstance(variant, str) or not variant.strip():
+                variant = "default"
+            ref = parse_model_ref({
+                "id": info.get("id") or info.get("modelID"),
+                "providerID": info.get("providerID"),
+                "variant": variant,
+            })
+            if ref is not None:
+                model = ref
+    if model is None:
+        return 404, {"error": "no model set for session"}
+    return 200, model
+
+
+def switch_session_model(sid: str, data: dict) -> tuple[int, dict]:
+    ref = data.get("model") if isinstance(data, dict) else None
+    if not isinstance(ref, dict):
+        return 400, {"error": "model must be an object"}
+    mid = ref.get("id")
+    provider = ref.get("providerID")
+    if not isinstance(mid, str) or not mid.strip():
+        return 400, {"error": "model.id missing"}
+    if not isinstance(provider, str) or not provider.strip():
+        return 400, {"error": "model.providerID missing"}
+    variant = ref.get("variant")
+    if variant is not None and not isinstance(variant, str):
+        return 400, {"error": "model.variant must be a string"}
+    mid, provider = mid.strip(), provider.strip()
+    variant = variant.strip() if isinstance(variant, str) else ""
+    status, listing = list_models()
+    if status != 200:
+        return status, listing
+    candidate = next((
+        m for m in listing["models"]
+        if m["id"] == mid and m["providerID"] == provider
+    ), None)
+    if candidate is None:
+        return 400, {"error": f"unknown model: {provider}/{mid}"}
+    if variant and variant != "default" and variant not in candidate["variants"]:
+        return 400, {"error": f"unknown variant {variant} for {provider}/{mid}"}
+    body = {"model": {"id": mid, "providerID": provider}}
+    if variant:
+        body["model"]["variant"] = variant
+    status, response = _api("POST", f"/api/session/{sid}/model", body=body)
+    if status not in (200, 201, 204):
+        return status, {"error": _error_text(response, "model switch failed")}
+    return 200, {"id": mid, "providerID": provider, "variant": variant or "default"}
 
 
 def session_history(sid: str, limit: int = 50, latest: bool = False) -> tuple[int, dict | list | str]:
@@ -1394,6 +1556,10 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["health"]:
             return self._send(200, {"ok": True, "state": str(STATE), "channels": list(CHANNELS)})
 
+        if parts == ["models"]:
+            status, payload = list_models()
+            return self._send(status, payload)
+
         if parts == ["sessions"]:
             query = parse_qs(path.query)
             try:
@@ -1407,6 +1573,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, get_channel(parts[1]) or {"channel": None})
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "model":
+            status, payload = session_model(parts[1])
+            return self._send(status, payload)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "card":
             card = get_card(parts[1])
@@ -1584,6 +1754,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, set_channel(parts[1], data))
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "model":
+            status, payload = switch_session_model(parts[1], data)
+            return self._send(status, payload)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "page":
             url = data.get("url")

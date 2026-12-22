@@ -265,7 +265,8 @@ Xvfb with SDL software rendering (`desktop-head-unit --headless`) through
 `adb emu redir add tcp:5277:5277`, accepts the first-connect onboarding on the emulator
 screen, opens the Android Auto app grid and taps Agent Everywhere (pinned Android Auto
 18.2, 720p DHU layout), and asserts that the car screen requests
-`GET /sessions?limit=10&history=5` from the fake bridge. DHU screenshots, the emulator's
+`GET /sessions?limit=10&history=5` from the fake bridge. Accepting onboarding can drop
+the DHU connection; the driver reconnects before continuing when the DHU process exited. DHU screenshots, the emulator's
 `logcat` and UI dumps are uploaded under `build/outputs/car-e2e/` as artifact
 `car-e2e-results`.
 
