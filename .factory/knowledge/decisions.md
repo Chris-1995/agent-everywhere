@@ -366,7 +366,8 @@ recognition, no cached answers.
   pulling at the very top of the shared chat loads the next older page (requested
   `limit=20`) with the classic pull-to-refresh loading indicator and prepends the
   returned visible messages oldest-first. `ChatState` walks the bridge `before` cursor
-  from newest when no cursor is known yet, deduplicates by role and time via
+  from newest when no cursor is known yet, deduplicates the overlapping page
+  boundary by role and time (assistant text may update, user text must match) via
   `mergeOlderMessages`, keeps the existing history hash, saves all loaded pages and the
   cursor/exhausted state to the same cache, and exposes `hasMoreOlder`/`loadingOlder`;
   the `Start of session` hint shows once no older page remains. The car chat gets a

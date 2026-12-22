@@ -37,59 +37,83 @@ data class OlderSplit(
 )
 
 /**
+ * Same turn across bridge windows. Assistant text may be replaced by a newer
+ * version at the same role/time; user text never changes, so a user message
+ * with another text at a replaying timestamp is a distinct turn.
+ */
+private fun sameTurn(a: Message, b: Message): Boolean =
+    messageKey(a) == messageKey(b) && (a.role == "assistant" || a.text == b.text)
+
+/**
  * Splits a bridge page window (oldest first) around the loaded messages.
- * Overlapping entries are dropped, unmatched entries before the overlap are
- * older and unmatched entries after it are newer. Without any overlap the
- * message times tell which side of the window the page lies on.
+ * The contiguous overlap is dropped, unmatched entries before it are older and
+ * unmatched entries after it are newer. Without any overlap the message times
+ * tell which side of the window the page lies on.
  */
 fun splitOlderMessages(existing: List<Message>, window: List<Message>): OlderSplit {
-    val existingCounts = existing.groupingBy { messageKey(it) }.eachCount().toMutableMap()
-    val older = mutableListOf<Message>()
-    val newer = mutableListOf<Message>()
-    var matched = false
-    for (message in window) {
-        if (message.text.isBlank()) continue
-        val key = messageKey(message)
-        val count = existingCounts[key] ?: 0
-        if (count > 0) {
-            existingCounts[key] = count - 1
-            matched = true
-        } else if (matched) {
-            newer += message
-        } else {
-            older += message
-        }
+    val windowMessages = window.filter { it.text.isNotBlank() }
+    val existingMessages = existing.filter { it.text.isNotBlank() }
+    if (windowMessages.isEmpty()) return OlderSplit(emptyList(), emptyList())
+    val overlap = longestOverlap(windowMessages, existingMessages)
+    if (overlap != null) {
+        return OlderSplit(
+            older = windowMessages.take(overlap.windowStart),
+            newer = windowMessages.drop(overlap.windowStart + overlap.length),
+        )
     }
-    if (matched || older.isEmpty() || existing.isEmpty()) return OlderSplit(older, newer)
-    val windowNewest = older.last().time
-    val windowOldest = older.first().time
+    if (existingMessages.isEmpty()) return OlderSplit(windowMessages, emptyList())
+    val windowNewest = windowMessages.last().time
+    val windowOldest = windowMessages.first().time
     return when {
-        windowNewest <= existing.first().time -> OlderSplit(older, emptyList())
-        windowOldest >= existing.last().time -> OlderSplit(emptyList(), older)
-        else -> OlderSplit(older, emptyList())
+        windowNewest <= existingMessages.first().time -> OlderSplit(windowMessages, emptyList())
+        windowOldest >= existingMessages.last().time -> OlderSplit(emptyList(), windowMessages)
+        else -> OlderSplit(windowMessages, emptyList())
     }
 }
 
 /**
  * Prepends an older page (oldest first) to the already loaded messages.
- * Both sides are oldest first; existing entries stay authoritative.
+ * Both sides are oldest first; only the page tail overlapping the loaded head
+ * is matched, and existing entries stay authoritative inside that overlap.
  */
 fun mergeOlderMessages(existing: List<Message>, older: List<Message>): List<Message> {
-    if (older.isEmpty()) return existing
-    val existingCounts = existing.groupingBy { messageKey(it) }.eachCount().toMutableMap()
-    val prefix = buildList {
-        for (message in older) {
-            if (message.text.isBlank()) continue
-            val key = messageKey(message)
-            val count = existingCounts[key] ?: 0
-            if (count > 0) {
-                existingCounts[key] = count - 1
+    val page = older.filter { it.text.isNotBlank() }
+    if (page.isEmpty()) return existing
+    if (existing.isEmpty()) return page
+    val maxOverlap = minOf(page.size, existing.size)
+    for (overlap in maxOverlap downTo 1) {
+        val pageStart = page.size - overlap
+        if ((0 until overlap).all { sameTurn(page[pageStart + it], existing[it]) }) {
+            return page.take(pageStart) + existing
+        }
+    }
+    return page + existing
+}
+
+private data class Overlap(
+    val windowStart: Int,
+    val length: Int,
+)
+
+private fun longestOverlap(window: List<Message>, existing: List<Message>): Overlap? {
+    if (window.isEmpty() || existing.isEmpty()) return null
+    var best: Overlap? = null
+    for (offset in -(window.size - 1)..(existing.size - 1)) {
+        val windowStart = maxOf(0, -offset)
+        val end = minOf(window.size, existing.size - offset)
+        var runStart = windowStart
+        for (i in windowStart until end) {
+            if (sameTurn(window[i], existing[i + offset])) {
+                val length = i - runStart + 1
+                if (length > (best?.length ?: 0)) {
+                    best = Overlap(runStart, length)
+                }
             } else {
-                add(message)
+                runStart = i + 1
             }
         }
     }
-    return prefix + existing
+    return best
 }
 
 /** Cached older pages plus incoming messages; the overlapping tail is authoritative. */

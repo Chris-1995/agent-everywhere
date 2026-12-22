@@ -5,6 +5,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 private class ChatFakeBridgeClient(
@@ -1143,6 +1145,34 @@ class ChatStateTest {
         assertFalse(state.unreachable)
         assertEquals(listOf("Older", "Hello"), state.messages!!.map { it.text })
         assertFalse(state.hasMoreOlder)
+    }
+
+    @Test
+    fun cancelledLoadOlderClearsTheLoadingFlag() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            historyPageResult = {
+                started.complete(Unit)
+                runBlocking { release.await() }
+                HistoryPage(listOf(Message("user", "Older", 0)), next = null, hasMore = false)
+            },
+        )
+        val state = ChatState(client, "ses_one", historyLimit = 1)
+        state.load()
+        assertTrue(state.hasMoreOlder)
+
+        val job = launch { state.loadOlder() }
+        started.await()
+        assertTrue(state.loadingOlder)
+        job.cancel()
+        release.complete(Unit)
+        job.join()
+
+        assertFalse(state.loadingOlder)
+        assertTrue(state.hasMoreOlder)
+        assertEquals(listOf("Hello"), state.messages!!.map { it.text })
     }
 
     @Test

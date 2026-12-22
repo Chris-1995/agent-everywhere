@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.shared
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -122,8 +123,18 @@ class ChatState(
         if (loadingOlder || !hasMoreOlder || messages == null) return false
         loadingOlder = true
         val current = messages.orEmpty()
-        val result = withContext(ioDispatcher) {
-            runCatching { fetchOlder(current) }
+        val result = try {
+            withContext(ioDispatcher) {
+                try {
+                    Result.success(fetchOlder(current))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    Result.failure(failure)
+                }
+            }
+        } finally {
+            loadingOlder = false
         }
         var loadedPage = false
         result.onSuccess { page ->
@@ -145,7 +156,6 @@ class ChatState(
             error = it.message ?: FALLBACK_ERROR
             unreachable = it.isBridgeUnreachable()
         }
-        loadingOlder = false
         if (result.isSuccess && loadedPage) {
             withContext(ioDispatcher) { saveCache() }
         }

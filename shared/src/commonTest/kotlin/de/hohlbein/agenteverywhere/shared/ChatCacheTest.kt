@@ -216,6 +216,65 @@ class ChatCacheTest {
     }
 
     @Test
+    fun mergeOlderKeepsAUserTurnSharingRoleAndTimeWithTheLoadedMessage() {
+        val old = Message("user", "Old", 10)
+        val loaded = Message("user", "New", 10)
+
+        val merged = mergeOlderMessages(
+            existing = listOf(loaded),
+            older = listOf(old),
+        )
+
+        assertEquals(listOf(old, loaded), merged)
+    }
+
+    @Test
+    fun splitOlderKeepsAUserTurnSharingRoleAndTimeWithTheLoadedMessage() {
+        val old = Message("user", "Old", 10)
+        val older = Message("user", "Older", 10)
+        val loaded = Message("user", "New", 10)
+
+        val split = splitOlderMessages(
+            existing = listOf(loaded),
+            window = listOf(old, older),
+        )
+
+        assertEquals(listOf(old, older), split.older)
+        assertTrue(split.newer.isEmpty())
+    }
+
+    @Test
+    fun splitOlderTreatsAnUpdatedAssistantCopyAsOverlap() {
+        val one = Message("user", "One", 1)
+        val updated = Message("assistant", "Updated", 2)
+        val olderCopy = Message("assistant", "Old text", 2)
+
+        val split = splitOlderMessages(
+            existing = listOf(updated),
+            window = listOf(one, olderCopy),
+        )
+
+        assertEquals(listOf(one), split.older)
+        assertTrue(split.newer.isEmpty())
+    }
+
+    @Test
+    fun splitOlderSeparatesANewerTailFromTheOverlap() {
+        val two = Message("assistant", "Two", 2)
+        val three = Message("user", "Three", 3)
+        val one = Message("user", "One", 1)
+        val newer = Message("user", "Newer", 4)
+
+        val split = splitOlderMessages(
+            existing = listOf(two, three),
+            window = listOf(one, two, three, newer),
+        )
+
+        assertEquals(listOf(one), split.older)
+        assertEquals(listOf(newer), split.newer)
+    }
+
+    @Test
     fun storeRemovesASessionCache() {
         val store = MemoryChatCacheStore()
         store.save("ses_one", ChatCache("h1", listOf(Message("user", "Hi", 1))))

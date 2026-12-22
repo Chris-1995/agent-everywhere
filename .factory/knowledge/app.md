@@ -359,11 +359,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   When the cursor is unknown it walks from the newest page through `next` until
   messages older than the loaded window appear; raw pages can overlap across calls, so
   boundary messages repeated by an older page are dropped before accumulation,
-  `splitOlderMessages` separates the older prefix from newer tail messages (the newest
-  page can carry messages newer than the loaded window), `mergeOlderMessages` prepends
-  the older prefix oldest-first into the latest list (a send or reload finishing in
-  flight is kept) and drops duplicates by role|time occurrence counts with existing
-  entries authoritative and blanks filtered, and newer tail messages merge at the end. `ChatCache` also persists the older cursor
+  `splitOlderMessages` finds the longest contiguous overlap and separates the older
+  prefix from newer tail messages (the newest page can carry messages newer than the
+  loaded window), `mergeOlderMessages` prepends the older prefix oldest-first into the
+  latest list (a send or reload finishing in flight is kept) and matches only the page
+  tail against the loaded head: assistant text may change at the same role/time while
+  existing entries stay authoritative, a same-key user message with another text stays
+  a distinct older turn, and blanks are filtered; newer tail messages merge at the end.
+  `loadOlder` resets `loadingOlder` in a `finally` so a cancelled car history screen
+  (shared `ChatState`) does not leave the load row stuck. `ChatCache` also persists the older cursor
   and exhausted flag, so a reload keeps the cursor and a reopened fully loaded chat stays
   exhausted without walking again. `hasMoreOlder` stays true for a non-cleared loaded chat
   and from a cache with `olderExhausted` false, regardless of how many visible messages a
