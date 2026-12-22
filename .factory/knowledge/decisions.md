@@ -362,6 +362,22 @@ recognition, no cached answers.
   mid-answer, empty messages for `limit=0`). Phone E2E clears `filesDir/chat-cache`
   around each test and covers reopen-from-cache plus a new-tail refresh without duplicates
   and a long cached chat reopening scrolled to its newest message.
+- Older messages in the chat UI (#141, decisions #112/#114/#115, 2026-12-22):
+  pulling at the very top of the shared chat loads the next older page (requested
+  `limit=20`) with the classic pull-to-refresh loading indicator and prepends the
+  returned visible messages oldest-first. `ChatState` walks the bridge `before` cursor
+  from newest when no cursor is known yet, deduplicates the overlapping page
+  boundary by role and time (assistant text may update, user text must match) via
+  `mergeOlderMessages`, keeps the existing history hash, saves all loaded pages and the
+  cursor/exhausted state to the same cache, and exposes `hasMoreOlder`/`loadingOlder`;
+  the `Start of session` hint shows once no older page remains. The car chat gets a
+  `Load older messages` row (a disabled loading row while fetching) and a separate
+  pushed `ChatHistoryScreen` with a read-only ListTemplate-of-Rows window over the loaded
+  pages (paged with Earlier/Newer rows within the 100-item limit; `Start of session` only
+  when all loaded messages fit) so host back returns to the chat; the ConversationItem
+  keeps the newest ten messages that ListTemplate can render. Shared pager and client call
+  live in `shared`; phone and desktop share the Compose pull gesture, mounted only while
+  an older page exists.
 - Shared Markdown renderer (#127, #129, #135, 2026-12-21): chat uses a custom Compose
   renderer on `org.jetbrains:markdown:0.7.18` (`GFMFlavourDescriptor`) in `shared`, with a
   pure block/inline model (`MarkdownModel.kt` in commonMain) and token-styled Compose

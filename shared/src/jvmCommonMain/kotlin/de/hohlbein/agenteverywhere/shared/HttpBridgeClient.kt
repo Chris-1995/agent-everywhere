@@ -3,6 +3,7 @@ package de.hohlbein.agenteverywhere.shared
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -131,6 +132,23 @@ class HttpBridgeClient(
             hash = optionalString(obj, "hash"),
             messages = parseMessages(obj.optJSONArray("messages")),
             reset = obj.optBoolean("reset", false),
+        )
+    }
+
+    override fun historyPage(sessionId: String, before: String?, limit: Int): HistoryPage? {
+        val cursor = before?.takeIf { it.isNotBlank() }
+            ?.let { URLEncoder.encode(it, "UTF-8") }
+            .orEmpty()
+        val raw = requestOrNull("GET", "/sessions/$sessionId/history?limit=$limit&before=$cursor")
+            ?: return null
+        val obj = parseObject(raw)
+        // An older bridge ignores `before` and returns only the legacy messages object.
+        if (!obj.has("next") || !obj.has("has_more")) return null
+        val next = optionalString(obj, "next")
+        return HistoryPage(
+            messages = parseMessages(obj.optJSONArray("messages")),
+            next = next,
+            hasMore = next != null && obj.optBoolean("has_more", false),
         )
     }
 

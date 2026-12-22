@@ -9,10 +9,15 @@ import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.ActivityState
+import de.hohlbein.agenteverywhere.shared.CHAT_TURNS
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.activityLine
+
+internal const val LOAD_OLDER_TITLE = "Load older messages"
+internal const val LOADING_OLDER_TITLE = "Loading older messages…"
+internal const val MESSAGE_HISTORY_TITLE = "Message history"
 
 fun chatCallback(onReply: (String) -> Unit): ConversationCallback =
     object : ConversationCallback {
@@ -34,12 +39,28 @@ fun buildChatTemplate(
     context: Context? = null,
     status: ConnectionStatus = ConnectionStatus(),
     activity: ActivityState = ActivityState.None,
+    hasMoreOlder: Boolean = false,
+    loadingOlder: Boolean = false,
+    onLoadOlder: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
     val turns = recentMessages(messages).map(::carMessage)
+    val hasHistory = messages.count { it.text.isNotBlank() } > CHAT_TURNS
     val list = ItemList.Builder()
     statusRows(status).forEach { list.addItem(it) }
+    if (hasMoreOlder) {
+        list.addItem(loadOlderRow(loadingOlder, onLoadOlder))
+    }
+    if (hasHistory) {
+        list.addItem(
+            Row.Builder()
+                .setTitle(MESSAGE_HISTORY_TITLE)
+                .setOnClickListener { onOpenHistory() }
+                .build(),
+        )
+    }
     list.addItem(
         conversationItem(
             sessionId,
@@ -61,6 +82,21 @@ fun buildChatTemplate(
         .setSingleList(list.build())
         .build()
 }
+
+internal fun loadOlderRow(loadingOlder: Boolean, onLoadOlder: () -> Unit): Row =
+    if (loadingOlder) {
+        // The template has no pull gesture; a disabled loading row shows progress and
+        // prevents a second tap while the bridge fetch runs.
+        Row.Builder()
+            .setTitle(LOADING_OLDER_TITLE)
+            .setEnabled(false)
+            .build()
+    } else {
+        Row.Builder()
+            .setTitle(LOAD_OLDER_TITLE)
+            .setOnClickListener { onLoadOlder() }
+            .build()
+    }
 
 private fun conversationItem(
     sessionId: String,

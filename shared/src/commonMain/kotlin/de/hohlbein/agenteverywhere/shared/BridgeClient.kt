@@ -25,6 +25,9 @@ interface BridgeClient {
 
     fun historyUpdate(sessionId: String, after: String?, limit: Int = 5): HistoryUpdate? = null
 
+    /** One older page through the bridge `before` cursor; null when unsupported. */
+    fun historyPage(sessionId: String, before: String?, limit: Int = 20): HistoryPage? = null
+
     /** The turn still pending for this session, or null when no turn runs. */
     fun pendingTurn(sessionId: String): PendingTurn? = null
 

@@ -351,6 +351,52 @@ Application ID: `de.hohlbein.agenteverywhere`.
   from the reload spinner. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
+- Older messages (#141, decisions #112/#114): `ChatState.loadOlder()` calls
+  `BridgeClient.historyPage(sessionId, before, limit = CHAT_OLDER_PAGE = 20)`
+  (`HttpBridgeClient` requests `/sessions/<id>/history?limit=N&before=<encoded cursor>`
+  and parses `messages`/`next`/`has_more`; a response without both `next` and `has_more`
+  is an unsupported legacy bridge and returns `null`).
+  When the cursor is unknown it walks from the newest page through `next` until
+  messages older than the loaded window appear; raw pages can overlap across calls, so
+  boundary messages repeated by an older page are dropped before accumulation,
+  `splitOlderMessages` finds the longest contiguous overlap and separates the older
+  prefix from newer tail messages (the newest page can carry messages newer than the
+  loaded window), `mergeOlderMessages` prepends the older prefix oldest-first into the
+  latest list (a send or reload finishing in flight is kept) and matches only the page
+  tail against the loaded head: assistant text may change at the same role/time while
+  existing entries stay authoritative, a same-key user message with another text stays
+  a distinct older turn, and blanks are filtered; newer tail messages merge at the end.
+  `loadOlder` resets `loadingOlder` in a `finally` so a cancelled car history screen
+  (shared `ChatState`) does not leave the load row stuck. `ChatCache` also persists the older cursor
+  and exhausted flag, so a reload keeps the cursor and a reopened fully loaded chat stays
+  exhausted without walking again. `hasMoreOlder` stays true for a non-cleared loaded chat
+  and from a cache with `olderExhausted` false, regardless of how many visible messages a
+  raw-limited reset/tail window returned; exhaustion is recorded only when a supported
+  older page result has no older messages or no next cursor (or an empty reset clears the
+  chat), and an unsupported `null` page leaves `hasMoreOlder` and the cache unexhausted so
+  a later bridge upgrade can still page; the start-of-session hint appears once no older
+  page remains.
+  `PhoneChatUi` carries `hasMoreOlder` and `loadingOlder`; `AeChatScreen` mounts the
+  `PullToRefreshBox` only while `hasMoreOlder` is true (so a pull with no older page
+  cannot leave the Material indicator stuck), holds a local `pullRefreshing` flag until
+  two composition frames after the fetch, keys and markdown control state use stable
+  role/time/text occurrence keys so prepending keeps the position and form state, only a
+  changed newest message scrolls to item 0, and `Start of session` shows above the oldest
+  message. Car `buildChatTemplate` takes
+  `hasMoreOlder`/`loadingOlder`/`onLoadOlder`/`onOpenHistory`, keeps the `ConversationItem`
+  to the newest ten messages (ListTemplate truncates a conversation to ten and drops the
+  oldest), adds a clickable `Load older messages` row above it that becomes a disabled
+  `Loading older messages…` row while the fetch runs, and offers a `Message history` row
+  once more than ten messages are loaded. That row pushes a separate `ChatHistoryScreen`
+  (sharing the chat's `ChatState`, with its own VPN watcher) so the host back action pops
+  back to `ChatScreen`; it builds `buildChatHistoryTemplate`, a read-only ListTemplate of
+  Rows (plain text via `markdownToPlainText`, sender via `messageSenderLabel`) within the
+  100-item `ListTemplate` limit. The history template pages its window (`windowStart`,
+  `HISTORY_WINDOW_STEP = 80` keeps an overlap so no loaded message is skipped, with
+  `Earlier messages`/`Newer messages` rows), adds the same loading-aware
+  `Load older messages` row (which resets the window to the newly loaded older rows) and
+  shows `Start of session` only when all loaded messages fit in the list. `ChatScreen` and
+  `ChatHistoryScreen` keep the list visible while `loadingOlder`.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.
@@ -646,7 +692,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
-  `No compose hierarchies found` exception and retry until timeout. Workflow job `emulator-e2e`
+  `No compose hierarchies found` exception and retry until timeout. On the slow
+  software-rendered emulator the new input text can arrive one composition after
+  `performTextInput`, so send clicks first call `waitUntilTagEnabled("chat_send")` (an
+  earlier click on the still-disabled node is a silent no-op). Workflow job `emulator-e2e`
   depends on `debug`,
   boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
   it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both

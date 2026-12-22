@@ -14,28 +14,36 @@ import kotlin.test.assertNotNull
 
 class AeChatControlTest {
     @Test
-    fun messageControlStateKeyTracksMessageIdentityAndContent() {
+    fun messageKeysTrackIdentityAndContentAndStayStableWhenOlderPagesPrepend() {
         val message = Message(role = "assistant", text = "Pick one", time = 10)
+        val newer = Message(role = "user", text = "Next", time = 11)
         assertEquals(
-            messageControlStateKey(0, message),
-            messageControlStateKey(0, message.copy()),
+            messageControlStateKey(message),
+            messageControlStateKey(message.copy()),
         )
         assertNotEquals(
-            messageControlStateKey(0, message),
-            messageControlStateKey(1, message),
+            messageControlStateKey(message),
+            messageControlStateKey(message.copy(text = "Changed")),
         )
         assertNotEquals(
-            messageControlStateKey(0, message),
-            messageControlStateKey(0, message.copy(text = "Changed")),
+            messageControlStateKey(message),
+            messageControlStateKey(message.copy(time = 11)),
         )
         assertNotEquals(
-            messageControlStateKey(0, message),
-            messageControlStateKey(0, message.copy(time = 11)),
+            messageControlStateKey(message),
+            messageControlStateKey(message.copy(role = "user")),
         )
-        assertNotEquals(
-            messageControlStateKey(0, message),
-            messageControlStateKey(0, message.copy(role = "user")),
+
+        val before = messageItemKeys(listOf(message, newer))
+        val afterPrepend = messageItemKeys(
+            listOf(Message(role = "user", text = "Older", time = 1), message, newer),
         )
+        assertEquals(before, afterPrepend.takeLast(2))
+        assertEquals(before, messageItemKeys(listOf(message, newer, Message("user", "Even newer", 12))).take(2))
+
+        val duplicate = message.copy()
+        val duplicates = messageItemKeys(listOf(message, duplicate))
+        assertNotEquals(duplicates[0], duplicates[1])
     }
 
     @Test

@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +31,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -76,6 +79,7 @@ import de.hohlbein.agenteverywhere.shared.restoreFailedSend
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AeChatScreen(
     session: Session,
@@ -98,6 +102,7 @@ fun AeChatScreen(
     val state = remember(session.id) { ChatState(client, session.id, cache) }
     var revision by remember(session.id) { mutableStateOf(0) }
     var loadInFlight by remember(session.id) { mutableStateOf(false) }
+    var pullRefreshing by remember(session.id) { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     var pendingLink by remember(session.id) { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
@@ -180,15 +185,13 @@ fun AeChatScreen(
     val listState = rememberLazyListState()
     val controlStates = remember(session.id) { mutableStateMapOf<String, MarkdownControlState>() }
     val imageCache = remember { AeMarkdownImageCache() }
-    val lastItemIndex = when {
-        ui.messages.isNotEmpty() -> ui.messages.lastIndex + if (ui.waiting) 1 else 0
-        ui.waiting -> 0
-        else -> null
-    }
-    LaunchedEffect(session.id, ui.loading, ui.messages, ui.waiting, lastItemIndex) {
-        if (!ui.loading && lastItemIndex != null) {
+    val messageKeys = remember(ui.messages) { messageItemKeys(ui.messages) }
+    val newestMessageKey = ui.messages.lastOrNull()?.let(::messageControlStateKey)
+    LaunchedEffect(session.id, ui.loading, newestMessageKey, ui.waiting) {
+        if (!ui.loading && (newestMessageKey != null || ui.waiting)) {
             // The reversed LazyColumn keeps the newest message at the bottom; index 0
             // is the newest item, including when the IME changes the viewport height.
+            // Only a new newest message scrolls, not older pages prepended at the top.
             listState.scrollToItem(0)
         }
     }
@@ -296,45 +299,81 @@ fun AeChatScreen(
                         CircularProgressIndicator()
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        state = listState,
-                        reverseLayout = true,
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
-                    ) {
-                        if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {
-                            item {
-                                Text(
-                                    "No messages yet",
-                                    style = AeTheme.type.body,
-                                    color = AeTheme.colors.inkMuted,
+                    val chatList: @Composable (Modifier) -> Unit = { listModifier ->
+                        LazyColumn(
+                            modifier = listModifier,
+                            state = listState,
+                            reverseLayout = true,
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                        ) {
+                            if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {
+                                item {
+                                    Text(
+                                        "No messages yet",
+                                        style = AeTheme.type.body,
+                                        color = AeTheme.colors.inkMuted,
+                                    )
+                                }
+                            }
+                            if (ui.activity != ActivityState.None) {
+                                item { AeActivityBox(ui.activity) }
+                            }
+                            items(
+                                items = messageKeys.withIndex().toList().asReversed(),
+                                key = { it.value },
+                            ) { entry ->
+                                val message = ui.messages[entry.index]
+                                val stateKey = entry.value
+                                val controlState = controlStates[stateKey] ?: MarkdownControlState()
+                                AeMessageRow(
+                                    message = message,
+                                    kind = session.kind,
+                                    onLinkClick = { url -> pendingLink = url },
+                                    controlState = controlState,
+                                    imageCache = imageCache,
+                                    onControlEvent = { event ->
+                                        val current = controlStates[stateKey] ?: MarkdownControlState()
+                                        val updated = current.apply(event)
+                                        controlStates[stateKey] = updated
+                                        handleControlEvent(event, message, updated)
+                                    },
                                 )
                             }
+                            if (ui.messages.isNotEmpty() && !ui.hasMoreOlder && !ui.loadingOlder) {
+                                item(key = "chat_start_of_session") {
+                                    Text(
+                                        "Start of session",
+                                        modifier = Modifier.fillMaxWidth().testTag("chat_start_of_session"),
+                                        style = AeTheme.type.caption,
+                                        color = AeTheme.colors.inkMuted,
+                                    )
+                                }
+                            }
                         }
-                        if (ui.activity != ActivityState.None) {
-                            item { AeActivityBox(ui.activity) }
+                    }
+                    if (ui.hasMoreOlder) {
+                        PullToRefreshBox(
+                            isRefreshing = ui.loadingOlder || pullRefreshing,
+                            onRefresh = {
+                                if (!pullRefreshing) {
+                                    pullRefreshing = true
+                                    scope.launch {
+                                        state.loadOlder()
+                                        revision++
+                                        // Keep the indicator visible through at least one
+                                        // composition frame; a fast page may finish before
+                                        // the refresh state is ever observed.
+                                        repeat(2) { withFrameNanos { } }
+                                        pullRefreshing = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        ) {
+                            chatList(Modifier.fillMaxSize())
                         }
-                        items(
-                            items = ui.messages.withIndex().toList().asReversed(),
-                            key = { it.index },
-                        ) { entry ->
-                            val message = entry.value
-                            val stateKey = messageControlStateKey(entry.index, message)
-                            val controlState = controlStates[stateKey] ?: MarkdownControlState()
-                            AeMessageRow(
-                                message = message,
-                                kind = session.kind,
-                                onLinkClick = { url -> pendingLink = url },
-                                controlState = controlState,
-                                imageCache = imageCache,
-                                onControlEvent = { event ->
-                                    val current = controlStates[stateKey] ?: MarkdownControlState()
-                                    val updated = current.apply(event)
-                                    controlStates[stateKey] = updated
-                                    handleControlEvent(event, message, updated)
-                                },
-                            )
-                        }
+                    } else {
+                        chatList(Modifier.fillMaxWidth().weight(1f))
                     }
                 }
                 ui.error?.let { message ->
@@ -453,8 +492,23 @@ internal fun composerFieldValue(current: TextFieldValue, input: String): TextFie
 
 private class InputDraft(var value: String)
 
-internal fun messageControlStateKey(index: Int, message: Message): String =
-    "$index|${message.role}|${message.time}|${message.text.hashCode()}"
+internal fun messageControlStateKey(message: Message): String =
+    "${message.role}|${message.time}|${message.text.hashCode()}"
+
+/**
+ * Stable per-message keys in oldest-first order. An occurrence suffix separates
+ * duplicates with the same role, time and text, counted from the oldest side so
+ * prepending an older page never changes an existing message's key.
+ */
+internal fun messageItemKeys(messages: List<Message>): List<String> {
+    val seen = mutableMapOf<String, Int>()
+    return messages.map { message ->
+        val base = messageControlStateKey(message)
+        val occurrence = seen[base] ?: 0
+        seen[base] = occurrence + 1
+        if (occurrence == 0) base else "$base#$occurrence"
+    }
+}
 
 @Composable
 private fun AePageLinkRow(onClick: () -> Unit) {

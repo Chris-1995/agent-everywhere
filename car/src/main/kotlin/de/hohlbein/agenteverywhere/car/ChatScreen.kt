@@ -18,6 +18,7 @@ import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -44,9 +45,13 @@ class ChatScreen(
     init {
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
-                if (event == Lifecycle.Event.ON_DESTROY) {
-                    vpn.stop()
-                    scope.cancel()
+                when (event) {
+                    Lifecycle.Event.ON_START -> invalidate()
+                    Lifecycle.Event.ON_DESTROY -> {
+                        vpn.stop()
+                        scope.cancel()
+                    }
+                    else -> Unit
                 }
             }
         })
@@ -64,6 +69,19 @@ class ChatScreen(
         state.load()
         loadInFlight = false
         followPendingTurn()
+    }
+
+    private fun loadOlder() {
+        if (state.loadingOlder || !state.hasMoreOlder) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            state.loadOlder()
+            invalidate()
+        }
+        invalidate()
+    }
+
+    private fun openHistory() {
+        screenManager.push(ChatHistoryScreen(carContext, session, state))
     }
 
     private fun followPendingTurn() {
@@ -108,8 +126,12 @@ class ChatScreen(
         }
     }
 
-    override fun onGetTemplate(): Template =
-        buildChatTemplate(
+    override fun onGetTemplate(): Template {
+        val status = ConnectionStatus.of(
+            bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
+            vpn.connected,
+        )
+        return buildChatTemplate(
             sessionId = session.id,
             title = session.title,
             messages = state.messages.orEmpty(),
@@ -118,10 +140,12 @@ class ChatScreen(
             onReply = ::reply,
             kind = session.kind,
             context = carContext,
-            status = ConnectionStatus.of(
-                bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
-                vpn.connected,
-            ),
+            status = status,
             activity = state.activityState,
+            hasMoreOlder = state.hasMoreOlder,
+            loadingOlder = state.loadingOlder,
+            onLoadOlder = ::loadOlder,
+            onOpenHistory = ::openHistory,
         )
+    }
 }
