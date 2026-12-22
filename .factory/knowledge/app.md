@@ -977,3 +977,6 @@ Application ID: `de.hohlbein.agenteverywhere`.
   page title/url updates reach an open chat. `LavishPages.kt` accepts an uppercase HTTP
   scheme (`[hH][tT][tT][pP][sS]?://`) in both extraction and validation to match the
   bridge's `urlparse` rules.
+  `ChatListTest` fixtures for `messagePageButtons` must use real Lavish URLs
+  (`http(s)://host:4387/session/<key>`); plain `https://example.test/one` links are
+  ignored by design.

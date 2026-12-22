@@ -155,9 +155,11 @@ class ChatListTest {
 
     @Test
     fun cachedEntryKeepsPagesAndTitlesOffline() {
+        val one = "https://example.test:4387/session/one"
+        val two = "https://example.test:4387/session/two"
         val pages = listOf(
-            SessionPage("https://example.test/one", "Plan review", 10),
-            SessionPage("https://example.test/two", "Decision", 20),
+            SessionPage(one, "Plan review", 10),
+            SessionPage(two, "Decision", 20),
         )
         val session = Session("ses_pages", "Plan", pages = pages)
 
@@ -168,10 +170,10 @@ class ChatListTest {
         assertEquals(pages, offline.pages)
         assertEquals(pages, offline.lavishPages)
         val buttons = messagePageButtons(
-            listOf(Message("assistant", "See https://example.test/one", 10)),
+            listOf(Message("assistant", "See $one", 10)),
             offline.lavishPages,
         )
-        assertEquals(listOf(MessagePageButton("https://example.test/one", "Plan review")), buttons.single())
+        assertEquals(listOf(MessagePageButton(one, "Plan review")), buttons.single())
     }
 
     @Test
