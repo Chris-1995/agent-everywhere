@@ -369,9 +369,45 @@ recognition, no cached answers.
   answers render through the same path. Link taps open the shared chooser ("Open in
   browser" / "Open in app"); phone opens in-app web links in its WebView overlay and other
   links with `Intent.ACTION_VIEW`. Session previews format inline Markdown on one line
-  (Q15 B); notifications stay plain via `markdownToPlainText`. Images/SVGs/interactive
-  controls are out of scope; desktop app view is out of scope while shared code stays
-  platform-neutral.
+  (Q15 B); notifications stay plain via `markdownToPlainText`. Desktop app view is out of
+  scope while shared code stays platform-neutral.
+- Markdown images, SVGs and interactive elements (#137, 2026-12-22): `MarkdownInline.Image`
+  keeps URL and alt text, rendered by `AeMarkdownImage` (network/data URIs, PNG/JPEG decoded
+  through per-platform `decodeImageBytes`, `.svg` and `data:image/svg+xml` parsed with
+  `parseSvg`). Inline/block SVG (`<svg>…</svg>`, including single-line HTML_TAG paragraphs)
+  parses in commonMain (`MarkdownSvg.kt`: viewBox, rect/circle/ellipse/line/polyline/polygon/
+  path/text, fill/stroke/opacity, simple translate/scale/rotate transforms, `currentColor`)
+  and draws natively on a token-styled Compose canvas (`AeMarkdownSvg.kt`), no WebView or SVG
+  dependency. HTML fragments with `<input type=radio|text>`, `<textarea>` and `<button>`
+  become `MarkdownBlock.Interactive` items via `parseMarkdownInteractive`; `AeInteractiveBlock`
+  renders Material3 controls with `AeTheme`/`DesignTokens`, and `MarkdownControlState` in
+  commonMain tracks radio selection, text values and the last pressed button (`apply` of
+  `MarkdownControlEvent`); `AeMarkdown` updates local state and optionally forwards events via
+  `onControlEvent` (also on `AeChatScreen`). `commonTest/MarkdownExtrasTest.kt` covers image/SVG/
+  control parsing and interaction state. Only markup outside code spans is promoted: SVG
+  fragments split a paragraph into text/SVG blocks preserving prose and multiple SVGs;
+  controls require the paragraph to start with markup; repeated interactive keys/groups per
+  message are namespaced. `AeChatScreen` hoists per-message control state across LazyColumn
+  disposal and button presses send their label through the normal chat send path unless a
+  caller supplies `onControlEvent`; with the form state the sent prompt includes selected
+  radio labels and text box values (`markdownControlPrompt`). Round 3 also keeps affine
+  SVG transform matrices in source order, resolves common CSS named colours, defaults SVG
+  fill to `currentColor`, clips the SVG canvas, caches loaded images per URL at screen
+  level and decodes data URIs off the main thread with a size cap.
+
+- Round 4 (#137, 2026-12-22): SVG text is measured in SVG user units (`Density(1f)`) so
+  the canvas scale applies once at every screen density; numeric `font-weight` is clamped
+  to 1..1000 (non-numeric keeps the inherited weight); unsupported paints such as
+  `url(#grad)` fall back to `currentColor`. Supported SVG styling is presentation and
+  inline `style` attributes plus inheritance; `<style>` blocks and CSS class selectors are
+  not resolved (recorded in `docs/decisions.md` E14). The tag-end scanner and attribute
+  parser live once in `MarkdownSvg.kt` (`findTagEnd`, `parseAttributes`) and are used by
+  the Markdown, interactive and SVG parsers. `parseMarkdownInteractive` emits label text
+  before a text field/textarea/button inside `<label>`, remembers a `label for="id"`
+  until its matching radio or text input arrives (radio label, text placeholder), and
+  `AeMarkdownImage` always stores the loaded state locally so eviction from the 32-entry
+  cache cannot leave "Loading image" behind. `desktopTest/AeChatControlTest.kt` covers
+  `messageControlStateKey`, the event-to-button-prompt path and the image cache cap.
 
 - Device-local chat list (#113, #116, 2026-12-21): the main session list is a
   device-local list of session ids in app storage (survives restarts, not synced; fresh

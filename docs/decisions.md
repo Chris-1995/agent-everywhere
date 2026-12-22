@@ -80,3 +80,13 @@ should travel with the code.
 ## E13 · MIT license (29.11.2026)
 
 The project is published under the MIT license.
+
+## E14 · Markdown SVG subset (22.12.2026)
+
+Inline and linked Markdown SVGs are drawn natively on the Compose canvas from
+presentation attributes and inline `style` attributes (plus styles inherited down the
+element stack). A `<style>` block with CSS class selectors is not resolved, and gradient
+or pattern paint references such as `fill="url(#grad)"` are not painted. An unsupported
+paint value falls back to `currentColor` instead of drawing nothing, so callers should
+carry every fill, stroke and font style as an attribute or inline `style` on the element
+and avoid CSS classes and gradients.
