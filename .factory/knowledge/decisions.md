@@ -380,4 +380,9 @@ recognition, no cached answers.
   commonMain tracks radio selection, text values and the last pressed button (`apply` of
   `MarkdownControlEvent`); `AeMarkdown` updates local state and optionally forwards events via
   `onControlEvent` (also on `AeChatScreen`). `commonTest/MarkdownExtrasTest.kt` covers image/SVG/
-  control parsing and interaction state.
+  control parsing and interaction state. Only markup outside code spans is promoted: SVG
+  fragments split a paragraph into text/SVG blocks preserving prose and multiple SVGs;
+  controls require the paragraph to start with markup; repeated interactive keys/groups per
+  message are namespaced. `AeChatScreen` hoists per-message control state across LazyColumn
+  disposal and button presses send their label through the normal chat send path unless a
+  caller supplies `onControlEvent`.

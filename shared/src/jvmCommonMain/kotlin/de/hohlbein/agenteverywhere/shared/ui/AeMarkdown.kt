@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.shared.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +53,8 @@ import de.hohlbein.agenteverywhere.shared.MarkdownBlock
 import de.hohlbein.agenteverywhere.shared.MarkdownControlEvent
 import de.hohlbein.agenteverywhere.shared.MarkdownControlState
 import de.hohlbein.agenteverywhere.shared.MarkdownInline
+import de.hohlbein.agenteverywhere.shared.MarkdownInlineSegment
+import de.hohlbein.agenteverywhere.shared.markdownInlineSegments
 import de.hohlbein.agenteverywhere.shared.parseMarkdown
 import kotlinx.coroutines.delay
 
@@ -162,18 +165,18 @@ private fun AeMarkdownBlock(
                 3, 4 -> AeTheme.type.headline
                 else -> AeTheme.type.label.copy(fontWeight = FontWeight.SemiBold)
             }
-            AeMarkdownInlineText(
+            AeMarkdownInlines(
                 inlines = block.inlines,
                 style = style,
                 color = contentColor,
                 onLinkClick = onLinkClick,
             )
         }
-        is MarkdownBlock.Paragraph -> AeMarkdownParagraph(
+        is MarkdownBlock.Paragraph -> AeMarkdownInlines(
             inlines = block.inlines,
-            contentColor = contentColor,
+            style = bodyStyle,
+            color = contentColor,
             onLinkClick = onLinkClick,
-            bodyStyle = bodyStyle,
         )
         is MarkdownBlock.Svg -> AeSvgBlock(block)
         is MarkdownBlock.Interactive -> AeInteractiveBlock(
@@ -197,46 +200,54 @@ private fun AeMarkdownBlock(
 }
 
 @Composable
-private fun AeMarkdownParagraph(
+private fun AeMarkdownInlines(
     inlines: List<MarkdownInline>,
-    contentColor: Color,
+    style: TextStyle,
+    color: Color,
     onLinkClick: ((String) -> Unit)?,
-    bodyStyle: TextStyle,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign? = null,
 ) {
-    if (inlines.none { it is MarkdownInline.Image }) {
+    val segments = remember(inlines) { markdownInlineSegments(inlines) }
+    if (segments.none { it is MarkdownInlineSegment.Image }) {
         AeMarkdownInlineText(
             inlines = inlines,
-            style = bodyStyle,
-            color = contentColor,
+            modifier = modifier,
+            style = style,
+            color = color,
+            textAlign = textAlign,
             onLinkClick = onLinkClick,
         )
         return
     }
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
     ) {
-        val textRun = mutableListOf<MarkdownInline>()
-        @Composable fun flushText() {
-            if (textRun.isNotEmpty()) {
-                AeMarkdownInlineText(
-                    inlines = textRun.toList(),
-                    style = bodyStyle,
-                    color = contentColor,
+        for (segment in segments) {
+            when (segment) {
+                is MarkdownInlineSegment.Text -> AeMarkdownInlineText(
+                    inlines = segment.inlines,
+                    style = style,
+                    color = color,
+                    textAlign = textAlign,
                     onLinkClick = onLinkClick,
                 )
-                textRun.clear()
+                is MarkdownInlineSegment.Image -> {
+                    val linkUrl = segment.linkUrl
+                    val imageModifier = if (linkUrl != null && onLinkClick != null) {
+                        Modifier.clickable { onLinkClick(linkUrl) }
+                    } else {
+                        Modifier
+                    }
+                    AeMarkdownImage(
+                        image = segment.image,
+                        modifier = imageModifier,
+                        contentColor = color,
+                    )
+                }
             }
         }
-        for (inline in inlines) {
-            if (inline is MarkdownInline.Image) {
-                flushText()
-                AeMarkdownImage(inline, contentColor = contentColor)
-            } else {
-                textRun += inline
-            }
-        }
-        flushText()
     }
 }
 
@@ -504,7 +515,7 @@ private fun AeTableRow(
                         vertical = DesignTokens.Spacing.Space2.dp,
                     ),
             ) {
-                AeMarkdownInlineText(
+                AeMarkdownInlines(
                     inlines = cell,
                     modifier = Modifier.fillMaxWidth(),
                     style = if (header) {

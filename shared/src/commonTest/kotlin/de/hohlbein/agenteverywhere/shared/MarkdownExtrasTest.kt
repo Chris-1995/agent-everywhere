@@ -3,6 +3,7 @@ package de.hohlbein.agenteverywhere.shared
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -144,6 +145,119 @@ class MarkdownExtrasTest {
 
         state = state.apply(MarkdownControlEvent.ButtonPressed("submit", "Absenden"))
         assertEquals("submit", state.pressedButton)
+    }
+
+    @Test
+    fun codeSpanAndProseHtmlMentionsStayMarkdownText() {
+        val code = parseMarkdown("Use `<button>Submit</button>` to add a button.")
+        assertTrue(code.none { it is MarkdownBlock.Interactive })
+        assertEquals(
+            "Use <button>Submit</button> to add a button.",
+            markdownInlineText(code.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+
+        val svgCode = parseMarkdown(
+            "Inline `<svg viewBox=\"0 0 10 10\"><rect/></svg>` draws a box.",
+        )
+        assertTrue(svgCode.none { it is MarkdownBlock.Svg })
+        assertEquals(
+            "Inline <svg viewBox=\"0 0 10 10\"><rect/></svg> draws a box.",
+            markdownInlineText(svgCode.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+
+        val prose = parseMarkdown("Use <button>Submit</button> to add a button.")
+        assertTrue(prose.none { it is MarkdownBlock.Interactive })
+        assertEquals(
+            "Use <button>Submit</button> to add a button.",
+            markdownInlineText(prose.filterIsInstance<MarkdownBlock.Paragraph>().single().inlines),
+        )
+    }
+
+    @Test
+    fun proseAndMultipleSvgsInOneParagraphArePreserved() {
+        val blocks = parseMarkdown(
+            "Here is the chart: <svg viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg> thanks",
+        )
+        assertEquals(1, blocks.filterIsInstance<MarkdownBlock.Svg>().size)
+        assertEquals(
+            listOf("Here is the chart:", "thanks"),
+            blocks.filterIsInstance<MarkdownBlock.Paragraph>()
+                .map { markdownInlineText(it.inlines) },
+        )
+
+        val two = parseMarkdown(
+            "<svg viewBox=\"0 0 2 2\"><rect width=\"1\" height=\"1\"/></svg> and " +
+                "<svg viewBox=\"0 0 4 4\"><rect width=\"4\" height=\"4\"/></svg>",
+        )
+        assertEquals(2, two.filterIsInstance<MarkdownBlock.Svg>().size)
+        assertEquals(
+            listOf("and"),
+            two.filterIsInstance<MarkdownBlock.Paragraph>().map { markdownInlineText(it.inlines) },
+        )
+    }
+
+    @Test
+    fun interactiveBlocksInOneMessageGetDistinctKeys() {
+        val blocks = parseMarkdown(
+            "<input type=\"text\" placeholder=\"First\"> <button type=\"button\">Send</button>\n\n" +
+                "<input type=\"text\" placeholder=\"Second\"> <button type=\"button\">Send</button>",
+        )
+        val interactives = blocks.filterIsInstance<MarkdownBlock.Interactive>()
+        assertEquals(2, interactives.size)
+        val firstText = interactives[0].items
+            .filterIsInstance<MarkdownInteractiveItem.TextBox>().single()
+        val secondText = interactives[1].items
+            .filterIsInstance<MarkdownInteractiveItem.TextBox>().single()
+        assertNotEquals(firstText.key, secondText.key)
+        val firstButton = interactives[0].items
+            .filterIsInstance<MarkdownInteractiveItem.Button>().single()
+        val secondButton = interactives[1].items
+            .filterIsInstance<MarkdownInteractiveItem.Button>().single()
+        assertNotEquals(firstButton.key, secondButton.key)
+
+        var state = MarkdownControlState()
+        state = state.apply(MarkdownControlEvent.TextChanged(firstText.key, "alpha"))
+        state = state.apply(MarkdownControlEvent.ButtonPressed(firstButton.key, firstButton.label))
+        assertEquals("alpha", state.textValue(firstText.key))
+        assertEquals("", state.textValue(secondText.key))
+        assertEquals(firstButton.key, state.pressedButton)
+        assertFalse(state.pressedButton == secondButton.key)
+
+        val radios = parseMarkdown(
+            "<input type=\"radio\"> A\n\n<input type=\"radio\"> B",
+        ).filterIsInstance<MarkdownBlock.Interactive>()
+            .map { it.items.filterIsInstance<MarkdownInteractiveItem.Radio>().single() }
+        assertEquals(2, radios.size)
+        assertNotEquals(radios[0].group, radios[1].group)
+    }
+
+    @Test
+    fun imagesInHeadingsTablesAndLinksAreSegmented() {
+        val blocks = parseMarkdown(
+            "# Logo ![Logo](https://example.test/logo.svg)\n\n" +
+                "| Icon |\n| --- |\n| ![Chart](https://example.test/chart.png) |\n\n" +
+                "[![Badge](https://example.test/badge.svg)](https://example.test/target)",
+        )
+        val heading = blocks.filterIsInstance<MarkdownBlock.Heading>().single()
+        assertTrue(heading.inlines.any { it is MarkdownInline.Image })
+        assertTrue(
+            markdownInlineSegments(heading.inlines).any { it is MarkdownInlineSegment.Image },
+        )
+
+        val cell = blocks.filterIsInstance<MarkdownBlock.Table>().single()
+            .rows.single().single()
+        val cellSegment = markdownInlineSegments(cell).single() as MarkdownInlineSegment.Image
+        assertEquals("https://example.test/chart.png", cellSegment.image.url)
+
+        val linked = blocks.filterIsInstance<MarkdownBlock.Paragraph>()
+            .flatMap { it.inlines }
+            .filterIsInstance<MarkdownInline.Link>()
+            .single()
+        val imageSegment = markdownInlineSegments(listOf(linked))
+            .single() as MarkdownInlineSegment.Image
+        assertEquals("Badge", imageSegment.image.alt)
+        assertEquals("https://example.test/badge.svg", imageSegment.image.url)
+        assertEquals("https://example.test/target", imageSegment.linkUrl)
     }
 
     @Test

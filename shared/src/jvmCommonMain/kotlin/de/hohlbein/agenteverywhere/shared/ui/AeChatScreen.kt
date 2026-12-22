@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +57,7 @@ import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.MarkdownControlEvent
+import de.hohlbein.agenteverywhere.shared.MarkdownControlState
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
@@ -136,6 +138,7 @@ fun AeChatScreen(
         phoneChatUi(messages, state, input, page)
     }
     val listState = rememberLazyListState()
+    val controlStates = remember(session.id) { mutableStateMapOf<String, MarkdownControlState>() }
     val lastItemIndex = when {
         ui.messages.isNotEmpty() -> ui.messages.lastIndex + if (ui.waiting) 1 else 0
         ui.waiting -> 0
@@ -168,6 +171,25 @@ fun AeChatScreen(
                     state.messages?.lastOrNull()
                         ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
                         ?.let { currentOnAssistantAnswer(it) }
+                }
+            }
+        }
+    }
+    // Button presses from inline controls reach the agent as a chat message unless the
+    // host supplies its own handler.
+    val handleControlEvent: (MarkdownControlEvent) -> Unit = { event ->
+        if (onControlEvent != null) {
+            onControlEvent(event)
+        } else if (event is MarkdownControlEvent.ButtonPressed) {
+            val text = event.label.trim()
+            if (text.isNotEmpty() && !state.waiting && state.messages != null) {
+                scope.launch {
+                    val handled = state.send(text) { revision++ }
+                    if (handled && state.error == null) {
+                        state.messages?.lastOrNull()
+                            ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
+                            ?.let { currentOnAssistantAnswer(it) }
+                    }
                 }
             }
         }
@@ -249,12 +271,23 @@ fun AeChatScreen(
                         if (ui.waiting) {
                             item { AeWaitingRow() }
                         }
-                        items(ui.messages.asReversed()) { message ->
+                        items(
+                            items = ui.messages.withIndex().toList().asReversed(),
+                            key = { it.index },
+                        ) { entry ->
+                            val message = entry.value
+                            val stateKey = messageControlStateKey(entry.index, message)
+                            val controlState = controlStates[stateKey] ?: MarkdownControlState()
                             AeMessageRow(
                                 message = message,
                                 kind = session.kind,
                                 onLinkClick = { url -> pendingLink = url },
-                                onControlEvent = onControlEvent,
+                                controlState = controlState,
+                                onControlEvent = { event ->
+                                    val current = controlStates[stateKey] ?: MarkdownControlState()
+                                    controlStates[stateKey] = current.apply(event)
+                                    handleControlEvent(event)
+                                },
                             )
                         }
                     }
@@ -356,6 +389,9 @@ internal fun composerFieldValue(current: TextFieldValue, input: String): TextFie
 
 private class InputDraft(var value: String)
 
+internal fun messageControlStateKey(index: Int, message: Message): String =
+    "$index|${message.role}|${message.time}|${message.text.hashCode()}"
+
 @Composable
 private fun AePageLinkRow(onClick: () -> Unit) {
     Surface(
@@ -401,6 +437,7 @@ private fun AeMessageRow(
     message: Message,
     kind: SessionKind,
     onLinkClick: (String) -> Unit,
+    controlState: MarkdownControlState,
     onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
 ) {
     val fromUser = message.role == "user"
@@ -438,6 +475,7 @@ private fun AeMessageRow(
             AeMarkdown(
                 markdown = message.text,
                 onLinkClick = onLinkClick,
+                controlState = controlState,
                 onControlEvent = onControlEvent,
             )
         }

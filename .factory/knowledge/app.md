@@ -426,6 +426,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `AeMarkdown` keeps local control state and accepts `controlState`/`onControlEvent`
   overrides (also passed from `AeChatScreen`). Covered by `commonTest/MarkdownExtrasTest.kt`
   (image, SVG, controls parsing and interaction state; `MarkdownModelTest` still passes).
+  Follow-up hardening (round 2): HTML/SVG mentions inside Markdown code spans or ordinary
+  prose stay literal text; a paragraph containing SVG plus prose splits into text paragraphs
+  and SVG blocks (wrapper-only HTML dropped, multiple SVGs preserved); interactive blocks in
+  one message get collision-free keys/groups (`b<n>_` prefix on repeats). `AeMarkdown` also
+  renders images inside headings, table cells and linked inline content via
+  `markdownInlineSegments` (linked images stay clickable). `AeChatScreen` keys LazyColumn
+  rows by original message index and hoists `MarkdownControlState` per message
+  (`messageControlStateKey` = index, role, time, text hash) so scrolling keeps field values;
+  a pressed button sends its label as a chat message when no host `onControlEvent` is set,
+  which gives phone and desktop a bridge path without extra wiring.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions, chat and
   decision) and once in a direct `DecisionPage`; updates arrive from the network callback

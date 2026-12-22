@@ -36,6 +36,61 @@ sealed interface MarkdownInline {
     ) : MarkdownInline
 }
 
+/** One renderable run of inline content; images become their own segment. */
+internal sealed interface MarkdownInlineSegment {
+    data class Text(val inlines: List<MarkdownInline>) : MarkdownInlineSegment
+    data class Image(
+        val image: MarkdownInline.Image,
+        val linkUrl: String?,
+    ) : MarkdownInlineSegment
+}
+
+/** Splits inline runs around images, including images nested inside links. */
+internal fun markdownInlineSegments(inlines: List<MarkdownInline>): List<MarkdownInlineSegment> {
+    val segments = mutableListOf<MarkdownInlineSegment>()
+    val buffer = mutableListOf<MarkdownInline>()
+    fun flush() {
+        if (buffer.isNotEmpty()) {
+            segments += MarkdownInlineSegment.Text(buffer.toList())
+            buffer.clear()
+        }
+    }
+    for (inline in inlines) {
+        when (inline) {
+            is MarkdownInline.Image -> {
+                flush()
+                segments += MarkdownInlineSegment.Image(inline, linkUrl = null)
+            }
+            is MarkdownInline.Link -> {
+                if (containsInlineImage(inline.children)) {
+                    flush()
+                    for (child in markdownInlineSegments(inline.children)) {
+                        when (child) {
+                            is MarkdownInlineSegment.Text ->
+                                segments += MarkdownInlineSegment.Text(
+                                    listOf(MarkdownInline.Link(inline.url, child.inlines)),
+                                )
+                            is MarkdownInlineSegment.Image ->
+                                segments += child.copy(linkUrl = inline.url)
+                        }
+                    }
+                } else {
+                    buffer += inline
+                }
+            }
+            else -> buffer += inline
+        }
+    }
+    flush()
+    return segments
+}
+
+private fun containsInlineImage(inlines: List<MarkdownInline>): Boolean =
+    inlines.any { inline ->
+        inline is MarkdownInline.Image ||
+            (inline is MarkdownInline.Link && containsInlineImage(inline.children))
+    }
+
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val inlines: List<MarkdownInline>) : MarkdownBlock
     data class Paragraph(val inlines: List<MarkdownInline>) : MarkdownBlock
@@ -67,7 +122,7 @@ fun parseMarkdown(markdown: String): List<MarkdownBlock> {
         cancellationToken = CancellationToken.NonCancellable,
     ).buildMarkdownTreeFromString(text as CharSequence)
     val linkMap = LinkMap.buildLinkMap(tree, text)
-    return parseBlocks(tree.children, text, linkMap)
+    return namespaceInteractiveBlocks(parseBlocks(tree.children, text, linkMap))
 }
 
 /** Plain text of inline runs, used for tests and for the one-line preview check. */
@@ -159,14 +214,7 @@ private fun parseBlocks(
     for (node in nodes) {
         when (node.type) {
             MarkdownElementTypes.PARAGRAPH -> {
-                val raw = node.getTextInNode(text).toString().trim()
-                val rawBlock = parseRawHtmlBlock(raw)
-                if (rawBlock != null) {
-                    blocks += rawBlock
-                } else {
-                    val inlines = trimInlines(parseInlines(node.children, text, linkMap))
-                    if (inlines.isNotEmpty()) blocks += MarkdownBlock.Paragraph(inlines)
-                }
+                blocks += parseParagraphBlocks(node, text, linkMap)
             }
             MarkdownElementTypes.ATX_1 -> addHeading(blocks, 1, node, text, linkMap)
             MarkdownElementTypes.ATX_2 -> addHeading(blocks, 2, node, text, linkMap)
@@ -194,11 +242,11 @@ private fun parseBlocks(
             MarkdownTokenTypes.HORIZONTAL_RULE -> blocks += MarkdownBlock.Rule
             MarkdownElementTypes.HTML_BLOCK -> {
                 val raw = node.getTextInNode(text).toString().trim()
-                if (raw.isNotEmpty()) {
-                    val rawBlock = parseRawHtmlBlock(raw)
-                    if (rawBlock != null) {
-                        blocks += rawBlock
-                    } else if (!raw.startsWith("<!--")) {
+                if (raw.isNotEmpty() && !raw.startsWith("<!--")) {
+                    val parsed = parseHtmlBlock(raw)
+                    if (parsed != null) {
+                        blocks += parsed
+                    } else {
                         blocks += MarkdownBlock.Paragraph(listOf(MarkdownInline.Text(raw)))
                     }
                 }
@@ -209,20 +257,219 @@ private fun parseBlocks(
     return blocks
 }
 
-private fun parseRawHtmlBlock(raw: String): MarkdownBlock? {
+private data class SvgSpan(val start: Int, val end: Int)
+
+private val htmlWrapperOnly = Regex("""^(?:\s*</?[A-Za-z][^>]*>)*\s*$""")
+
+private fun parseParagraphBlocks(
+    node: ASTNode,
+    text: String,
+    linkMap: LinkMap,
+): List<MarkdownBlock> {
+    val raw = node.getTextInNode(text).toString()
+    val codeRanges = mutableListOf<IntRange>()
+    collectCodeSpans(node, node.startOffset, codeRanges)
+    val masked = maskRanges(raw, codeRanges)
+    val svgSpans = findSvgSpans(masked)
+    if (svgSpans.isNotEmpty()) {
+        return splitAroundSvg(raw, masked, svgSpans)
+    }
+    if (looksLikeControlMarkup(masked)) {
+        parseMarkdownInteractive(raw.trim())?.let { return listOf(MarkdownBlock.Interactive(it)) }
+    }
+    val inlines = trimInlines(parseInlines(node.children, text, linkMap))
+    return if (inlines.isNotEmpty()) listOf(MarkdownBlock.Paragraph(inlines)) else emptyList()
+}
+
+private fun parseHtmlBlock(raw: String): List<MarkdownBlock>? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
-    if (htmlContainsControls(trimmed)) {
-        parseMarkdownInteractive(trimmed)?.let { return MarkdownBlock.Interactive(it) }
+    val svgSpans = findSvgSpans(trimmed)
+    if (svgSpans.isNotEmpty()) {
+        return splitAroundSvg(trimmed, trimmed, svgSpans)
     }
-    if (trimmed.contains("<svg", ignoreCase = true)) {
-        val start = trimmed.indexOf("<svg", ignoreCase = true)
-        val close = "</svg>"
-        val end = trimmed.lastIndexOf(close, ignoreCase = true)
-        val fragment = if (end >= start) trimmed.substring(start, end + close.length) else trimmed.substring(start)
-        parseSvg(fragment)?.let { return MarkdownBlock.Svg(it) }
+    if (looksLikeControlMarkup(trimmed)) {
+        parseMarkdownInteractive(trimmed)?.let { return listOf(MarkdownBlock.Interactive(it)) }
     }
     return null
+}
+
+private fun collectCodeSpans(node: ASTNode, baseOffset: Int, out: MutableList<IntRange>) {
+    if (node.type == MarkdownElementTypes.CODE_SPAN) {
+        val start = (node.startOffset - baseOffset).coerceAtLeast(0)
+        val end = (node.endOffset - baseOffset).coerceAtLeast(start)
+        if (end > start) out += start until end
+        return
+    }
+    for (child in node.children) collectCodeSpans(child, baseOffset, out)
+}
+
+private fun maskRanges(raw: String, ranges: List<IntRange>): String {
+    if (ranges.isEmpty()) return raw
+    val chars = raw.toCharArray()
+    for (range in ranges) {
+        for (index in range) {
+            if (index in chars.indices) chars[index] = ' '
+        }
+    }
+    return chars.concatToString()
+}
+
+private fun findSvgSpans(masked: String): List<SvgSpan> {
+    val spans = mutableListOf<SvgSpan>()
+    var searchFrom = 0
+    while (searchFrom < masked.length) {
+        val start = masked.indexOf("<svg", searchFrom, ignoreCase = true)
+        if (start < 0) break
+        val after = start + 4
+        val boundary = after < masked.length &&
+            (masked[after].isWhitespace() || masked[after] == '>' || masked[after] == '/')
+        if (!boundary) {
+            searchFrom = after
+            continue
+        }
+        val openEnd = findTagEnd(masked, after)
+        if (openEnd < 0) break
+        val opening = masked.substring(start, openEnd + 1)
+        if (opening.trimEnd().endsWith("/>")) {
+            spans += SvgSpan(start, openEnd + 1)
+            searchFrom = openEnd + 1
+            continue
+        }
+        var searchClose = openEnd + 1
+        var closeEnd = -1
+        while (searchClose < masked.length) {
+            val closeStart = masked.indexOf("</svg", searchClose, ignoreCase = true)
+            if (closeStart < 0) break
+            val closeAfter = closeStart + 5
+            val closeBoundary = closeAfter >= masked.length ||
+                masked[closeAfter].isWhitespace() ||
+                masked[closeAfter] == '>'
+            if (closeBoundary) {
+                val tagEnd = findTagEnd(masked, closeAfter)
+                if (tagEnd >= 0) {
+                    closeEnd = tagEnd + 1
+                    break
+                }
+            }
+            searchClose = closeAfter
+        }
+        if (closeEnd < 0) {
+            searchFrom = after
+            continue
+        }
+        spans += SvgSpan(start, closeEnd)
+        searchFrom = closeEnd
+    }
+    return spans
+}
+
+private fun findTagEnd(text: String, start: Int): Int {
+    var quote: Char? = null
+    var index = start
+    while (index < text.length) {
+        val char = text[index]
+        if (quote != null) {
+            if (char == quote) quote = null
+        } else {
+            when (char) {
+                '"', '\'' -> quote = char
+                '>' -> return index
+            }
+        }
+        index += 1
+    }
+    return -1
+}
+
+private fun splitAroundSvg(
+    raw: String,
+    masked: String,
+    spans: List<SvgSpan>,
+): List<MarkdownBlock> {
+    val blocks = mutableListOf<MarkdownBlock>()
+    var cursor = 0
+    for (span in spans) {
+        if (span.start > cursor) {
+            blocks += parseTextSegment(
+                raw.substring(cursor, span.start),
+                masked.substring(cursor, span.start),
+            )
+        }
+        val fragment = raw.substring(span.start, span.end)
+        val graphic = parseSvg(fragment)
+        if (graphic != null) {
+            blocks += MarkdownBlock.Svg(graphic)
+        } else {
+            blocks += MarkdownBlock.Paragraph(listOf(MarkdownInline.Text(fragment)))
+        }
+        cursor = span.end
+    }
+    if (cursor < raw.length) {
+        blocks += parseTextSegment(raw.substring(cursor), masked.substring(cursor))
+    }
+    return blocks
+}
+
+private fun parseTextSegment(rawSegment: String, maskedSegment: String): List<MarkdownBlock> {
+    val trimmed = rawSegment.trim()
+    if (trimmed.isEmpty() || htmlWrapperOnly.matches(trimmed)) return emptyList()
+    if (looksLikeControlMarkup(maskedSegment)) {
+        parseMarkdownInteractive(trimmed)?.let { return listOf(MarkdownBlock.Interactive(it)) }
+    }
+    return parseMarkdown(trimmed)
+}
+
+private fun looksLikeControlMarkup(masked: String): Boolean {
+    val trimmed = masked.trim()
+    return trimmed.startsWith("<") && htmlContainsControls(trimmed)
+}
+
+private fun namespaceInteractiveBlocks(blocks: List<MarkdownBlock>): List<MarkdownBlock> {
+    val usedKeys = mutableSetOf<String>()
+    val usedGroups = mutableSetOf<String>()
+    var blockIndex = 0
+
+    fun rewrite(list: List<MarkdownBlock>): List<MarkdownBlock> = list.map { block ->
+        when (block) {
+            is MarkdownBlock.Interactive -> {
+                val prefix = "b${blockIndex++}_"
+                val blockKeys = mutableSetOf<String>()
+                val blockGroups = mutableSetOf<String>()
+                val items = block.items.map { item ->
+                    when (item) {
+                        is MarkdownInteractiveItem.Radio -> {
+                            val group = item.group.takeIf { it in usedGroups }?.let { prefix + it }
+                                ?: item.group
+                            blockGroups += group
+                            item.copy(group = group)
+                        }
+                        is MarkdownInteractiveItem.TextBox -> {
+                            val key = item.key.takeIf { it in usedKeys }?.let { prefix + it }
+                                ?: item.key
+                            blockKeys += key
+                            item.copy(key = key)
+                        }
+                        is MarkdownInteractiveItem.Button -> {
+                            val key = item.key.takeIf { it in usedKeys }?.let { prefix + it }
+                                ?: item.key
+                            blockKeys += key
+                            item.copy(key = key)
+                        }
+                        is MarkdownInteractiveItem.Text -> item
+                    }
+                }
+                usedKeys += blockKeys
+                usedGroups += blockGroups
+                MarkdownBlock.Interactive(items)
+            }
+            is MarkdownBlock.ListBlock -> block.copy(items = block.items.map { rewrite(it) })
+            is MarkdownBlock.Quote -> block.copy(blocks = rewrite(block.blocks))
+            else -> block
+        }
+    }
+
+    return rewrite(blocks)
 }
 
 private fun addHeading(
