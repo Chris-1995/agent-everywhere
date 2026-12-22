@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,58 +127,6 @@ fun AeSessionsScreen(
                         }
                     } else if (state.creating) {
                         AeCreatingMessage()
-                    } else if (sessions.isEmpty()) {
-                        if (loadError != null) {
-                            AeCenteredMessage {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                                ) {
-                                    Text(
-                                        loadError,
-                                        style = AeTheme.type.body,
-                                        color = AeTheme.colors.danger,
-                                    )
-                                    AePrimaryButton(label = "Retry", onClick = onRetryLoad)
-                                }
-                            }
-                        } else if (createError != null || state.unreachable) {
-                            AeCenteredMessage {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                                ) {
-                                    createError?.let { error ->
-                                        Text(
-                                            error,
-                                            style = AeTheme.type.body,
-                                            color = AeTheme.colors.danger,
-                                        )
-                                    }
-                                    AePrimaryButton(label = "Retry", onClick = onCreate)
-                                }
-                            }
-                        } else {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                            ) {
-                                if (state.loading) {
-                                    AeReloadRow()
-                                }
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f)
-                                        .testTag("sessions_list"),
-                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
-                                ) {
-                                    item {
-                                        AeNewSessionRow(onClick = onCreate)
-                                    }
-                                }
-                            }
-                        }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxSize(),
@@ -188,6 +137,11 @@ fun AeSessionsScreen(
                             }
                             loadError?.let { error ->
                                 AeErrorRow(message = error, onAction = onRetryLoad)
+                            }
+                            if (state.unreachable && loadError == null) {
+                                AeRetryActionRow(
+                                    onClick = if (state.createError != null) onCreate else onRetryLoad,
+                                )
                             }
                             createError?.let { error ->
                                 AeErrorRow(message = error, onAction = onCreate)
@@ -214,6 +168,18 @@ fun AeSessionsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AeRetryActionRow(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        TextButton(onClick = onClick) {
+            Text("Retry", style = AeTheme.type.label)
         }
     }
 }

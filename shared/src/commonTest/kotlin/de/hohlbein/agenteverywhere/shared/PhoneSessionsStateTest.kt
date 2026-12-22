@@ -53,11 +53,11 @@ class PhoneSessionsStateTest {
     }
 
     @Test
-    fun failedFirstLoadKeepsSessionsUnknown() {
+    fun failedFirstLoadKeepsTheKnownEmptyLocalList() {
         val state = PhoneSessionsState().startLoad().loadFailed("Bridge offline")
 
         assertEquals("Bridge offline", state.loadError)
-        assertNull(state.sessions)
+        assertEquals(emptyList<Session>(), state.sessions)
         assertFalse(state.loaded)
     }
 
@@ -182,20 +182,15 @@ class PhoneSessionsStateTest {
     }
 
     @Test
-    fun createdSessionIsAddedAndOpened() {
+    fun createdSessionIsAdded() {
         val state = PhoneSessionsState().loaded(listOf(existing))
             .startCreate()
             .created(Session("ses_new", ""))
 
         assertEquals(listOf("ses_one", "ses_new"), state.sessions!!.map { it.id })
         assertEquals("", state.sessions!!.last().title)
-        assertEquals("ses_new", state.openedSessionId)
         assertFalse(state.creating)
         assertNull(state.createError)
-
-        val handled = state.openedSessionHandled()
-        assertNull(handled.openedSessionId)
-        assertEquals(listOf("ses_one", "ses_new"), handled.sessions!!.map { it.id })
     }
 
     @Test
@@ -231,6 +226,15 @@ class PhoneSessionsStateTest {
         val session = state.sessions!!.single()
         assertEquals("Renamed", session.title)
         assertEquals(listOf(preview), session.messages)
+    }
+
+    @Test
+    fun openingWithoutPageKeepsTheCachedPage() {
+        val cached = Session("ses_one", "Nightly run", page = "https://example.test/page")
+        val state = PhoneSessionsState().loaded(listOf(cached))
+            .withSession(Session("ses_one", "Nightly run"))
+
+        assertEquals("https://example.test/page", state.sessions!!.single().page)
     }
 
     @Test

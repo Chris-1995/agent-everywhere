@@ -142,21 +142,17 @@ private fun reloadErrorRows(error: String): List<Row> =
 
 fun buildDeleteConfirmationTemplate(
     session: BridgeSession,
-    deleting: Boolean = false,
-    error: String? = null,
     status: ConnectionStatus = ConnectionStatus(),
     onConfirm: () -> Unit = {},
     onCancel: () -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
-    if (deleting) return loadingTemplate(REMOVE_TITLE, status, context)
     val rows = mutableListOf<Row>()
     rows += statusRows(status)
     val title = sessionTitle(session.title)
     if (title.isNotBlank()) {
         rows += Row.Builder().setTitle(title).build()
     }
-    if (error != null) rows += Row.Builder().setTitle(error).build()
     rows += Row.Builder()
         .setTitle("Remove")
         .setOnClickListener { onConfirm() }

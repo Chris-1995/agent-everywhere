@@ -142,6 +142,7 @@ class SessionsFlowTest {
 
         assertEquals(existing, withTimeout(5_000) { opened.await() })
         assertEquals(listOf("ses_one"), flow.state.sessions!!.map { it.id })
+        awaitUntil { localList.load().map { it.sessionId } == listOf("ses_one") }
         assertEquals(listOf("ses_one"), localList.load().map { it.sessionId })
     }
 
@@ -166,6 +167,14 @@ class SessionsFlowTest {
         flow.addExisting(session)
 
         assertEquals(session, withTimeout(5_000) { opened.await() })
+        awaitUntil {
+            val entry = localList.load().singleOrNull()
+            entry?.sessionId == "ses_existing" &&
+                entry.title == "From server" &&
+                entry.preview == "Server answer" &&
+                entry.time == 9L &&
+                entry.kind == SessionKind.WORK
+        }
         val entry = localList.load().single()
         assertEquals("ses_existing", entry.sessionId)
         assertEquals("From server", entry.title)
@@ -173,6 +182,31 @@ class SessionsFlowTest {
         assertEquals(9, entry.time)
         assertEquals(SessionKind.WORK, entry.kind)
         assertEquals(listOf("ses_existing"), flow.state.sessions!!.map { it.id })
+    }
+
+    @Test
+    fun openingWithoutAPageKeepsTheCachedPage() = runBlocking {
+        val cached = Session("ses_one", "Nightly run", page = "https://example.test/page")
+        val fake = SessionsFlowFakeClient(sessionsResult = { listOf(cached) })
+        val localList = InMemoryChatListStore(listOf(cached.toChatListEntry()))
+        val opened = CompletableDeferred<Session>()
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(
+            client = fake,
+            channel = "phone",
+            scope = this,
+            onOpen = { opened.complete(it) },
+            localList = localList,
+        )
+
+        flow.load()
+        awaitUntil { flow.state.loaded && !flow.state.loading }
+        flow.open(Session("ses_one", "Nightly run"))
+
+        val session = withTimeout(5_000) { opened.await() }
+        assertEquals("https://example.test/page", session.page)
+        awaitUntil { localList.load().single().page == "https://example.test/page" }
+        assertEquals("https://example.test/page", localList.load().single().page)
     }
 
     @Test
@@ -198,7 +232,11 @@ class SessionsFlowTest {
 
         flow.requestDelete("ses_one")
         flow.confirmDelete()
-        awaitUntil { flow.state.sessions == emptyList<Session>() && flow.state.pendingDeleteId == null }
+        awaitUntil {
+            flow.state.sessions == emptyList<Session>() &&
+                flow.state.pendingDeleteId == null &&
+                localList.load().isEmpty()
+        }
 
         assertTrue(fake.deleted.isEmpty())
         assertTrue(localList.load().isEmpty())
@@ -224,6 +262,7 @@ class SessionsFlowTest {
         flow.removeFromList("ses_one")
 
         assertEquals(listOf("ses_two"), flow.state.sessions!!.map { it.id })
+        awaitUntil { localList.load().map { it.sessionId } == listOf("ses_two") }
         assertEquals(listOf("ses_two"), localList.load().map { it.sessionId })
         assertTrue(fake.deleted.isEmpty())
 
@@ -424,6 +463,7 @@ class SessionsFlowTest {
 
         releasePreview.complete(Unit)
         awaitUntil { flow.state.sessions?.single()?.messages == listOf(message) }
+        awaitUntil { localList.load().single().preview == "Latest answer" }
         assertEquals(listOf(10 to 5), fake.previewCalls)
         assertEquals("Latest answer", localList.load().single().preview)
         assertEquals(2, localList.load().single().time)
@@ -492,6 +532,109 @@ class SessionsFlowTest {
         awaitUntil { fake.previewCalls.size == 2 }
         delay(50)
         assertEquals(listOf(fresh), flow.state.sessions!!.single().messages)
+    }
+
+    @Test
+    fun freshInstallOfflineStillShowsTheEmptyLocalList() = runBlocking {
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { throw IllegalStateException("Bridge down") },
+        )
+        val localList = InMemoryChatListStore()
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(
+            client = fake,
+            channel = "phone",
+            scope = this,
+            localList = localList,
+        )
+
+        flow.load()
+        awaitUntil { !flow.state.loading && flow.state.sessions != null }
+
+        assertEquals(emptyList<Session>(), flow.state.sessions)
+        assertTrue(flow.state.unreachable)
+        assertTrue(localList.load().isEmpty())
+    }
+
+    @Test
+    fun removeFromListDuringAnInFlightLoadStaysRemoved() = runBlocking {
+        val staleStarted = CompletableDeferred<Unit>()
+        val releaseStale = CompletableDeferred<Unit>()
+        val other = Session("ses_two", "Park")
+        var calls = 0
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = {
+                if (calls++ == 0) {
+                    staleStarted.complete(Unit)
+                    runBlocking { releaseStale.await() }
+                }
+                listOf(existing, other)
+            },
+        )
+        val localList = store("ses_one", "ses_two")
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(
+            client = fake,
+            channel = "phone",
+            scope = this,
+            localList = localList,
+        )
+
+        flow.load()
+        withTimeout(5_000) { staleStarted.await() }
+        flow.removeFromList("ses_one")
+        releaseStale.complete(Unit)
+
+        awaitUntil {
+            !flow.state.loading &&
+                flow.state.sessions?.map { it.id } == listOf("ses_two") &&
+                localList.load().map { it.sessionId } == listOf("ses_two")
+        }
+        flow.load()
+        awaitUntil {
+            !flow.state.loading &&
+                flow.state.sessions?.map { it.id } == listOf("ses_two")
+        }
+        assertEquals(listOf("ses_two"), localList.load().map { it.sessionId })
+        assertTrue(fake.deleted.isEmpty())
+    }
+
+    @Test
+    fun openDuringAnInFlightLoadKeepsTheAddedSession() = runBlocking {
+        val staleStarted = CompletableDeferred<Unit>()
+        val releaseStale = CompletableDeferred<Unit>()
+        val added = Session("ses_three", "Added")
+        val other = Session("ses_two", "Not local")
+        var calls = 0
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = {
+                if (calls++ == 0) {
+                    staleStarted.complete(Unit)
+                    runBlocking { releaseStale.await() }
+                }
+                listOf(existing, other, added)
+            },
+        )
+        val localList = store("ses_one")
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(
+            client = fake,
+            channel = "phone",
+            scope = this,
+            localList = localList,
+        )
+
+        flow.load()
+        withTimeout(5_000) { staleStarted.await() }
+        flow.open(added)
+        releaseStale.complete(Unit)
+
+        awaitUntil {
+            !flow.state.loading &&
+                flow.state.sessions?.map { it.id } == listOf("ses_one", "ses_three") &&
+                localList.load().map { it.sessionId } == listOf("ses_one", "ses_three")
+        }
+        assertEquals(listOf("ses_one", "ses_three"), localList.load().map { it.sessionId })
     }
 
     @Test

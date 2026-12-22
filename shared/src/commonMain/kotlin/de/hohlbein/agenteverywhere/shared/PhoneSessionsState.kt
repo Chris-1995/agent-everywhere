@@ -13,7 +13,6 @@ data class PhoneSessionsState(
     val loadError: String? = null,
     val creating: Boolean = false,
     val createError: String? = null,
-    val openedSessionId: String? = null,
     val loaded: Boolean = false,
     val unreachable: Boolean = false,
     val pendingDeleteId: String? = null,
@@ -55,7 +54,7 @@ data class PhoneSessionsState(
                 session.copy(
                     title = preview.title,
                     kind = preview.kind,
-                    page = preview.page,
+                    page = preview.page ?: session.page,
                     messages = if (preview.messages.isEmpty()) session.messages else preview.messages,
                 )
             },
@@ -67,7 +66,9 @@ data class PhoneSessionsState(
         unreachable: Boolean = false,
         cached: List<Session> = emptyList(),
     ): PhoneSessionsState = copy(
-        sessions = sessions ?: cached.takeIf { it.isNotEmpty() },
+        // The local list is authoritative even when it is empty: a failed refresh on a
+        // fresh install still knows the list has no entries.
+        sessions = sessions ?: cached,
         loading = false,
         loaded = false,
         unreachable = unreachable,
@@ -84,7 +85,6 @@ data class PhoneSessionsState(
         withSession(session).copy(
             creating = false,
             createError = null,
-            openedSessionId = session.id,
         )
 
     /** Add a session that was opened, created or picked via Add Existing, or refresh it. */
@@ -96,7 +96,7 @@ data class PhoneSessionsState(
                         existing.copy(
                             title = session.title.ifBlank { existing.title },
                             kind = session.kind,
-                            page = session.page,
+                            page = session.page ?: existing.page,
                             messages = session.messages.ifEmpty { existing.messages },
                         )
                     } else {
@@ -113,9 +113,6 @@ data class PhoneSessionsState(
         loaded = true,
         unreachable = false,
     )
-
-    fun openedSessionHandled(): PhoneSessionsState =
-        copy(openedSessionId = null)
 
     fun requestDelete(sessionId: String): PhoneSessionsState =
         copy(pendingDeleteId = sessionId)

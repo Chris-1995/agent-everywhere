@@ -86,7 +86,7 @@ class SessionsScreen(
             pendingReload = true
             return
         }
-        if (state.creating || state.deleting) return
+        if (state.creating) return
         state = state.loadStarted()
         scope.launch {
             while (true) {
@@ -169,20 +169,17 @@ class SessionsScreen(
     }
 
     private fun requestDelete(session: BridgeSession) {
-        if (state.deleting) return
         state = state.requestDelete(session)
         invalidate()
     }
 
     private fun cancelDelete() {
-        if (state.deleting) return
         state = state.cancelDelete()
         invalidate()
     }
 
     private fun confirmDelete() {
         val target = state.pendingDelete ?: return
-        if (state.deleting) return
         state = state.deleted(target.id)
         invalidate()
         scope.launch {
@@ -203,7 +200,7 @@ class SessionsScreen(
     override fun onGetTemplate(): Template {
         val status = ConnectionStatus.of(
             bridgeStatus(
-                checking = state.sessions == null || state.deleting,
+                checking = state.sessions == null,
                 unreachable = state.unreachable,
             ),
             vpn.connected,
@@ -212,8 +209,6 @@ class SessionsScreen(
         if (pending != null) {
             return buildDeleteConfirmationTemplate(
                 session = pending,
-                deleting = state.deleting,
-                error = state.deleteError,
                 status = status,
                 onConfirm = ::confirmDelete,
                 onCancel = ::cancelDelete,

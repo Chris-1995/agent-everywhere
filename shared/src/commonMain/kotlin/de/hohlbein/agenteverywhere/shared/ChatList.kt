@@ -58,7 +58,7 @@ fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
     return copy(
         title = session.title.ifBlank { title },
         kind = session.kind,
-        page = session.page,
+        page = session.page ?: page,
         preview = latest?.text ?: preview,
         time = latest?.time ?: time,
     )

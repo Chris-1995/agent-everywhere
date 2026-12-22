@@ -93,7 +93,16 @@ private fun DesktopScreens(
         flow.load()
     }
 
-    val session = openSession
+    val active = openSession
+    val cached = active?.let { state.find(it.id) }
+    val session = if (active != null && cached != null) {
+        active.copy(
+            title = active.title.ifBlank { cached.title },
+            page = active.page ?: cached.page,
+        )
+    } else {
+        active
+    }
     if (session != null) {
         LaunchedEffect(session.id, settings.channel) {
             withContext(Dispatchers.IO) {

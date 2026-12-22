@@ -29,10 +29,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
   is the one shared send path used by `ChatState` and the notification reply service.
   `PhoneSessionsState` (`sessions`, `loading`, `loadError`, `creating`, `createError`,
-  `openedSessionId`) drives the phone list and new-session flow: a successful empty load
-  sets `createDirectly`, `hasNewSessionRow` marks existing-list entries, `startCreate` /
-  `createFailed` / `created` / `openedSessionHandled` cover retry, adding the created
-  session and opening its chat; `commonTest/PhoneSessionsStateTest.kt` covers it.
+  `loaded`, `unreachable`, `pendingDeleteId`) drives the phone list and new-session flow:
+  a fresh install or second device starts with an empty list and no automatic creation
+  (`startCreate` / `createFailed` / `created` cover the explicit New Session retry;
+  `withSession` adds opened, created or Add Existing sessions; `requestDelete` /
+  `cancelDelete` / `deleted` remove only the local entry). A failed first load keeps the
+  known local list, including an empty list, instead of leaving `sessions` null;
+  `commonTest/PhoneSessionsStateTest.kt` covers it.
   `ChatState` (`ChatState.kt`; `historyLimit` defaults to `CHAT_HISTORY_LIMIT = 100`,
   the car passes `CHAT_TURNS = 10`, optional `ChatCacheStore`) and `DecisionState`
   (`DecisionState.kt`) hold the conversation and decision state shared by phone and car
@@ -123,17 +126,18 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `HostValidator` lives in `androidx.car.app.validation`; `createHostValidator()` returns
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
-- Session list: `ListTemplate` with one `ConversationItem` per opencode session from
-  `GET /sessions`, preceded by a selectable `New session` `Row`. Selecting a session pushes
-  `ChatScreen` (or `DecisionScreen` for a decision kind). With an existing list the row
-  creates a session through `createCarSession(client)`, which calls the shared
-  `createSession(title = "", channel = "car", device = "android-auto", agent = "general")`;
-  a blank title stays blank so opencode names it from the conversation. The created session
-  is added to the list and its chat is pushed; returning to the list reloads it so the
-  opencode title appears. A successful load of an empty list creates directly once, like
-  the phone; a creation error shows as a row and keeps the `New session` row usable for a
-  retry. `CarSessionsState.loadFailed` keeps the loaded list and turns a first-load null
-  into an empty list, so a failed first load shows the error row instead of the loading
+- Session list: `ListTemplate` with one `ConversationItem` per session in the device-local
+  chat list (`filesDir/local-chats.json` via `FileChatListStore`), preceded by a selectable
+  `New session` `Row`. A fresh install starts empty and shows only the `New session` row;
+  nothing is created automatically. Selecting a session pushes `ChatScreen` (or
+  `DecisionScreen` for a decision kind). The row creates a session through
+  `createCarSession(client)`, which calls the shared `createSession(title = "", channel =
+  "car", device = "android-auto", agent = "general")`; a blank title stays blank so
+  opencode names it from the conversation. The created session is added to the local list
+  and its chat is pushed; returning to the list reloads it so the opencode title appears.
+  A creation error shows as a row and keeps the `New session` row usable for a retry.
+  `CarSessionsState.loadFailed` keeps the loaded list and turns a first-load null into an
+  empty list, so a failed first load shows the known list/error row instead of the loading
   spinner; `buildSessionListTemplate` shows the load error plus a clickable `Retry` row
   (reload) when the bridge is reachable.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
@@ -177,23 +181,26 @@ Application ID: `de.hohlbein.agenteverywhere`.
   skips the session title row; `ChatTemplateTest` covers blank headers for loading and
   loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
-  (direct create only after an empty successful load, fixed car create values, error
-  rows, retry, created-session dedupe, clearing `unreachable` after a successful create)
-  and `SessionListTemplateTest.kt` covers the row and loading/error states and the pure
-  `sessionSelection` index mapping (status rows, creation error, `New session`, sessions).
-- `SessionsScreen` loads sessions plus histories (`limit = 10`, history limit 5) off the
-  main thread with `CoroutineScope(SupervisorJob() + Dispatchers.IO)` (dependency
-  `kotlinx-coroutines-android:1.9.0`), posts the result on `Dispatchers.Main` and calls
-  `invalidate()`; a fetch error becomes an empty list plus a hint row; the scope is
-  cancelled on `ON_DESTROY`. `CarSessionsState` holds `sessions`, `loaded`, `unreachable`,
-  `error`, `loading`, `creating` and `createError`; `createDirectly` mirrors the phone's
-  empty-list rule (the car screen pushes the chat itself, so it does not track an open id). `ON_START` after the first start reloads the list on
-  returning from chat/decision. Unit test
+  (explicit create, fixed car create values, error rows, retry, created-session dedupe,
+  clearing `unreachable` after a successful create, local `requestDelete`/`cancelDelete`/
+  `deleted`) and `SessionListTemplateTest.kt` covers the row and loading/error states and
+  the pure `sessionSelection` index mapping (status rows, creation error, `New session`,
+  sessions).
+- `SessionsScreen` loads the device-local list plus server sessions and histories
+  (`limit = 10`, history limit 5) off the main thread with `CoroutineScope(SupervisorJob()
+  + Dispatchers.IO)` (dependency `kotlinx-coroutines-android:1.9.0`), keeps the local list
+  in `entries`, serialises every read-modify-save through `listMutex` and bumps
+  `listGeneration` on local create/remove so an in-flight fetch is discarded and re-fetched
+  instead of overwriting the change; it posts the result on `Dispatchers.Main` and calls
+  `invalidate()`. The scope is cancelled on `ON_DESTROY`. `CarSessionsState` holds
+  `sessions`, `loaded`, `unreachable`, `error`, `loading`, `creating`, `createError` and
+  `pendingDelete` (no server-delete loading or error state); `ON_START` after the first
+  start reloads the list on returning from chat/decision. Unit test
   `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
   `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
   android workflow runs shared unit tests with `gradle :shared:testDebugUnitTest --no-daemon`
   and car unit tests with `gradle :car:testDebugUnitTest --no-daemon` after
-  `:app:assembleDebug`. A successful car delete also removes the session's
+  `:app:assembleDebug`. A local `Remove from list` also removes the session's
   `filesDir/chat-cache/<session>.json` through the shared `FileChatCacheStore`.
 - Waiting: the template `setLoading(true)` while sessions or an answer are pending,
   `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
@@ -292,16 +299,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `session-load-timings.txt` to the E2E results directory. The session `LazyColumn` carries
   test tag `sessions_list` so that test can scroll to the last preview row; without the
   scroll a ten-row list does not compose its last row on shorter screens.
-- Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
-  `session_id` extra is present, otherwise the decision page. `PhoneApp` uses
+- Phone sessions and new session (#47, #49): `MainActivity` always shows `PhoneApp`;
+  a `session_id` extra becomes `initialSession`/`openRequest` (no `session_kind` means
+  decision) so `PhoneApp` routes it through `SessionsFlow` like any other open. `PhoneApp` uses
   `SessionsFlow`: it loads `client.sessions(limit = 10)` first and publishes the rows, then
   requests all previews with one aggregate `sessionsWithMessages(limit = 10, historyLimit
   = 5)` call and fills them through `PhoneSessionsState.previewsLoaded` (a failed preview
   request leaves the rows empty, no load error; a reload invalidates earlier preview
-  results by generation). With an empty
-  list it immediately calls `client.createSession(title = "", channel = "phone")` (no
-  title prompt), with existing sessions the first row is `+ New Session`, and selecting a
-  row or a successful creation opens the right screen: a decision-kind session opens
+  results by generation). With an empty device-local list it shows the `+ New Session`
+  row and does not create automatically; the row sits above existing local sessions, and
+  selecting a row, the New Session row or a successful creation opens the right screen: a
+  decision-kind session opens
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
   the title only when it is non-blank (no `(untitled)` placeholder; blank stays an empty
   title, also in the chat header and the shared delete dialog), the kind icon from
@@ -329,8 +337,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `GET /sessions` is in flight and none after. A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
-  An empty list that failed to reload shows `loadError` with Retry for the load, and a
-  reload in progress shows a spinner instead of `Creating session`. A list reload with
+  An empty device-local list still shows the content list with `+ New Session`; a failed
+  reload shows `loadError` with a Retry row above it (an unreachable bridge keeps the
+  offline status with a Retry action), and a reload in progress shows the
+  `Reloading sessions` row. While a create is in flight `Creating session` replaces the
+  list. A list reload with
   existing rows disables the `PullToRefreshBox` overlay indicator and shows one
   `Reloading sessions` row (`sessions_reloading`) in the content column between the
   header (`sessions_header`) and the list, so it cannot cover `+ New Session`; the
@@ -449,16 +460,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   shared car helper with the session kind; tapping it launches `MainActivity` with
   `session_id`, `session_title` and `session_kind`, which opens
   `PhoneApp(initialSession = ...)` directly in the chat or decision screen, and
-  `onNewIntent` updates an already running activity. A `session_id` without kind keeps
-  the old direct decision route. Notification replies use the same
-  `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
-  the notification.
-- Phone delete feedback (#83): the pull-to-refresh overlay indicator is disabled (#71)
-  and reloads show the content `Reloading sessions` row, so an automatic post-delete
-  reload cannot show a pull-to-refresh spinner. Confirming delete shows `Deleting…`
-  (`session_deleting_<id>`) on the affected row while `deletingSessionId` is set and
-  hides its overflow menu; other rows' menus stay disabled. Covered by the phone E2E
-  delete/pull tests (gated delete and list latches, plus a fast pull).
+  `onNewIntent` updates an already running activity. A `session_id` without kind opens
+  through `PhoneApp` as a decision session, so it is added to the local list like any
+  other open. Notification replies use the same `NotificationReplyService` and
+  `sendReply` path as the car, and mark-as-read cancels the notification.
+- Phone local removal (#83, #113, #116): the pull-to-refresh overlay indicator is
+  disabled (#71) and reloads show the content `Reloading sessions` row. Each row overflow
+  opens `Remove from list` (test tag `session_remove_<id>`); confirming
+  `AeDeleteSessionDialog` removes only the device-local entry and its chat cache, never
+  the server session and no DELETE request. Covered by the phone E2E remove-from-list
+  and reload tests plus a fast pull.
 - `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
   `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
   label/hint, marks the option whose id equals `question.recommended` with `Recommended`,
@@ -470,35 +481,34 @@ Application ID: `de.hohlbein.agenteverywhere`.
   to `Closed`, other failures to `Failed("Could not load the card")` or `Open.error`.
   `app` declares `kotlinx-coroutines-android:1.9.0` directly.
 
-## Session delete (#51)
+## Session delete (#51; local-list switch #113, #116)
 
-- `BridgeClient.deleteSession(sessionId): Boolean` calls `DELETE /sessions/<id>`; `HttpBridgeClient`
-  returns `true` on 2xx, `false` on 404 (already gone), maps other non-2xx to
-  `BridgeResponseException` and transport failures to `IOException`.
-- Phone: `PhoneSessionsState` holds `pendingDeleteId` / `deletingSessionId` / `deleteError`
-  (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
-  has an overflow icon button (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that
-  opens a `DropdownMenu` with the red `Delete` item (test tag `session_delete_<id>`); tapping it
-  opens `AeDeleteSessionDialog` in `AeDeleteDialog.kt` (test tag `delete_dialog`) before
-  the call (#70, #82). It is a `BasicAlertDialog` around its own `Surface`, styled from
-  `AeDeleteDialogStyle`: `Radius.Large` shape, `surfaceRaised` container, no tonal
-  elevation, `Space4` horizontal window inset and `widthIn(max = 480.dp)`, `Space6`
-  content padding, title/body in the title/body type styles and `ink`/`inkMuted`, and
-  one full-width action row with `OutlinedButton` Cancel (test tag `delete_cancel`) and
-  a `dangerSoft`/`danger` Button Delete (test tag `delete_confirm`) at `Space3` gap.
-  Title and body carry tags `delete_title` and `delete_body`. That replaces the default
-  Material3 full-radius dialog that clipped the leading title letter. After success the
-  row is removed and the list reloads, so deleting the only session triggers the existing
-  empty-list create rule. A reload requested while a load is in flight is queued and the
-  in-flight response is discarded as stale, so a deleted row cannot come back; both
-  `startLoad` and `loaded` clear a stale `deleteError`.
-- Car: each `ConversationItem` gets one `Delete` action (trash icon `ic_delete`, danger tint)
-  that opens `buildDeleteConfirmationTemplate` (`Delete` / `Cancel` rows, optional error row,
-  loading while deleting); `CarSessionsState` holds `pendingDelete` / `deleting` /
-  `deleteError`. Confirming deletes through the client, clears the confirmation and reloads
-  the list (empty list creates directly as before). Deleting a decision-kind session goes
-  through the same confirmation. The car reload queues a fetch requested while one is in
-  flight and discards the stale response; `loadStarted` / `loaded` clear `deleteError`.
+- `BridgeClient.deleteSession(sessionId): Boolean` / `HttpBridgeClient` still map
+  `DELETE /sessions/<id>` (2xx true, 404 false, other non-2xx `BridgeResponseException`,
+  transport failures `IOException`), but no app flow or screen calls it: server sessions
+  are never deleted from the app.
+- Phone: `PhoneSessionsState` holds only `pendingDeleteId` (`requestDelete`,
+  `cancelDelete`, `deleted`). Each session row has an overflow icon button
+  (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that opens a `DropdownMenu`
+  with `Remove from list` (test tag `session_remove_<id>`); tapping it opens
+  `AeDeleteSessionDialog` in `AeDeleteDialog.kt` (test tag `delete_dialog`) asking
+  `Remove from list?` with Cancel/Remove (#70, #82). It is a `BasicAlertDialog` around its
+  own `Surface`, styled from `AeDeleteDialogStyle`: `Radius.Large` shape, `surfaceRaised`
+  container, no tonal elevation, `Space4` horizontal window inset and `widthIn(max =
+  480.dp)`, `Space6` content padding, title/body in the title/body type styles and
+  `ink`/`inkMuted`, and one full-width action row with `OutlinedButton` Cancel (test tag
+  `delete_cancel`) and a `dangerSoft`/`danger` Button Remove (test tag `delete_confirm`)
+  at `Space3` gap. Title and body carry tags `delete_title` and `delete_body`. Confirming
+  calls `removeFromList`: only the local entry and the session's chat cache are removed,
+  and the reload/refresh cannot bring the row back because `SessionsFlow` serialises list
+  read-modify-save and bumps its list generation on remove.
+- Car: each `ConversationItem` gets one `Remove` action (trash icon `ic_delete`, danger
+  tint) that opens `buildDeleteConfirmationTemplate` (`Remove from list?` header, optional
+  session title row, status rows, `Remove` / `Cancel` rows). `CarSessionsState` holds only
+  `pendingDelete`; `deleted(sessionId)` removes the row locally and `SessionsScreen`
+  persists `withoutSession` under `listMutex` with a `listGeneration` bump, then removes
+  the chat cache. There is no delete loading template, no delete error state and no client
+  delete call.
 
 ## Desktop (Compose Desktop)
 
@@ -517,18 +527,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
   `desktop` passes `vpnConnected = true`. The shared screens use the shared design
   tokens, session/status vector icons and chat/decision state.
-- Shared flows in `commonMain`: `SessionsFlow` owns load (sessions first, then parallel
-  histories with the load generation discarding stale responses, plus the queued-reload
-  stale-response loop), create (empty-list direct create with channel/device) and
-  delete confirmation for both phone and desktop; `DecisionPageFlow` owns card load,
-  selection and send, including reachability and failed-send recovery.
-  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths,
-  including sessions visible before gated histories finish and failed histories.
-- The desktop app has the session list (new session, preview, kind icon, reload,
-  delete confirmation, empty-list direct create), chat (history, send, waiting spinner,
-  errors, ready to retry a failed send), decision page (questions, options, hints,
-  recommended marker, Send and Send and end), bridge status indicators and a settings
-  screen. No speech pipeline yet (mic/camera/gestures later, `notebook` channel).
+- Shared flows in `commonMain`: `SessionsFlow` owns the device-local list load (server
+  list then aggregate previews, generations discarding stale responses, queued reloads
+  and mutations serialised on `ioDispatcher` under a `Mutex`), explicit create
+  (channel/device) and local removal confirmation for both phone and desktop;
+  `DecisionPageFlow` owns card load, selection and send, including reachability and
+  failed-send recovery. `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest`
+  cover both paths, including fresh installs, local add/remove, metadata cache, sessions
+  visible before gated histories finish and failed histories.
+- The desktop app has the device-local session list (new session, preview, kind icon,
+  reload, Remove from list confirmation), chat (history, send, waiting spinner, errors,
+  ready to retry a failed send), decision page (questions, options, hints, recommended
+  marker, Send and Send and end), bridge status indicators and a settings screen. No
+  speech pipeline yet (mic/camera/gestures later, `notebook` channel).
 - Settings: bridge URL and channel (`notebook` default, `phone`, `car`) persist to
   `$XDG_CONFIG_HOME/agent-everywhere/desktop.properties` (fallback
   `~/.config/agent-everywhere/desktop.properties`); blank URL, a URL without an
@@ -565,18 +576,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the VPN status in E2E status-pill checks; it reaches sessions, chat and decision
   (including a direct `session_id` decision page).
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  `sessions_list`, session rows and delete, delete confirmation (`delete_dialog`,
-  `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`), status icons
+  `sessions_list`, session rows, `session_menu_<id>`, `session_remove_<id>` and local
+  removal confirmation (`delete_dialog`, `delete_title`, `delete_body`, `delete_cancel`,
+  `delete_confirm`), status icons
   (`status_bridge`, `status_vpn`), chat input/send/back and decision options/buttons.
   The E2E tests cover list/chat/reply, initial load showing one indeterminate spinner
   with the header and `VPN offline` status pill visible (with a `sessionListGate` on
   `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh gesture showing the
   `sessions_reloading` row while its `GET /sessions` is in flight, composer short and
   long multi-line paste with cursor placement, markdown preview/chat, waiting and failed
-  send, decision selection/end, delete cancel/confirm, the delete dialog at 1.5x
-  accessibility font scale, the delete row's `Deleting…` state and the content reload
-  row after the delete (gated `FakeBridgeServer` delete/list latches) with a deliberate
-  pull gesture showing the same content row, empty-list creation, list error/retry,
+  send, decision selection/end, remove-from-list cancel/confirm (server session kept,
+  no DELETE request), the remove dialog at 1.5x accessibility font scale, the content
+  reload row after removal (gated list latch and fast pull), empty-list creation,
+  list error/retry,
   reload indicator bounds and status-pill separation (exactly one progress node between
   header and `+ New Session`), bridge offline without a reload indicator, a gated
   history that keeps the header and rows visible before previews arrive,
@@ -721,17 +733,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - `SessionsFlow` takes `localList: ChatListStore`; `load()` fetches the server list and
   shows only sessions whose ids are in the local list (local entries missing from the
   server list keep their cached metadata), refreshes cached title/preview/time from list
-  and preview responses, and on a failed load falls back to cached local sessions.
-  `open(session)` and `addExisting(session)` add a session and open it in one step;
-  `create()` adds the new session; `removeFromList(sessionId)` and
-  `requestDelete`/`confirmDelete` remove only the local entry (and its chat cache) and
-  never call `BridgeClient.deleteSession`. No automatic create on an empty list
-  (`createDirectly` is gone); fresh install shows the loaded empty list with New Session.
+  and preview responses, and on a failed load falls back to the cached local list
+  (including an empty list, so a fresh install/offline still shows New Session plus the
+  offline status/Retry action). `open(session)` and `addExisting(session)` add a session
+  and open it in one step; `create()` adds the new session; `removeFromList(sessionId)`
+  and `requestDelete`/`confirmDelete` remove only the local entry (and its chat cache)
+  and never call `BridgeClient.deleteSession`. Every local read-modify-save runs on
+  `ioDispatcher` under a `Mutex` and bumps a list generation; in-flight list fetches and
+  mutations are serialised so open/create/remove cannot be overwritten, and previews
+  merge into the current store (a late response keeps newly added rows). A fresh load
+  with an unreachable bridge still keeps the known local list (empty on a fresh install)
+  and the screen shows New Session plus Retry; a cached page URL is kept when an update
+  has none. No automatic create on an empty list. `ChatListEntry.updatedFrom`,
+  `PhoneSessionsState.withSession` and `previewsLoaded` keep a cached page URL when an
+  update has none.
 - Phone/desktop `AeSessionsScreen` keeps the overflow action as `Remove from list`
   (tag `session_remove_<id>`) with a local-removal confirmation dialog (`Remove from
-  list?`, button `Remove`); the old server-delete dialog text and server-delete path are
-  gone. Car uses the same store and shared helpers, keeps local deletion (no server
-  delete) and shows a New session row on an empty loaded list. Car reload invalidates an
+  list?`, button `Remove`); the app never calls the server-delete path. Car uses the
+  same store and shared helpers, keeps local deletion (no server delete) and shows a New
+  session row on an empty loaded list. Car reload invalidates an
   in-flight fetch with a list generation bumped by create and remove, and serializes list
   read-modify-save through a `Mutex`, so a fetch cannot overwrite a local change made
   while it ran. A legacy `session_id`-only deep link (no `session_kind`) opens through

@@ -184,60 +184,31 @@ class CarSessionsStateTest {
     }
 
     @Test
-    fun deleteNeedsConfirmationBeforeStarting() {
+    fun deleteNeedsConfirmationAndCanBeCancelled() {
         val loaded = CarSessionsState().loadStarted().loaded(listOf(existing))
 
         val requested = loaded.requestDelete(existing)
         assertEquals(existing, requested.pendingDelete)
-        assertFalse(requested.deleting)
         assertEquals(listOf("ses_one"), requested.sessions!!.map { it.id })
 
         val cancelled = requested.cancelDelete()
         assertNull(cancelled.pendingDelete)
-        assertNull(cancelled.deleteError)
-
-        val deleting = requested.startDelete()
-        assertTrue(deleting.deleting)
-        assertEquals(existing, deleting.pendingDelete)
-        assertFalse(deleting.unreachable)
     }
 
     @Test
     fun deletedSessionIsRemovedAndConfirmationClosed() {
         val state = CarSessionsState().loadStarted().loaded(listOf(existing))
             .requestDelete(existing)
-            .startDelete()
             .deleted(existing.id)
 
         assertEquals(emptyList<Session>(), state.sessions)
         assertNull(state.pendingDelete)
-        assertFalse(state.deleting)
-        assertNull(state.deleteError)
-    }
-
-    @Test
-    fun deleteFailureKeepsTheSessionAndShowsTheError() {
-        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
-            .requestDelete(existing)
-            .startDelete()
-            .deleteFailed("model unavailable")
-
-        assertEquals(listOf("ses_one"), state.sessions!!.map { it.id })
-        assertEquals(existing, state.pendingDelete)
-        assertFalse(state.deleting)
-        assertEquals("model unavailable", state.deleteError)
-        assertFalse(state.unreachable)
-
-        val unreachable = state.startDelete().deleteFailed("timeout", unreachable = true)
-        assertTrue(unreachable.unreachable)
-        assertNull(unreachable.deleteError)
     }
 
     @Test
     fun deletingTheOnlySessionLeavesAnEmptyLoadedList() {
         val state = CarSessionsState().loadStarted().loaded(listOf(existing))
             .requestDelete(existing)
-            .startDelete()
             .deleted(existing.id)
             .loadStarted()
             .loaded(emptyList())
@@ -245,20 +216,5 @@ class CarSessionsStateTest {
         assertEquals(emptyList<Session>(), state.sessions)
         assertTrue(state.loaded)
         assertFalse(state.loading)
-    }
-
-    @Test
-    fun reloadClearsAStaleDeleteError() {
-        val failed = CarSessionsState().loadStarted().loaded(listOf(existing))
-            .requestDelete(existing)
-            .startDelete()
-            .deleteFailed("model unavailable")
-        assertEquals("model unavailable", failed.deleteError)
-
-        val reloading = failed.loadStarted()
-        assertNull(reloading.deleteError)
-
-        val reloaded = failed.loaded(listOf(existing))
-        assertNull(reloaded.deleteError)
     }
 }

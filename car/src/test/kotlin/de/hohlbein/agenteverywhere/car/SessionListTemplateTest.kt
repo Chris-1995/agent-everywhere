@@ -58,17 +58,16 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun deleteConfirmationShowsErrorAndStatusRows() {
+    fun deleteConfirmationShowsStatusRows() {
         val status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true)
         val template = buildDeleteConfirmationTemplate(
             session = Session("ses_one", "Nightly run"),
-            error = "model unavailable",
             status = status,
         )
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
 
         assertEquals(
-            listOf("Bridge offline", "Nightly run", "model unavailable", "Remove", "Cancel"),
+            listOf("Bridge offline", "Nightly run", "Remove", "Cancel"),
             titles,
         )
     }
@@ -79,16 +78,6 @@ class SessionListTemplateTest {
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
 
         assertEquals(listOf("Remove", "Cancel"), titles)
-    }
-
-    @Test
-    fun deletingShowsTheLoadingState() {
-        val template = buildDeleteConfirmationTemplate(
-            session = Session("ses_one", "Nightly run"),
-            deleting = true,
-        )
-
-        assertTrue(template.isLoading)
     }
 
     @Test

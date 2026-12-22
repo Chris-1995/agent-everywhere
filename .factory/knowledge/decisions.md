@@ -109,13 +109,14 @@ recognition, no cached answers.
   `unreachable`/`loaded` flags and `shouldReloadOnVpnReconnect` live in shared code; shared
   tests cover both state classes and the reconnect rule.
 
-- Car new session (#50, 2026-12-19): the car session list shows a selectable `New session`
-  row at the top; a successful empty load creates directly once like the phone. Creation
-  goes through the shared `createSession(title = "", channel = "car", device = "android-auto",
-  agent = "general")`; the blank title lets opencode name the session from the context, and
-  the new chat opens immediately while the session is added to the list. Creation errors
-  appear as a row and keep the list and retry row usable; the existing loading, error and
-  connection-status rows stay. Pure `CarSessionsState` plus template tests cover the flow.
+- Car new session (#50, 2026-12-19; local-list switch #113/#116): the car session list
+  shows a selectable `New session` row at the top and no longer creates automatically on
+  an empty list. Creation goes through the shared `createSession(title = "", channel =
+  "car", device = "android-auto", agent = "general")`; the blank title lets opencode name
+  the session from the context, and the new chat opens immediately while the session is
+  added to the device-local list. Creation errors appear as a row and keep the list and
+  retry row usable; the existing loading, error and connection-status rows stay. Pure
+  `CarSessionsState` plus template tests cover the flow.
 
 - Phone connection status (#48, 2026-12-19): `VpnWatcher` and the `ic_status_*`
   drawables moved into `shared/androidMain` (`StatusIcons.kt`, `statusTone` in
@@ -128,22 +129,26 @@ recognition, no cached answers.
   flags without replaying a failed send or decision; a retry shows checking while the
   load runs, and a decision card reload keeps the user's pending selections.
 
-- Session delete (#51, 2026-12-19): phone row delete and car `ConversationItem` action both
-  ask for confirmation first, including for sessions with an open decision card; the client
-  maps 404 to `false` (already gone) and other non-2xx to `BridgeResponseException`. After a
-  successful delete the list reloads and the existing empty-list rule creates a new session
-  when none is left. A reload requested during an in-flight load is queued, discards the
-  stale response and fetches again, so a deleted row cannot reappear; load start and list
-  completion clear any stale `deleteError`. No bulk delete, no undo.
+- Session delete (#51, 2026-12-19; superseded by local list #113/#116): phone row removal
+  and car `ConversationItem` action both ask for confirmation first, including for sessions
+  with an open decision card. Removal is local only: only the device-local list entry and
+  its chat cache are removed, the server session is never deleted from the app (no DELETE
+  call), and no new session is created automatically when the list becomes empty. A reload
+  requested during an in-flight load is queued and the stale response is discarded, and
+  local list mutations are serialised with a generation bump so a removed row cannot
+  reappear. The low-level `BridgeClient.deleteSession` mapping (2xx/404/error) remains
+  unused by app flows. No bulk delete, no undo.
 
-- Phone session list (#49, 2026-12-19): the phone list mirrors the car load
-  (`sessionsWithMessages(limit = 10, historyLimit = 5)`), keeps the bridge's newest-first
-  order, shows the shared kind icon and a latest-message preview per row, reloads on
-  return and by pull-to-refresh, and routes a decision-kind session to the existing
-  decision page (with back to the list) while other sessions open the chat; the
-  `session_id` intent extra still opens the decision page directly. An empty list still
-  goes straight to the create flow, and an unreachable bridge stays a `Bridge offline`
-  status without an error row.
+- Phone session list (#49, 2026-12-19; local-list switch #113/#116): the phone list loads
+  the device-local session ids and refreshes their metadata from the server (list first,
+  then aggregate previews `sessionsWithMessages(limit = 10, historyLimit = 5)`), shows the
+  shared kind icon and a latest-message preview per row, reloads on return and by
+  pull-to-refresh, and routes a decision-kind session to the decision page (with back to
+  the list) while other sessions open the chat; a `session_id` intent extra routes through
+  `PhoneApp` as a decision session and adds it to the local list. A fresh install starts
+  with an empty local list and shows the `+ New Session` row without auto-creating; an
+  unreachable bridge keeps the known local list (even empty, with `+ New Session`) and the
+  `Bridge offline` status with a Retry action, without an error row.
 
 - Phone initial load (#81, 2026-12-19): the initial load shows only the centered content
   spinner (`sessions_loading`) while the header and connection status stay visible. The
@@ -218,12 +223,11 @@ recognition, no cached answers.
   projects remain listable and openable. Covered by Python tests for the create payload,
   the environment override, cross-project listing and the service unit config.
 
-- Phone delete feedback (#83, 2026-12-20): the pull-to-refresh overlay indicator is
-  disabled (#71) and reloads show the content `Reloading sessions` row, so an automatic
-  post-delete reload cannot show a pull-to-refresh spinner. Confirming delete shows
-  `Deleting…` on the affected row while the delete runs and hides its overflow menu;
-  other rows' menus stay disabled. Kept separate from #71 (indicator placement and status
-  pill separation).
+- Phone local removal feedback (#83, 2026-12-20; #113/#116): the pull-to-refresh overlay
+  indicator is disabled (#71) and reloads show the content `Reloading sessions` row. The
+  row overflow opens `Remove from list`; confirming removes only the local entry and its
+  chat cache, with no server DELETE and no deleting-row state. Kept separate from #71
+  (indicator placement and status pill separation).
 
 - Phone session titles (#75, 2026-12-20): phone session rows and the chat header show no
   title at all while the title is blank, and shared dialogs/notifications never substitute

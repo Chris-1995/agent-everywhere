@@ -105,6 +105,26 @@ class ChatListTest {
     }
 
     @Test
+    fun updatesWithoutAPageKeepTheCachedPage() {
+        val cached = ChatListEntry(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            page = "https://example.test/page",
+        )
+
+        val refreshed = listOf(cached).refreshFrom(listOf(Session("ses_one", "Renamed"))).single()
+        assertEquals("https://example.test/page", refreshed.page)
+
+        val updated = listOf(cached).withSession(Session("ses_one", "Renamed")).single()
+        assertEquals("https://example.test/page", updated.page)
+
+        val newPage = listOf(cached)
+            .refreshFrom(listOf(Session("ses_one", "Renamed", page = "https://example.test/new")))
+            .single()
+        assertEquals("https://example.test/new", newPage.page)
+    }
+
+    @Test
     fun toSessionsFallsBackToTheCachedPreview() {
         val entries = listOf(ChatListEntry("ses_one", "Nightly run", "Cached preview", 5))
 

@@ -71,7 +71,16 @@ fun PhoneApp(
         initialSession?.let { flow.open(it) }
     }
 
-    val session = openSession
+    val active = openSession
+    val cached = active?.let { state.find(it.id) }
+    val session = if (active != null && cached != null) {
+        active.copy(
+            title = active.title.ifBlank { cached.title },
+            page = active.page ?: cached.page,
+        )
+    } else {
+        active
+    }
     if (session != null) {
         val backToList = {
             openSession = null

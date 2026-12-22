@@ -18,9 +18,9 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   allows cleartext traffic for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
   language: `sessions_header`, `sessions_reloading`, `new_session`, `sessions_list`,
-  `session_row_<id>`, `session_menu_<id>`, `session_delete_<id>`,
-  `session_deleting_<id>`, `delete_dialog`, `delete_title`, `delete_body`,
-  `delete_cancel`, `delete_confirm`, `sessions_loading`, `status_bridge`, `status_vpn`,
+  `session_row_<id>`, `session_menu_<id>`, `session_remove_<id>`, `delete_dialog`,
+  `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`, `sessions_loading`,
+  `status_bridge`, `status_vpn`,
   `chat_back`, `chat_input`, `chat_send`, `markdown_code`, `markdown_table`,
   `link_chooser`, `link_chooser_browser`, `link_chooser_in_app`, `decision_back`,
   `decision_option_<question>_<option>`, `decision_send`, `decision_send_end`.
@@ -57,14 +57,14 @@ Cases in `PhoneE2ETest`:
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows waiting state; an HTTP 503 restores the failed draft and shows the error |
 | `chat_streamsPartialAnswer_beforeTurnEnds` | Pending turn shows the growing partial text, then the final answer replaces it once with the user message and no duplicate preview |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
-| `delete_asksFirst_andRemovesOnlyConfirmedSession` | Open the delete dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only that session, sends DELETE) |
-| `delete_showsDeletingRow_andReloadUsesTheContentRow` | Gate the delete and the reload with fake-bridge latches: the affected row shows `Deleting…` while no reload row is visible, the post-delete reload shows the `sessions_reloading` content row, the deleted row disappears, and returning to the list shows the same content row |
+| `removeFromList_asksFirst_andRemovesOnlyLocalEntry` | Open the Remove from list dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only the local entry, server session stays, no DELETE request) |
+| `removedSessionStaysGoneAfterReload_andServerKeepsIt` | Confirm local removal, return from a chat to reload the list while the server still lists the session: the row stays gone, the server keeps it and no DELETE is sent |
 | `pullDown_refreshesAndShowsTheContentIndicator` | An explicit pull shows the `sessions_reloading` content row while the list fetch is gated, loads the new row, clears the row, and a second fast pull finishes without leaving it visible |
-| `deleteDialog_fitsLargerAccessibilityFontScale` | Delete dialog at a 1.5x system font scale: title and body wrap inside the surface padding, both actions stay visible, and the previous scale is restored and verified |
-| `emptyList_createsPhoneSession_andOpensChat` | Empty list posts a phone session with blank title, opens its chat without a placeholder title, then shows the content title after the first message |
+| `deleteDialog_fitsLargerAccessibilityFontScale` | Remove-from-list dialog at a 1.5x system font scale: title and body wrap inside the surface padding, both actions stay visible, and the previous scale is restored and verified |
+| `emptyList_createsPhoneSession_andOpensChat` | A fresh install's empty local list shows `+ New Session` without creating automatically; tapping it posts a phone session with blank title, opens its chat without a placeholder title, then shows the content title after the first message |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `reload_usesContentIndicator_andKeepsStatusPillDistinct` | A held list reload shows the in-content `Reloading sessions` row below the header and above `+ New Session`; exactly one progress indicator sits between them and intersects neither, alongside the amber `Bridge checking` pill |
-| `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge shows the `Bridge offline` pill and Retry without any reload indicator |
+| `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge with an empty local list shows the `Bridge offline` pill, the empty list with `+ New Session` and Retry without any reload indicator |
 | `statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision` | Connected session list, chat and decision screens show both status icons without state labels and capture screenshots |
 | `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
@@ -73,7 +73,7 @@ Cases in `PhoneE2ETest`:
 | `cachedLongChat_reopensAtNewestMessage_andShowsNewTail` | A long cached chat (more messages than fit on screen) reopens scrolled to the newest message and appends a new tail visibly without duplicates |
 | `slowHistory_showsHeaderAndRowsBeforePreviews` | With history requests blocked the header and rows show `No messages yet`, then the preview fills in when history returns |
 
-The delete dialog checks assert the shape and spacing tokens from the design system
+The remove-from-list dialog checks assert the shape and spacing tokens from the design system
 (`AeDeleteDialogStyle.shape`, `aeShapes().extraLarge`, and the dialog's `Space6` padding,
 `Space4` inset and `Space3` button gap) directly, measure title, body and action bounds
 against the dialog Surface (not the outer window padding), and check that the text layout
@@ -136,7 +136,7 @@ Checked manually:
 - session list loading, row previews and kind icons;
 - opening a chat and returning;
 - decision card rendering, selecting and sending an option;
-- delete confirmation with Cancel and Delete;
+- remove-from-list confirmation with Cancel and Remove;
 - status bar, keyboard/IME and dark-theme rendering in those states.
 
 Findings from that pass:
