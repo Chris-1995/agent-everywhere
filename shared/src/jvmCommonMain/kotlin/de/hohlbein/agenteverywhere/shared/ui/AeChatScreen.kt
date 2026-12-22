@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +31,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +78,7 @@ import de.hohlbein.agenteverywhere.shared.restoreFailedSend
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AeChatScreen(
     session: Session,
@@ -296,44 +299,66 @@ fun AeChatScreen(
                         CircularProgressIndicator()
                     }
                 } else {
-                    LazyColumn(
+                    PullToRefreshBox(
+                        isRefreshing = ui.loadingOlder,
+                        onRefresh = {
+                            scope.launch {
+                                revision++
+                                state.loadOlder()
+                                revision++
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        state = listState,
-                        reverseLayout = true,
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                     ) {
-                        if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {
-                            item {
-                                Text(
-                                    "No messages yet",
-                                    style = AeTheme.type.body,
-                                    color = AeTheme.colors.inkMuted,
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            state = listState,
+                            reverseLayout = true,
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                        ) {
+                            if (ui.messages.isEmpty() && !ui.waiting && !ui.bridgeOffline) {
+                                item {
+                                    Text(
+                                        "No messages yet",
+                                        style = AeTheme.type.body,
+                                        color = AeTheme.colors.inkMuted,
+                                    )
+                                }
+                            }
+                            if (ui.activity != ActivityState.None) {
+                                item { AeActivityBox(ui.activity) }
+                            }
+                            items(
+                                items = ui.messages.withIndex().toList().asReversed(),
+                                key = { it.index },
+                            ) { entry ->
+                                val message = entry.value
+                                val stateKey = messageControlStateKey(entry.index, message)
+                                val controlState = controlStates[stateKey] ?: MarkdownControlState()
+                                AeMessageRow(
+                                    message = message,
+                                    kind = session.kind,
+                                    onLinkClick = { url -> pendingLink = url },
+                                    controlState = controlState,
+                                    imageCache = imageCache,
+                                    onControlEvent = { event ->
+                                        val current = controlStates[stateKey] ?: MarkdownControlState()
+                                        val updated = current.apply(event)
+                                        controlStates[stateKey] = updated
+                                        handleControlEvent(event, message, updated)
+                                    },
                                 )
                             }
-                        }
-                        if (ui.activity != ActivityState.None) {
-                            item { AeActivityBox(ui.activity) }
-                        }
-                        items(
-                            items = ui.messages.withIndex().toList().asReversed(),
-                            key = { it.index },
-                        ) { entry ->
-                            val message = entry.value
-                            val stateKey = messageControlStateKey(entry.index, message)
-                            val controlState = controlStates[stateKey] ?: MarkdownControlState()
-                            AeMessageRow(
-                                message = message,
-                                kind = session.kind,
-                                onLinkClick = { url -> pendingLink = url },
-                                controlState = controlState,
-                                imageCache = imageCache,
-                                onControlEvent = { event ->
-                                    val current = controlStates[stateKey] ?: MarkdownControlState()
-                                    val updated = current.apply(event)
-                                    controlStates[stateKey] = updated
-                                    handleControlEvent(event, message, updated)
-                                },
-                            )
+                            if (ui.messages.isNotEmpty() && !ui.hasMoreOlder && !ui.loadingOlder) {
+                                item(key = "chat_start_of_session") {
+                                    Text(
+                                        "Start of session",
+                                        modifier = Modifier.fillMaxWidth().testTag("chat_start_of_session"),
+                                        style = AeTheme.type.caption,
+                                        color = AeTheme.colors.inkMuted,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

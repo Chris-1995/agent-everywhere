@@ -7,6 +7,9 @@ import kotlinx.coroutines.withContext
 
 const val CHAT_TURNS = 10
 
+/** Visible messages requested per older page. */
+const val CHAT_OLDER_PAGE = 20
+
 /** Messages loaded and kept per chat; the cache keeps all of them, not only the visible tail. */
 const val CHAT_HISTORY_LIMIT = 100
 
@@ -35,6 +38,13 @@ class ChatState(
         private set
     var reloading: Boolean = false
         private set
+    var loadingOlder: Boolean = false
+        private set
+    var hasMoreOlder: Boolean = false
+        private set
+    private var olderNext: String? = null
+    private var olderCursorKnown: Boolean = false
+    private var olderExhausted: Boolean = false
     private var historyHash: String? = null
     var partialAnswer: String = ""
         private set
@@ -53,6 +63,8 @@ class ChatState(
             messages = cached.messages.filter { it.text.isNotBlank() }
             historyHash = cached.hash
             loaded = true
+            hasMoreOlder = messages.orEmpty().size >= historyLimit
+            olderExhausted = !hasMoreOlder
         }
     }
 
@@ -74,6 +86,12 @@ class ChatState(
                 else -> messages ?: emptyList()
             }
             update.hash?.let { historyHash = it }
+            if (!olderExhausted) {
+                hasMoreOlder = messages.orEmpty().size >= historyLimit
+                if (!hasMoreOlder) olderExhausted = true
+            }
+            olderNext = null
+            olderCursorKnown = false
             error = null
             unreachable = false
             loaded = true
@@ -88,6 +106,65 @@ class ChatState(
             withContext(ioDispatcher) { saveCache() }
         } else if (!waiting) {
             applyPending(null)
+        }
+    }
+
+    /** Loads the next older page, prepends it without duplicates, and saves the cache. */
+    suspend fun loadOlder(): Boolean {
+        if (loadingOlder || !hasMoreOlder || messages == null) return false
+        loadingOlder = true
+        val current = messages.orEmpty()
+        val result = withContext(ioDispatcher) {
+            runCatching { fetchOlder(current) }
+        }
+        result.onSuccess { page ->
+            if (page == null) {
+                hasMoreOlder = false
+                olderExhausted = true
+                olderNext = null
+                olderCursorKnown = false
+            } else {
+                messages = mergeOlderMessages(current, page.messages)
+                olderNext = page.next
+                olderCursorKnown = true
+                hasMoreOlder = page.hasMore && page.next != null
+                if (!hasMoreOlder) olderExhausted = true
+            }
+            error = null
+            unreachable = false
+        }.onFailure {
+            error = it.message ?: FALLBACK_ERROR
+            unreachable = it.isBridgeUnreachable()
+        }
+        loadingOlder = false
+        if (result.isSuccess) {
+            withContext(ioDispatcher) { saveCache() }
+        }
+        return result.isSuccess
+    }
+
+    /**
+     * Walks from the known cursor (or from the newest page when the cursor is unknown)
+     * until at least one message older than [current] appears. Raw pages can overlap
+     * across calls, so the bridge pages are accumulated and deduplicated by the merge.
+     */
+    private fun fetchOlder(current: List<Message>): HistoryPage? {
+        var cursor = if (olderCursorKnown) olderNext else null
+        val accumulated = mutableListOf<Message>()
+        val seenCursors = mutableSetOf<String>()
+        while (true) {
+            val page = client.historyPage(sessionId, cursor, CHAT_OLDER_PAGE) ?: return null
+            accumulated.addAll(0, page.messages)
+            val hasMore = page.hasMore && page.next != null
+            val merged = mergeOlderMessages(current, accumulated)
+            if (merged.size > current.size || !hasMore) {
+                return HistoryPage(accumulated, page.next, hasMore)
+            }
+            val next = page.next ?: return HistoryPage(accumulated, null, false)
+            if (next == cursor || !seenCursors.add(next)) {
+                return HistoryPage(accumulated, next, false)
+            }
+            cursor = next
         }
     }
 

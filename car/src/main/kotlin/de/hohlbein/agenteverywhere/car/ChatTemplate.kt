@@ -34,12 +34,22 @@ fun buildChatTemplate(
     context: Context? = null,
     status: ConnectionStatus = ConnectionStatus(),
     activity: ActivityState = ActivityState.None,
+    hasMoreOlder: Boolean = false,
+    onLoadOlder: () -> Unit = {},
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
     val turns = recentMessages(messages).map(::carMessage)
     val list = ItemList.Builder()
     statusRows(status).forEach { list.addItem(it) }
+    if (hasMoreOlder) {
+        list.addItem(
+            Row.Builder()
+                .setTitle("Load older messages")
+                .setOnClickListener { onLoadOlder() }
+                .build(),
+        )
+    }
     list.addItem(
         conversationItem(
             sessionId,

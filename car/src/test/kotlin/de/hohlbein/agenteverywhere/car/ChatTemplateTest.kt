@@ -142,4 +142,19 @@ class ChatTemplateTest {
 
         assertEquals(listOf("  Any failures? "), received)
     }
+
+    @Test
+    fun showsLoadOlderMessagesRowAtTheTop() {
+        val template = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = listOf(Message("user", "Hello", 1)),
+            hasMoreOlder = true,
+            onLoadOlder = {},
+        )
+
+        val items = template.singleList!!.items
+        assertEquals("Load older messages", (items.first() as Row).title.toString())
+        assertTrue(items.last() is ConversationItem)
+    }
 }

@@ -351,6 +351,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   from the reload spinner. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
+- Older messages (#141, decisions #112/#114): `ChatState.loadOlder()` calls
+  `BridgeClient.historyPage(sessionId, before, limit = CHAT_OLDER_PAGE = 20)`
+  (`HttpBridgeClient` requests `/sessions/<id>/history?limit=N&before=<encoded cursor>`
+  and parses `messages`/`next`/`has_more`; a legacy response yields no next page).
+  When the cursor is unknown (first pull or after a reload) it walks from the newest
+  page through `next` until messages older than the loaded window appear; raw pages can
+  overlap across calls, so `mergeOlderMessages` prepends oldest-first and drops duplicates
+  by the role|time key with existing entries authoritative and blanks filtered. Loaded
+  older pages are saved in the same `ChatCache` with the history hash unchanged;
+  `hasMoreOlder` starts true only when the loaded window reaches `historyLimit` and the
+  start-of-session hint appears once no older page remains. `PhoneChatUi` carries
+  `hasMoreOlder` and `loadingOlder`; `AeChatScreen` wraps the reversed `LazyColumn` in
+  `PullToRefreshBox` (classic indicator while `loadingOlder`) and shows `Start of session`
+  above the oldest message at the end of history. Car `buildChatTemplate` takes
+  `hasMoreOlder`/`onLoadOlder` and adds a clickable `Load older messages` row above the
+  conversation item; `ChatScreen` shows the loading template while `loadingOlder`.
+  #164 later realizes the car history experience on its dedicated read-only history screen.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.

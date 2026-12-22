@@ -167,6 +167,41 @@ class ChatCacheTest {
     }
 
     @Test
+    fun mergeOlderPrependsTheOlderPageAndDropsTheOverlap() {
+        val one = Message("user", "One", 1)
+        val two = Message("assistant", "Two", 2)
+        val three = Message("user", "Three", 3)
+        val four = Message("assistant", "Four", 4)
+
+        val merged = mergeOlderMessages(
+            existing = listOf(three, four),
+            older = listOf(one, two, three, four),
+        )
+
+        assertEquals(listOf(one, two, three, four), merged)
+    }
+
+    @Test
+    fun mergeOlderKeepsExistingEntriesAuthoritativeOnATimeMatch() {
+        val one = Message("user", "One", 1)
+        val updated = Message("assistant", "Updated", 2)
+        val olderCopy = Message("assistant", "Old text", 2)
+
+        val merged = mergeOlderMessages(
+            existing = listOf(updated),
+            older = listOf(one, olderCopy),
+        )
+
+        assertEquals(listOf(one, updated), merged)
+    }
+
+    @Test
+    fun mergeOlderWithEmptyPageKeepsExistingUnchanged() {
+        val existing = listOf(Message("user", "One", 1))
+        assertEquals(existing, mergeOlderMessages(existing, emptyList()))
+    }
+
+    @Test
     fun storeRemovesASessionCache() {
         val store = MemoryChatCacheStore()
         store.save("ses_one", ChatCache("h1", listOf(Message("user", "Hi", 1))))

@@ -12,6 +12,7 @@ private class ChatFakeBridgeClient(
     var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
     var hashResult: (String) -> String? = { null },
     var updateResult: (String, String?) -> HistoryUpdate? = { _, _ -> null },
+    var historyPageResult: (String?) -> HistoryPage? = { null },
     var pendingTurnResult: () -> PendingTurn? = { null },
 ) : BridgeClient {
     val said = mutableListOf<String>()
@@ -21,6 +22,8 @@ private class ChatFakeBridgeClient(
     var updateCalls = 0
     var lastHistoryLimit: Int? = null
     var lastUpdateLimit: Int? = null
+    var lastHistoryPageLimit: Int? = null
+    val historyPageBefores = mutableListOf<String?>()
     var onProgress: ((String, (String) -> Unit) -> Reply)? = null
     var onProgressActivity: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
     var pendingTurnCalls = 0
@@ -49,6 +52,12 @@ private class ChatFakeBridgeClient(
         updateCalls++
         lastUpdateLimit = limit
         return updateResult(sessionId, after)
+    }
+
+    override fun historyPage(sessionId: String, before: String?, limit: Int): HistoryPage? {
+        historyPageBefores += before
+        lastHistoryPageLimit = limit
+        return historyPageResult(before)
     }
 
     override fun pendingTurn(sessionId: String): PendingTurn? {
@@ -978,5 +987,172 @@ class ChatStateTest {
 
         val reopened = ChatState(client, "ses_one", store)
         assertEquals(persisted.messages, reopened.messages)
+    }
+
+    @Test
+    fun loadOlderPrependsTheOlderPageSavesCacheAndReachesStartOfSession() = runBlocking {
+        val two = Message("user", "Two", 2)
+        val three = Message("assistant", "Three", 3)
+        val olderOne = Message("user", "One", 1)
+        val olderTwo = Message("assistant", "One answer", 1)
+        val store = MemoryChatCacheStore()
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(two, three) },
+            historyPageResult = {
+                HistoryPage(listOf(olderOne, olderTwo), next = null, hasMore = false)
+            },
+        )
+        val state = ChatState(client, "ses_one", store, historyLimit = 2)
+        state.load()
+        assertTrue(state.hasMoreOlder)
+        assertTrue(phoneChatUi(state, "").hasMoreOlder)
+        var loadingWhileFetching = false
+        client.historyPageResult = {
+            loadingWhileFetching = state.loadingOlder
+            HistoryPage(listOf(olderOne, olderTwo), next = null, hasMore = false)
+        }
+
+        assertTrue(state.loadOlder())
+
+        assertTrue(loadingWhileFetching)
+        assertFalse(state.loadingOlder)
+        assertFalse(state.hasMoreOlder)
+        assertEquals(listOf("One", "One answer", "Two", "Three"), state.messages!!.map { it.text })
+        assertEquals(listOf<String?>(null), client.historyPageBefores)
+        assertEquals(CHAT_OLDER_PAGE, client.lastHistoryPageLimit)
+        assertEquals(state.messages, store.load("ses_one")!!.messages)
+        assertFalse(phoneChatUi(state, "").hasMoreOlder)
+    }
+
+    @Test
+    fun loadOlderWalksOverlappingNewestPagesUntilNewOlderMessagesAppear() = runBlocking {
+        val one = Message("user", "One", 1)
+        val two = Message("assistant", "Two", 2)
+        val three = Message("user", "Three", 3)
+        val four = Message("assistant", "Four", 4)
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(three, four) },
+            historyPageResult = { before ->
+                when (before) {
+                    null -> HistoryPage(listOf(three, four), next = "c1", hasMore = true)
+                    else -> HistoryPage(listOf(one, two), next = null, hasMore = false)
+                }
+            },
+        )
+        val state = ChatState(client, "ses_one", historyLimit = 2)
+        state.load()
+
+        state.loadOlder()
+
+        assertEquals(listOf(one, two, three, four), state.messages)
+        assertEquals(listOf<String?>(null, "c1"), client.historyPageBefores)
+        assertFalse(state.hasMoreOlder)
+    }
+
+    @Test
+    fun loadOlderUsesTheCursorFromThePreviousPage() = runBlocking {
+        val one = Message("user", "One", 1)
+        val two = Message("assistant", "Two", 2)
+        val three = Message("user", "Three", 3)
+        val four = Message("assistant", "Four", 4)
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(three, four) },
+            historyPageResult = { before ->
+                when (before) {
+                    null -> HistoryPage(listOf(one, two), next = "older", hasMore = true)
+                    else -> HistoryPage(listOf(Message("user", "Zero", 0)), next = null, hasMore = false)
+                }
+            },
+        )
+        val state = ChatState(client, "ses_one", historyLimit = 2)
+        state.load()
+
+        state.loadOlder()
+        assertTrue(state.hasMoreOlder)
+        state.loadOlder()
+
+        assertEquals(listOf<String?>(null, "older"), client.historyPageBefores)
+        assertEquals(listOf("Zero", "One", "Two", "Three", "Four"), state.messages!!.map { it.text })
+        assertFalse(state.hasMoreOlder)
+    }
+
+    @Test
+    fun loadOlderFailureKeepsLoadedMessagesAndAllowsRetry() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(hello) },
+            historyPageResult = { throw IllegalStateException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one", historyLimit = 1)
+        state.load()
+        assertTrue(state.hasMoreOlder)
+
+        assertFalse(state.loadOlder())
+
+        assertEquals(listOf(hello), state.messages)
+        assertEquals("Bridge down", state.error)
+        assertTrue(state.unreachable)
+        assertTrue(state.hasMoreOlder)
+        assertFalse(state.loadingOlder)
+
+        client.historyPageResult = {
+            HistoryPage(listOf(Message("user", "Older", 0)), next = null, hasMore = false)
+        }
+        assertTrue(state.loadOlder())
+
+        assertNull(state.error)
+        assertFalse(state.unreachable)
+        assertEquals(listOf("Older", "Hello"), state.messages!!.map { it.text })
+        assertFalse(state.hasMoreOlder)
+    }
+
+    @Test
+    fun loadOlderEndsAtStartOfSessionWhenThePageIsEmpty() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            historyPageResult = { HistoryPage(emptyList(), next = null, hasMore = false) },
+        )
+        val state = ChatState(client, "ses_one", historyLimit = 1)
+        state.load()
+
+        assertTrue(state.loadOlder())
+
+        assertEquals(1, state.messages!!.size)
+        assertFalse(state.hasMoreOlder)
+        assertNull(state.error)
+    }
+
+    @Test
+    fun loadOlderKeepsTheHistoryHashAndMergesIntoTheCachedOlderPages() = runBlocking {
+        val three = Message("user", "Three", 3)
+        val four = Message("assistant", "Four", 4)
+        val store = MemoryChatCacheStore(
+            mapOf("ses_one" to ChatCache("hash-1", listOf(three, four))),
+        )
+        val client = ChatFakeBridgeClient(
+            hashResult = { "hash-1" },
+            historyPageResult = {
+                HistoryPage(
+                    listOf(Message("user", "One", 1), Message("assistant", "Two", 2)),
+                    next = null,
+                    hasMore = false,
+                )
+            },
+            historyResult = { error("history must not be fetched when the hash matches") },
+        )
+        val state = ChatState(client, "ses_one", store, historyLimit = 2)
+
+        state.load()
+        assertTrue(state.hasMoreOlder)
+        state.loadOlder()
+
+        val expected = listOf(
+            Message("user", "One", 1),
+            Message("assistant", "Two", 2),
+            three,
+            four,
+        )
+        assertEquals(expected, state.messages)
+        assertEquals(ChatCache("hash-1", expected), store.load("ses_one"))
     }
 }

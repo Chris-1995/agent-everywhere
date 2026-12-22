@@ -18,6 +18,7 @@ import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -64,6 +65,15 @@ class ChatScreen(
         state.load()
         loadInFlight = false
         followPendingTurn()
+    }
+
+    private fun loadOlder() {
+        if (state.loadingOlder || !state.hasMoreOlder) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            state.loadOlder()
+            invalidate()
+        }
+        invalidate()
     }
 
     private fun followPendingTurn() {
@@ -113,7 +123,7 @@ class ChatScreen(
             sessionId = session.id,
             title = session.title,
             messages = state.messages.orEmpty(),
-            loading = state.messages == null || state.reloading,
+            loading = state.messages == null || state.reloading || state.loadingOlder,
             error = state.error,
             onReply = ::reply,
             kind = session.kind,
@@ -123,5 +133,7 @@ class ChatScreen(
                 vpn.connected,
             ),
             activity = state.activityState,
+            hasMoreOlder = state.hasMoreOlder,
+            onLoadOlder = ::loadOlder,
         )
 }

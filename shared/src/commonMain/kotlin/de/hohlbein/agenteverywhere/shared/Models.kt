@@ -42,6 +42,13 @@ data class PendingTurn(
     val activity: ToolActivity? = null,
 )
 
+/** One older-history page from `GET /sessions/<id>/history?before=<cursor>`. */
+data class HistoryPage(
+    val messages: List<Message> = emptyList(),
+    val next: String? = null,
+    val hasMore: Boolean = false,
+)
+
 
 data class ModelInfo(
     val id: String,

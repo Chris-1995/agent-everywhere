@@ -669,6 +669,35 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun historyPageSendsTheEncodedBeforeCursorAndParsesNext() = withStub(
+        body = """{"messages":[{"role":"user","text":"Older","time":10}],
+            "next":"abc+def=","has_more":true}""",
+    ) { stub ->
+        val page = HttpBridgeClient(stub.url).historyPage("ses_one", "abc+def=", limit = 20)
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_one/history", request.path)
+        assertEquals("limit=20&before=abc%2Bdef%3D", request.query)
+        assertEquals(listOf(Message("user", "Older", 10)), page!!.messages)
+        assertEquals("abc+def=", page.next)
+        assertTrue(page.hasMore)
+    }
+
+    @Test
+    fun historyPageStartsAtTheNewestPageAndParsesTheEnd() = withStub(
+        body = """{"messages":[{"role":"user","text":"Hello","time":10}],
+            "next":null,"has_more":false}""",
+    ) { stub ->
+        val page = HttpBridgeClient(stub.url).historyPage("ses_one", null, limit = 20)
+
+        assertEquals("limit=20&before=", stub.requests.single().query)
+        assertEquals(listOf(Message("user", "Hello", 10)), page!!.messages)
+        assertNull(page.next)
+        assertFalse(page.hasMore)
+    }
+
+    @Test
     fun modelsParsesEnabledModelsAndVariants() = withStub(
         body = """{"models":[
             {"id":"glm-5.3-fast","providerID":"opencode-go","name":"GLM-5.3 Fast",

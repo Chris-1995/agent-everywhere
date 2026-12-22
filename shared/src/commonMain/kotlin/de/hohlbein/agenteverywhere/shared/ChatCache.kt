@@ -28,6 +28,29 @@ interface ChatCacheStore {
  */
 fun messageKey(message: Message): String = "${message.role}|${message.time}"
 
+/**
+ * Prepends an older page (oldest first) to the already loaded messages.
+ * Both sides are oldest first; existing entries stay authoritative.
+ */
+fun mergeOlderMessages(existing: List<Message>, older: List<Message>): List<Message> {
+    if (older.isEmpty()) return existing
+    val existingCounts = existing.groupingBy { messageKey(it) }.eachCount().toMutableMap()
+    val seenOlder = mutableSetOf<String>()
+    val prefix = buildList {
+        for (message in older) {
+            if (message.text.isBlank()) continue
+            val key = messageKey(message)
+            val count = existingCounts[key] ?: 0
+            if (count > 0) {
+                existingCounts[key] = count - 1
+                continue
+            }
+            if (seenOlder.add(key)) add(message)
+        }
+    }
+    return prefix + existing
+}
+
 /** Cached older pages plus incoming messages; the overlapping tail is authoritative. */
 fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Message> {
     if (incoming.isEmpty()) return cached

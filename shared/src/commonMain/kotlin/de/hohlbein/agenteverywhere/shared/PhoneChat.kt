@@ -10,6 +10,8 @@ data class PhoneChatUi(
     val canSend: Boolean = false,
     val page: String? = null,
     val activity: ActivityState = ActivityState.None,
+    val hasMoreOlder: Boolean = false,
+    val loadingOlder: Boolean = false,
 )
 
 fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneChatUi =
@@ -41,6 +43,8 @@ fun phoneChatUi(
         canSend = !state.loading && input.isNotBlank(),
         page = page?.trim()?.takeIf { it.isNotEmpty() },
         activity = state.activityState,
+        hasMoreOlder = state.hasMoreOlder,
+        loadingOlder = state.loadingOlder,
     )
 
 /** Sender label shown above a chat message. */
