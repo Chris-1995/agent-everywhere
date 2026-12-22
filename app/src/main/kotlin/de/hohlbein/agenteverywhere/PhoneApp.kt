@@ -20,6 +20,7 @@ import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.SessionsFlow
+import de.hohlbein.agenteverywhere.shared.lavishPageUrl
 import de.hohlbein.agenteverywhere.shared.ui.AeSessionsScreen
 import de.hohlbein.agenteverywhere.shared.ui.rememberReconnect
 import java.io.File
@@ -80,7 +81,7 @@ fun PhoneApp(
     val session = if (active != null && cached != null) {
         active.copy(
             title = active.title.ifBlank { cached.title },
-            page = active.page ?: cached.page,
+            page = active.lavishPageUrl() ?: cached.lavishPageUrl(),
         )
     } else {
         active
@@ -116,10 +117,12 @@ fun PhoneApp(
         ) {
             AeSessionsScreen(
                 state = state,
+                client = client,
                 vpnConnected = vpnConnected,
                 onRetryLoad = { flow.load() },
                 onCreate = { flow.create() },
                 onOpen = { flow.open(it) },
+                onAddExisting = { flow.addExisting(it) },
                 onRequestDelete = { flow.requestDelete(it.id) },
                 onConfirmDelete = { flow.confirmDelete() },
                 onCancelDelete = { flow.cancelDelete() },

@@ -54,7 +54,9 @@ data class PhoneSessionsState(
                 session.copy(
                     title = preview.title.ifBlank { session.title },
                     kind = preview.kind,
-                    page = preview.page ?: session.page,
+                    page = preview.lavishPageUrl() ?: session.lavishPageUrl(),
+                    pages = preview.pages.ifEmpty { session.pages },
+                    updated = if (preview.updated > 0) preview.updated else session.updated,
                     messages = if (preview.messages.isEmpty()) session.messages else preview.messages,
                 )
             },
@@ -96,7 +98,9 @@ data class PhoneSessionsState(
                         existing.copy(
                             title = session.title.ifBlank { existing.title },
                             kind = session.kind,
-                            page = session.page ?: existing.page,
+                            page = session.lavishPageUrl() ?: existing.page,
+                            pages = session.pages.ifEmpty { existing.pages },
+                            updated = if (session.updated > 0) session.updated else existing.updated,
                             messages = session.messages.ifEmpty { existing.messages },
                         )
                     } else {

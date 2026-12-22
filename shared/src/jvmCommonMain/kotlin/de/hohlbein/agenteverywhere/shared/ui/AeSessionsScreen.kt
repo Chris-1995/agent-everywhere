@@ -20,43 +20,56 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.NO_MESSAGES_PREVIEW
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.hasLavishPage
 import de.hohlbein.agenteverywhere.shared.latestMessagePreviewInlines
+import kotlinx.coroutines.launch
 
 @Composable
 fun AeSessionsScreen(
     state: PhoneSessionsState,
+    client: BridgeClient,
     vpnConnected: Boolean,
     onRetryLoad: () -> Unit,
     onCreate: () -> Unit,
     onOpen: (Session) -> Unit,
+    onAddExisting: (Session) -> Unit,
     onRequestDelete: (Session) -> Unit,
     onConfirmDelete: () -> Unit,
     onCancelDelete: () -> Unit,
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
     headerActions: @Composable RowScope.() -> Unit = {},
 ) {
+    var addExistingOpen by remember { mutableStateOf(false) }
     val pendingDelete = state.find(state.pendingDeleteId)
     if (pendingDelete != null) {
         AeDeleteSessionDialog(
@@ -65,10 +78,21 @@ fun AeSessionsScreen(
             onConfirm = onConfirmDelete,
         )
     }
+    if (addExistingOpen) {
+        AeAddExistingDialog(
+            client = client,
+            onDismiss = { addExistingOpen = false },
+            onSelect = { session ->
+                addExistingOpen = false
+                onAddExisting(session)
+            },
+        )
+    }
     val status = ConnectionStatus.of(
         bridgeStatus(checking = state.loading, unreachable = state.unreachable),
         vpnConnected,
     )
+    val actionsEnabled = !status.offline
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = AeTheme.colors.surface,
@@ -153,8 +177,32 @@ fun AeSessionsScreen(
                                     .testTag("sessions_list"),
                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                             ) {
-                                item {
-                                    AeNewSessionRow(onClick = onCreate)
+                                item(key = "actions") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(
+                                            DesignTokens.Spacing.Space2.dp,
+                                        ),
+                                    ) {
+                                        AeSessionActionButton(
+                                            label = "+ New Session",
+                                            tag = "new_session",
+                                            container = AeTheme.colors.primarySoft,
+                                            content = AeTheme.colors.primary,
+                                            enabled = actionsEnabled,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = onCreate,
+                                        )
+                                        AeSessionActionButton(
+                                            label = "Add Existing",
+                                            tag = "add_existing",
+                                            container = AeTheme.colors.secondarySoft,
+                                            content = AeTheme.colors.secondary,
+                                            enabled = actionsEnabled,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { addExistingOpen = true },
+                                        )
+                                    }
                                 }
                                 items(sessions, key = { it.id }) { session ->
                                     AeSessionRow(
@@ -222,27 +270,37 @@ private fun AeCreatingMessage() {
 }
 
 @Composable
-private fun AeNewSessionRow(onClick: () -> Unit) {
+private fun AeSessionActionButton(
+    label: String,
+    tag: String,
+    container: Color,
+    content: Color,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("new_session")
-            .clickable(onClick = onClick),
+        modifier = modifier
+            .testTag(tag)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
-        color = AeTheme.colors.primarySoft,
-        contentColor = AeTheme.colors.primary,
+        color = if (enabled) container else AeTheme.colors.surfaceSunken,
+        contentColor = if (enabled) content else AeTheme.colors.inkMuted,
     ) {
         Text(
-            "+ New Session",
+            label,
             modifier = Modifier.padding(
                 horizontal = DesignTokens.Spacing.Space4.dp,
                 vertical = DesignTokens.Spacing.Space3.dp,
             ),
             style = AeTheme.type.label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AeSessionRow(
     session: Session,
@@ -250,15 +308,48 @@ private fun AeSessionRow(
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("session_row_${session.id}")
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
-        color = AeTheme.colors.surfaceRaised,
-        contentColor = AeTheme.colors.ink,
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value -> value != SwipeToDismissBoxValue.StartToEnd },
+    )
+    val scope = rememberCoroutineScope()
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("session_swipe_delete_${session.id}")
+                    .clickable(role = Role.Button) {
+                        scope.launch { dismissState.reset() }
+                        onDelete()
+                    },
+                shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+                color = AeTheme.colors.danger,
+                contentColor = AeTheme.colors.surface,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = DesignTokens.Spacing.Space4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text("Delete", style = AeTheme.type.label)
+                }
+            }
+        },
     ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("session_row_${session.id}")
+                .clickable(onClick = onClick),
+            shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+            color = AeTheme.colors.surfaceRaised,
+            contentColor = AeTheme.colors.ink,
+        ) {
         Row(
             modifier = Modifier.padding(
                 horizontal = DesignTokens.Spacing.Space4.dp,
@@ -308,6 +399,16 @@ private fun AeSessionRow(
                     )
                 }
             }
+            if (session.hasLavishPage) {
+                Icon(
+                    imageVector = AeIcons.Page,
+                    contentDescription = "Lavish page",
+                    modifier = Modifier
+                        .size(DesignTokens.Spacing.Space4.dp)
+                        .testTag("session_page_${session.id}"),
+                    tint = AeTheme.colors.primary,
+                )
+            }
             Box {
                 IconButton(
                     onClick = { menuOpen = true },
@@ -340,6 +441,7 @@ private fun AeSessionRow(
                     )
                 }
             }
+        }
         }
     }
 }

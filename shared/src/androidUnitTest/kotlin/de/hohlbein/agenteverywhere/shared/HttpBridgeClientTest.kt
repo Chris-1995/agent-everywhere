@@ -225,6 +225,30 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sessionsParsesPagesAndUpdated() = withStub(
+        body = """{"sessions":[
+            {"id":"ses_pages","title":"Plan","updated":1700,
+             "pages":[
+                {"url":"https://example.test/page/one","title":"One","updated":1600},
+                {"url":"https://example.test/page/two","title":"Two","updated":1700}
+             ]}
+        ]}""",
+    ) { stub ->
+        val session = HttpBridgeClient(stub.url).sessions().single()
+
+        assertEquals(1700L, session.updated)
+        assertEquals(
+            listOf(
+                SessionPage("https://example.test/page/one", "One", 1600),
+                SessionPage("https://example.test/page/two", "Two", 1700),
+            ),
+            session.pages,
+        )
+        assertEquals("https://example.test/page/two", session.page)
+        assertTrue(session.hasLavishPage)
+    }
+
+    @Test
     fun sessionsKeepsBlankTitleEmpty() = withStub(
         body = """{"sessions":[
             {"id":"ses_blank","title":""},

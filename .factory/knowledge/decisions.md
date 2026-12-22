@@ -447,3 +447,16 @@ recognition, no cached answers.
   `pendingTurn` so the box stays visible. A
   car conversation reply while a turn runs is rejected by `ChatState.send` and posts a
   `postReplyFailureNotification` instead of dropping the text.
+
+- Phone session list UI (#140, 2026-12-22): `+ New Session` and `Add Existing` sit side
+  by side as equal-width actions (New Session `primarySoft`/`primary`, Add Existing
+  `secondarySoft`/`secondary`); both disable and gray out when bridge or VPN is offline
+  (`ConnectionStatus.offline`). Add Existing is a paged popup over server sessions newest
+  first (20 per page, prefetch near the end, `HttpBridgeClient`/`Session` carry `updated`
+  and `pages`), with title search, title/kind icon/preview/time rows, loading, empty and
+  error/retry states; picking a row adds it to the local list, closes the popup and opens
+  the chat through `SessionsFlow.addExisting`. Rows support swipe right-to-left to reveal
+  a red `Delete` action that opens the same local-removal confirmation dialog; the
+  overflow `Remove from list` stays for accessibility, and no server DELETE is sent. A
+  session with a Lavish page (non-empty `pages` or cached `page`) shows a page indicator
+  in the list.

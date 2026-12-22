@@ -37,7 +37,7 @@ fun Session.toChatListEntry(): ChatListEntry {
         preview = latest?.text.orEmpty(),
         time = latest?.time ?: 0L,
         kind = kind,
-        page = page,
+        page = lavishPageUrl(),
     )
 }
 
@@ -58,7 +58,7 @@ fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
     return copy(
         title = session.title.ifBlank { title },
         kind = session.kind,
-        page = session.page ?: page,
+        page = session.lavishPageUrl() ?: page,
         preview = latest?.text ?: preview,
         time = latest?.time ?: time,
     )
@@ -97,6 +97,10 @@ fun List<ChatListEntry>.toSessions(
             prior != null && prior.messages.isNotEmpty() -> prior.messages
             else -> cached.messages
         }
-        cached.copy(messages = messages)
+        cached.copy(
+            messages = messages,
+            updated = if (server != null && server.updated > 0) server.updated else cached.updated,
+            pages = server?.pages ?: cached.pages,
+        )
     }
 }

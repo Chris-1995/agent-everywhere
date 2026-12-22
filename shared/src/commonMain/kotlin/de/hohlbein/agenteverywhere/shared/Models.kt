@@ -6,7 +6,22 @@ data class Session(
     val messages: List<Message> = emptyList(),
     val kind: SessionKind = SessionKind.GENERAL,
     val page: String? = null,
+    val updated: Long = 0,
+    val pages: List<SessionPage> = emptyList(),
 )
+
+/** One Lavish review page attached to a session (bridge `pages` entry). */
+data class SessionPage(
+    val url: String,
+    val title: String = "",
+    val updated: Long = 0,
+)
+
+fun Session.lavishPageUrl(): String? =
+    page?.trim()?.takeIf { it.isNotEmpty() } ?: pages.lastOrNull()?.url
+
+val Session.hasLavishPage: Boolean
+    get() = pages.isNotEmpty() || !page.isNullOrBlank()
 
 data class Message(
     val role: String,

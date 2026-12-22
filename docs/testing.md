@@ -17,9 +17,13 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   in status-pill assertions); release builds ignore both. `app/src/debug/AndroidManifest.xml`
   allows cleartext traffic for the local debug bridge only.
 - Test tags in the Compose screens keep the tests independent of text position and
-  language: `sessions_header`, `sessions_reloading`, `new_session`, `sessions_list`,
-  `session_row_<id>`, `session_menu_<id>`, `session_remove_<id>`, `delete_dialog`,
+  language: `sessions_header`, `sessions_reloading`, `new_session`, `add_existing`,
+  `sessions_list`, `session_row_<id>`, `session_menu_<id>`, `session_remove_<id>`,
+  `session_swipe_delete_<id>`, `session_page_<id>`, `delete_dialog`,
   `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`, `sessions_loading`,
+  `add_existing_dialog`, `add_existing_close`, `add_existing_search`, `add_existing_list`,
+  `add_existing_row_<id>`, `add_existing_loading`, `add_existing_loading_more`,
+  `add_existing_empty`, `add_existing_error`,
   `status_bridge`, `status_vpn`,
   `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `markdown_code`, `markdown_table`,
   `link_chooser`, `link_chooser_browser`, `link_chooser_in_app`, `decision_back`,
@@ -65,7 +69,9 @@ Cases in `PhoneE2ETest`:
 | `emptyList_createsPhoneSession_andOpensChat` | A fresh install's empty local list shows `+ New Session` without creating automatically; tapping it posts a phone session with blank title, opens its chat without a placeholder title, then shows the content title after the first message |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `reload_usesContentIndicator_andKeepsStatusPillDistinct` | A held list reload shows the in-content `Reloading sessions` row below the header and above `+ New Session`; exactly one progress indicator sits between them and intersects neither, alongside the amber `Bridge checking` pill |
-| `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge with an empty local list shows the `Bridge offline` pill, the empty list with `+ New Session` and Retry without any reload indicator |
+| `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge with an empty local list shows the `Bridge offline` pill, the empty list with disabled `+ New Session` and `Add Existing` and Retry without any reload indicator |
+| `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator` | Add Existing lists server sessions newest first with preview and time, filters by title, adds and opens a chat, and a session with a Lavish page shows the list indicator |
+| `swipeRevealsDelete_andConfirmsOnlyLocalRemoval` | Swiping a row left reveals the red Delete action; tapping it opens the Remove from list dialog and confirming removes only the local entry without a DELETE request |
 | `statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision` | Connected session list, chat and decision screens show both status icons without state labels and capture screenshots |
 | `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |

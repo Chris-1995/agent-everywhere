@@ -50,6 +50,16 @@ interface BridgeClient {
             )
         }
 
+    /**
+     * One page of all server sessions, newest first, with a short preview.
+     * The default asks for the prefix through [sessionsWithMessages] and drops earlier pages,
+     * so older bridge implementations and test clients keep working.
+     */
+    fun serverSessions(limit: Int, offset: Int = 0, historyLimit: Int = 1): List<Session> =
+        sessionsWithMessages(limit = offset + limit, historyLimit = historyLimit)
+            .drop(offset)
+            .take(limit)
+
     fun card(sessionId: String): DecisionCard?
 
     fun decision(sessionId: String, questionId: String, optionId: String, end: Boolean): DecisionCard?

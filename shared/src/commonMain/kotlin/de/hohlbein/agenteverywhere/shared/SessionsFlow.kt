@@ -233,7 +233,9 @@ class SessionsFlow(
             session.copy(
                 title = session.title.ifBlank { cached.title },
                 messages = session.messages.ifEmpty { cached.messages },
-                page = session.page ?: cached.page,
+                page = session.lavishPageUrl() ?: cached.page,
+                pages = session.pages.ifEmpty { cached.pages },
+                updated = if (session.updated > 0) session.updated else cached.updated,
             )
         }
         listGeneration++

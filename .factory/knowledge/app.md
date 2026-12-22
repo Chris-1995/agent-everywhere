@@ -860,3 +860,29 @@ Application ID: `de.hohlbein.agenteverywhere`.
   load, refresh-to-done and rejected-send activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
   and transport clear, `FileChatCacheStoreTest` roundtrip and `car/ChatTemplateTest`
   activity row; phone E2E waits for `Denkt nach…` and its absence.
+
+## Phone session list UI, Add Existing and local delete (#140, 2026-12-22)
+
+- `Session` gains `updated` and `pages: List<SessionPage>(url, title, updated)` with
+  `lavishPageUrl()`/`hasLavishPage`; `HttpBridgeClient` parses `updated` and `pages` (page
+  falls back to the last entry). `ChatListEntry`/`SessionsFlow`/`PhoneSessionsState` keep
+  the latest page URL when an update carries only `pages`.
+- `commonMain/AddExisting.kt` holds `AddExistingState` (visible rows filtered by
+  case-insensitive title, `empty`), `filterSessionsByTitle` and `AddExistingFlow`:
+  `serverSessions(limit, offset, historyLimit)` default on `BridgeClient` requests the
+  prefix through `sessionsWithMessages` and drops earlier pages; pages are 20 rows, sorted
+  newest first, prefetch at 5 from the end, `loadMore`, `retry` (first page or failed
+  next page) and errors that keep loaded rows. `AeAddExistingDialog` renders the search,
+  list, loading/empty/error states and rows with kind icon, title, preview and updated
+  time; picking a row closes the popup and calls `SessionsFlow.addExisting` (add + open).
+- `AeSessionsScreen` puts half-width `+ New Session` and secondary `Add Existing` side by
+  side (both disabled and muted when `ConnectionStatus.offline`), adds the Lavish page
+  indicator (`session_page_<id>`) and wraps each row in Material3 `SwipeToDismissBox`
+  with a red `Delete` background (`session_swipe_delete_<id>`, right-to-left only) that
+  opens the local-removal confirmation dialog; the overflow `Remove from list` stays.
+- Tests: `commonTest/AddExistingTest.kt` (filter, first page/newest order, next-page
+  prefetch, retry, errors, query), `ConnectionStatusTest.offline`,
+  `HttpBridgeClientTest.sessionsParsesPagesAndUpdated`, `ChatListTest`, plus phone E2E
+  `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator` and
+  `swipeRevealsDelete_andConfirmsOnlyLocalRemoval`; FakeBridgeServer honours
+  limit/offset and emits `updated`/`pages`.
