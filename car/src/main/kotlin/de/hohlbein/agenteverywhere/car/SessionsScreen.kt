@@ -26,6 +26,7 @@ import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -102,7 +103,8 @@ class SessionsScreen(
                     } else {
                         val current = entries ?: runCatching { localList.load() }
                             .getOrDefault(emptyList())
-                        val refreshed = result.getOrNull()?.refreshFrom(current) ?: current
+                        val refreshed = result.getOrNull()
+                            ?.let { current.refreshFrom(it) } ?: current
                         if (result.isSuccess) {
                             entries = refreshed
                             runCatching { localList.save(refreshed) }
@@ -180,18 +182,20 @@ class SessionsScreen(
 
     private fun confirmDelete() {
         val target = state.pendingDelete ?: return
+        listGeneration++
         state = state.deleted(target.id)
         invalidate()
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                listMutex.withLock {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            listMutex.withLock {
+                withContext(Dispatchers.IO) {
                     val current = entries ?: runCatching { localList.load() }
                         .getOrDefault(emptyList())
                     val next = current.withoutSession(target.id)
                     entries = next
-                    listGeneration++
                     runCatching { localList.save(next) }
                 }
+            }
+            withContext(Dispatchers.IO) {
                 runCatching { chatCache.remove(target.id) }
             }
         }
