@@ -101,8 +101,8 @@ private fun DesktopScreens(
     val session = if (active != null && cached != null) {
         active.copy(
             title = active.title.ifBlank { cached.title },
-            page = active.lavishPageUrl() ?: cached.lavishPageUrl(),
-            pages = if (active.pages.isNotEmpty()) active.pages else cached.pages,
+            page = cached.lavishPageUrl() ?: active.lavishPageUrl(),
+            pages = cached.pages.ifEmpty { active.pages },
         )
     } else {
         active

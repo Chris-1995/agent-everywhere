@@ -154,6 +154,51 @@ class ChatListTest {
     }
 
     @Test
+    fun cachedEntryKeepsPagesAndTitlesOffline() {
+        val pages = listOf(
+            SessionPage("https://example.test/one", "Plan review", 10),
+            SessionPage("https://example.test/two", "Decision", 20),
+        )
+        val session = Session("ses_pages", "Plan", pages = pages)
+
+        val entry = session.toChatListEntry()
+        assertEquals(pages, entry.pages)
+
+        val offline = entry.toSession()
+        assertEquals(pages, offline.pages)
+        assertEquals(pages, offline.lavishPages)
+        val buttons = messagePageButtons(
+            listOf(Message("assistant", "See https://example.test/one", 10)),
+            offline.lavishPages,
+        )
+        assertEquals(listOf(MessagePageButton("https://example.test/one", "Plan review")), buttons.single())
+    }
+
+    @Test
+    fun updatesKeepCachedPagesUntilTheServerSendsNewOnes() {
+        val cached = ChatListEntry(
+            sessionId = "ses_pages",
+            title = "Plan",
+            page = "https://example.test/old",
+            pages = listOf(SessionPage("https://example.test/old", "Old", 1)),
+        )
+
+        val kept = listOf(cached).refreshFrom(listOf(Session("ses_pages", "Plan"))).single()
+        assertEquals(cached.pages, kept.pages)
+
+        val updatedPage = SessionPage("https://example.test/new", "New", 2)
+        val updated = listOf(cached)
+            .refreshFrom(listOf(Session("ses_pages", "Plan", pages = listOf(updatedPage))))
+            .single()
+        assertEquals(listOf(updatedPage), updated.pages)
+
+        val toSession = listOf(cached)
+            .toSessions(serverSessions = listOf(Session("ses_pages", "Plan")))
+            .single()
+        assertEquals(cached.pages, toSession.pages)
+    }
+
+    @Test
     fun toSessionsCarriesServerPagesAndUpdated() {
         val entries = listOf(ChatListEntry("ses_one", "Plan"))
         val page = SessionPage("https://example.test/page", "Review", 10)

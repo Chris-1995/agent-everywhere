@@ -19,6 +19,9 @@ class LavishPagesTest {
         assertTrue(isLavishUrl(one))
         assertFalse(isLavishUrl("https://opencode-server.tail310833.ts.net:8444/lavish/one"))
         assertTrue(extractLavishUrls("http://opencode-server.tail310833.ts.net:4387/session/key?x=1").isNotEmpty())
+        val upper = "HTTPS://opencode-server.tail310833.ts.net:4387/session/upper"
+        assertTrue(isLavishUrl(upper))
+        assertEquals(listOf(upper), extractLavishUrls("See $upper"))
     }
 
     @Test

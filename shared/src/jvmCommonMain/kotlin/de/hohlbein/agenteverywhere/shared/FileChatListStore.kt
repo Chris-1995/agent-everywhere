@@ -32,10 +32,34 @@ class FileChatListStore(private val file: Path) : ChatListStore {
                     } else {
                         item.optString("page").takeIf { it.isNotBlank() }
                     },
+                    pages = parsePages(item.optJSONArray("pages")),
                 )
             }
         }.getOrDefault(emptyList())
     }
+
+    private fun parsePages(array: JSONArray?): List<SessionPage> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val url = item.optString("url")
+                if (url.isBlank()) {
+                    null
+                } else {
+                    SessionPage(
+                        url = url,
+                        title = item.optString("title", ""),
+                        updated = if (item.has("updated")) {
+                            (item.opt("updated") as? Number)?.toLong() ?: 0L
+                        } else {
+                            0L
+                        },
+                    )
+                }
+            }
+        }
 
     override fun save(entries: List<ChatListEntry>) {
         val parent = file.toAbsolutePath().parent
@@ -49,6 +73,18 @@ class FileChatListStore(private val file: Path) : ChatListStore {
                 .put("time", entry.time)
                 .put("kind", entry.kind.wire)
             entry.page?.let { item.put("page", it) }
+            if (entry.pages.isNotEmpty()) {
+                val pages = JSONArray()
+                entry.pages.forEach { page ->
+                    pages.put(
+                        JSONObject()
+                            .put("url", page.url)
+                            .put("title", page.title)
+                            .put("updated", page.updated),
+                    )
+                }
+                item.put("pages", pages)
+            }
             array.put(item)
         }
         val body = JSONObject().put("entries", array).toString()

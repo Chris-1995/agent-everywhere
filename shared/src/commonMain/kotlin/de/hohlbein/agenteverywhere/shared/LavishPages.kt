@@ -25,9 +25,9 @@ fun lavishButtonsEnabled(vpnConnected: Boolean, bridgeOffline: Boolean): Boolean
     vpnConnected && !bridgeOffline
 
 private val LAVISH_URL_PATTERN =
-    Regex("""https?://[^\s<>()\[\]{}"'`*_~]*:4387/session/[^\s<>()\[\]{}"'`*_~]+""")
+    Regex("""[hH][tT][tT][pP][sS]?://[^\s<>()\[\]{}"'`*_~]*:4387/session/[^\s<>()\[\]{}"'`*_~]+""")
 private val LAVISH_URL_VALID =
-    Regex("^https?://[^\\s/]+:4387/session/[A-Za-z0-9-]+/?(?:[?#].*)?$")
+    Regex("^[hH][tT][tT][pP][sS]?://[^\\s/]+:4387/session/[A-Za-z0-9-]+/?(?:[?#].*)?$")
 
 /** True for an http(s) review URL on the Lavish port with a session key. */
 fun isLavishUrl(url: String): Boolean = LAVISH_URL_VALID.matches(url)

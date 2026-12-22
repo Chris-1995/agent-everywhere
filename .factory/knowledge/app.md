@@ -968,3 +968,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   history/reply `page` parsing, `FileChatCacheStoreTest` page roundtrip,
   `ChatStateTest.sendKeepsLavishPageOnTurnMessages` and phone E2E
   `lavishMessageButtons_openPopupAndDisableOffline`.
+- Lavish page metadata persistence (round 2): `ChatListEntry` carries
+  `pages: List<SessionPage>` (url, title, updated) and `FileChatListStore` writes/reads
+  it, so a cold/offline start keeps titles and older pages; `updatedFrom` keeps cached
+  pages when a server update omits them, and `toSessions` falls back to cached pages and
+  page URL. `PhoneApp` and `DesktopApp` prefer the refreshed list state
+  (`cached.pages.ifEmpty { active.pages }`, `cached.lavishPageUrl() ?: active...`) so
+  page title/url updates reach an open chat. `LavishPages.kt` accepts an uppercase HTTP
+  scheme (`[hH][tT][tT][pP][sS]?://`) in both extraction and validation to match the
+  bridge's `urlparse` rules.
