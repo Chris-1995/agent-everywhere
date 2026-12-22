@@ -53,6 +53,29 @@ class FileChatCacheStoreTest {
     }
 
     @Test
+    fun savesAndLoadsMessagePage() {
+        val dir = Files.createTempDirectory("chat-cache-test")
+        try {
+            val cache = ChatCache(
+                hash = "abc123",
+                messages = listOf(
+                    Message(
+                        "assistant",
+                        "Review ready",
+                        2,
+                        page = "https://opencode-server.tail310833.ts.net:4387/session/abc",
+                    ),
+                ),
+            )
+            FileChatCacheStore(dir).save("ses_one", cache)
+
+            assertEquals(cache, FileChatCacheStore(dir).load("ses_one"))
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
     fun savesAndLoadsOlderPageState() {
         val dir = Files.createTempDirectory("chat-cache-test")
         try {

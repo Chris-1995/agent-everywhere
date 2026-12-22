@@ -20,8 +20,15 @@ data class SessionPage(
 fun Session.lavishPageUrl(): String? =
     page?.trim()?.takeIf { it.isNotEmpty() } ?: pages.lastOrNull()?.url
 
+val Session.lavishPages: List<SessionPage>
+    get() = when {
+        pages.isNotEmpty() -> pages
+        page.isNullOrBlank() -> emptyList()
+        else -> listOf(SessionPage(page.trim()))
+    }
+
 val Session.hasLavishPage: Boolean
-    get() = pages.isNotEmpty() || !page.isNullOrBlank()
+    get() = lavishPages.isNotEmpty()
 
 data class Message(
     val role: String,
@@ -29,12 +36,14 @@ data class Message(
     val time: Long = 0,
     val agent: String? = null,
     val activity: ToolActivity? = null,
+    val page: String? = null,
 )
 
 data class Reply(
     val answer: String,
     val user: Message,
     val time: Long = 0,
+    val page: String? = null,
 )
 
 /** A turn the bridge still runs for a session, outside a local send. */

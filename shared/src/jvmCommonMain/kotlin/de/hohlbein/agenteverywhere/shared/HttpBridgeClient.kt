@@ -88,6 +88,7 @@ class HttpBridgeClient(
                     time = item.optLong("time", 0L),
                     agent = optionalString(item, "agent"),
                     activity = parseToolActivity(item.optJSONObject("activity")),
+                    page = optionalString(item, "page"),
                 )
             }
         }
@@ -237,8 +238,10 @@ class HttpBridgeClient(
                 role = "user",
                 text = user.optString("text", fallbackText),
                 time = user.optLong("time", 0L),
+                page = optionalString(user, "page"),
             ),
             time = response.optLong("time", 0L),
+            page = optionalString(response, "page"),
         )
     }
 

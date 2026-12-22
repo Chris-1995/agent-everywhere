@@ -8,14 +8,13 @@ data class PhoneChatUi(
     val error: String? = null,
     val bridgeOffline: Boolean = false,
     val canSend: Boolean = false,
-    val page: String? = null,
     val activity: ActivityState = ActivityState.None,
     val hasMoreOlder: Boolean = false,
     val loadingOlder: Boolean = false,
 )
 
-fun phoneChatUi(state: ChatState, input: String, page: String? = null): PhoneChatUi =
-    phoneChatUi(phoneChatMessages(state), state, input, page)
+fun phoneChatUi(state: ChatState, input: String): PhoneChatUi =
+    phoneChatUi(phoneChatMessages(state), state, input)
 
 /** Converts the history once so callers can remember it across input changes. */
 fun phoneChatMessages(state: ChatState): List<Message> {
@@ -30,7 +29,6 @@ fun phoneChatUi(
     messages: List<Message>,
     state: ChatState,
     input: String,
-    page: String? = null,
 ): PhoneChatUi =
     PhoneChatUi(
         messages = messages,
@@ -41,7 +39,6 @@ fun phoneChatUi(
         error = state.error?.takeIf { !state.unreachable },
         bridgeOffline = state.unreachable,
         canSend = !state.loading && input.isNotBlank(),
-        page = page?.trim()?.takeIf { it.isNotEmpty() },
         activity = state.activityState,
         hasMoreOlder = state.hasMoreOlder,
         loadingOlder = state.loadingOlder,
@@ -70,14 +67,43 @@ fun messageSenderLabel(role: String, agent: String?, kind: SessionKind): String 
 fun restoreFailedSend(failed: String, draft: String): String =
     if (draft.isBlank()) failed else failed + " " + draft.trimStart()
 
+const val PAGE_LOAD_ERROR = "Could not load page"
+
+enum class PageOverlayStatus { Loading, Loaded, Failed }
+
 /** Overlay host state for a session's HTML or Lavish page. */
-data class PageOverlayState(val page: String? = null) {
+data class PageOverlayState(
+    val page: String? = null,
+    val title: String = "",
+    val status: PageOverlayStatus = PageOverlayStatus.Loading,
+    val error: String? = null,
+) {
     val isOpen: Boolean get() = page != null
 
-    fun open(page: String?): PageOverlayState {
+    fun open(page: String?, title: String = ""): PageOverlayState {
         val trimmed = page?.trim()
-        return if (trimmed.isNullOrEmpty()) this else copy(page = trimmed)
+        return if (trimmed.isNullOrEmpty()) {
+            this
+        } else {
+            PageOverlayState(page = trimmed, title = title.trim())
+        }
     }
 
-    fun close(): PageOverlayState = copy(page = null)
+    fun loaded(): PageOverlayState =
+        if (isOpen) copy(status = PageOverlayStatus.Loaded, error = null) else this
+
+    fun failed(message: String?): PageOverlayState =
+        if (isOpen) {
+            copy(
+                status = PageOverlayStatus.Failed,
+                error = message?.trim()?.takeIf { it.isNotEmpty() } ?: PAGE_LOAD_ERROR,
+            )
+        } else {
+            this
+        }
+
+    fun retry(): PageOverlayState =
+        if (isOpen) copy(status = PageOverlayStatus.Loading, error = null) else this
+
+    fun close(): PageOverlayState = PageOverlayState()
 }

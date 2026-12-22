@@ -9,12 +9,17 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedButton
@@ -44,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,7 +62,9 @@ import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.ModelRecentsStore
+import de.hohlbein.agenteverywhere.shared.PAGE_LOAD_ERROR
 import de.hohlbein.agenteverywhere.shared.PageOverlayState
+import de.hohlbein.agenteverywhere.shared.PageOverlayStatus
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.ui.AeChatScreen
@@ -95,8 +104,7 @@ fun PhoneChatScreen(
         onInputChange = { input = it },
         onBack = onBack,
         vpnConnected = vpnConnected,
-        page = session.page,
-        onPageClick = { page -> overlay = overlay.open(page) },
+        onPageClick = { url, title -> overlay = overlay.open(url, title) },
         focusInputOnOpen = true,
         inputAccessory = { ui ->
             MicButton(
@@ -118,7 +126,7 @@ fun PhoneChatScreen(
         modelRecents = modelRecents,
         onOpenLink = { url, inApp ->
             if (inApp && isWebLink(url)) {
-                overlay = overlay.open(url)
+                overlay = overlay.open(url, session.title)
             } else {
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -128,8 +136,10 @@ fun PhoneChatScreen(
     )
     if (overlay.isOpen) {
         PageOverlay(
-            page = overlay.page.orEmpty(),
-            title = session.title.ifBlank { "Page" },
+            state = overlay,
+            onLoaded = { overlay = overlay.loaded() },
+            onFailed = { message -> overlay = overlay.failed(message) },
+            onRetry = { overlay = overlay.retry() },
             onClose = { overlay = overlay.close() },
         )
     }
@@ -270,22 +280,47 @@ private fun rememberSpeechInput(onRecognized: (String) -> Unit): SpeechInput {
 
 @Composable
 private fun PageOverlay(
-    page: String,
-    title: String,
+    state: PageOverlayState,
+    onLoaded: () -> Unit,
+    onFailed: (String?) -> Unit,
+    onRetry: () -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val page = state.page.orEmpty()
+    val currentOnLoaded = rememberUpdatedState(onLoaded)
+    val currentOnFailed = rememberUpdatedState(onFailed)
+    var loadFailed by remember(page) { mutableStateOf(false) }
     val webView = remember(page) {
         WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            webViewClient = WebViewClient()
-            val trimmed = page.trimStart()
-            if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-                loadUrl(trimmed)
-            } else {
-                loadDataWithBaseURL(null, page, "text/html", "UTF-8", null)
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    if (!loadFailed) currentOnLoaded.value.invoke()
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    if (request != null && !request.isForMainFrame) return
+                    loadFailed = true
+                    currentOnFailed.value.invoke(error?.description?.toString())
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?,
+                ) {
+                    if (request != null && !request.isForMainFrame) return
+                    loadFailed = true
+                    currentOnFailed.value.invoke("HTTP ${errorResponse?.statusCode}")
+                }
             }
+            loadPage(this, page)
         }
     }
     DisposableEffect(webView) {
@@ -319,22 +354,87 @@ private fun PageOverlay(
                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
                 ) {
                     Text(
-                        title,
+                        state.title.ifBlank { "Page" },
                         modifier = Modifier.weight(1f),
                         style = AeTheme.type.headline,
                         color = AeTheme.colors.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    TextButton(onClick = onClose) {
+                    TextButton(
+                        onClick = onClose,
+                        modifier = Modifier.testTag("page_close"),
+                    ) {
                         Text("Close", style = AeTheme.type.label)
                     }
                 }
-                AndroidView(
-                    factory = { webView },
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .testTag("page_overlay"),
+                ) {
+                    AndroidView(
+                        factory = { webView },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    when (state.status) {
+                        PageOverlayStatus.Loading -> Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(AeTheme.colors.surface),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.testTag("page_loading"),
+                                color = AeTheme.colors.primary,
+                            )
+                        }
+                        PageOverlayStatus.Failed -> Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(AeTheme.colors.surface),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(DesignTokens.Spacing.Space6.dp)
+                                    .testTag("page_error"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(
+                                    DesignTokens.Spacing.Space3.dp,
+                                ),
+                            ) {
+                                Text(
+                                    state.error ?: PAGE_LOAD_ERROR,
+                                    style = AeTheme.type.body,
+                                    color = AeTheme.colors.danger,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        loadFailed = false
+                                        onRetry()
+                                        loadPage(webView, page)
+                                    },
+                                    modifier = Modifier.testTag("page_retry"),
+                                ) {
+                                    Text("Retry", style = AeTheme.type.label)
+                                }
+                            }
+                        }
+                        PageOverlayStatus.Loaded -> Unit
+                    }
+                }
             }
         }
+    }
+}
+
+private fun loadPage(webView: WebView, page: String) {
+    val trimmed = page.trimStart()
+    if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+        webView.loadUrl(trimmed)
+    } else {
+        webView.loadDataWithBaseURL(null, page, "text/html", "UTF-8", null)
     }
 }

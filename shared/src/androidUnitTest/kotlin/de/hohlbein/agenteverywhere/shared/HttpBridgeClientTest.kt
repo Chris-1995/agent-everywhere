@@ -347,6 +347,42 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun historyParsesTheLavishPageField() = withStub(
+        body = """{"messages":[
+            {"role":"user","text":"Show it","time":1},
+            {"role":"assistant","text":"Review ready","time":2,
+             "page":"https://opencode-server.tail310833.ts.net:4387/session/abc"}
+        ]}""",
+    ) { stub ->
+        val messages = HttpBridgeClient(stub.url).history("ses_one", limit = 5)
+
+        assertNull(messages[0].page)
+        assertEquals(
+            "https://opencode-server.tail310833.ts.net:4387/session/abc",
+            messages[1].page,
+        )
+    }
+
+    @Test
+    fun sayParsesLavishPageOnAnswerAndUser() = withStub(
+        body = """{"accepted":true,"answer":"Review ready",
+            "time":2,"page":"https://opencode-server.tail310833.ts.net:4387/session/abc",
+            "user":{"text":"Show it","time":1,
+            "page":"https://opencode-server.tail310833.ts.net:4387/session/abc"}}""",
+    ) { stub ->
+        val reply = HttpBridgeClient(stub.url).say("ses_one", "Show it")
+
+        assertEquals(
+            "https://opencode-server.tail310833.ts.net:4387/session/abc",
+            reply.page,
+        )
+        assertEquals(
+            "https://opencode-server.tail310833.ts.net:4387/session/abc",
+            reply.user.page,
+        )
+    }
+
+    @Test
     fun deleteSessionCallsDeleteAndReturnsTrue() = withStub(
         body = """{"deleted":true}""",
     ) { stub ->

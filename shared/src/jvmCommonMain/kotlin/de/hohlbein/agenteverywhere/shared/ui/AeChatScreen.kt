@@ -1,9 +1,10 @@
 package de.hohlbein.agenteverywhere.shared.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,6 +28,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -62,16 +65,22 @@ import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.InMemoryModelRecentsStore
+import de.hohlbein.agenteverywhere.shared.LavishButtonPlacement
 import de.hohlbein.agenteverywhere.shared.MarkdownControlEvent
 import de.hohlbein.agenteverywhere.shared.MarkdownControlState
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.MessagePageButton
 import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
 import de.hohlbein.agenteverywhere.shared.ModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.lavishButtonPlacement
+import de.hohlbein.agenteverywhere.shared.lavishButtonsEnabled
+import de.hohlbein.agenteverywhere.shared.lavishPages
 import de.hohlbein.agenteverywhere.shared.markdownControlPrompt
+import de.hohlbein.agenteverywhere.shared.messagePageButtons
 import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
@@ -88,8 +97,7 @@ fun AeChatScreen(
     onInputChange: (String) -> Unit,
     onBack: () -> Unit,
     vpnConnected: Boolean = true,
-    page: String? = null,
-    onPageClick: ((String) -> Unit)? = null,
+    onPageClick: ((url: String, title: String) -> Unit)? = null,
     focusInputOnOpen: Boolean = false,
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
     inputAccessory: @Composable (PhoneChatUi) -> Unit = {},
@@ -179,9 +187,13 @@ fun AeChatScreen(
     val messages = remember(state, state.messages, state.partialAnswer, state.waiting) {
         phoneChatMessages(state)
     }
-    val ui = remember(state, messages, revision, loadInFlight, input, page, state.activity) {
-        phoneChatUi(messages, state, input, page)
+    val ui = remember(state, messages, revision, loadInFlight, input, state.activity) {
+        phoneChatUi(messages, state, input)
     }
+    val pageButtons = remember(ui.messages, session.pages, session.page) {
+        messagePageButtons(ui.messages, session.lavishPages)
+    }
+    val pageButtonsEnabled = lavishButtonsEnabled(vpnConnected, ui.bridgeOffline)
     val listState = rememberLazyListState()
     val controlStates = remember(session.id) { mutableStateMapOf<String, MarkdownControlState>() }
     val imageCache = remember { AeMarkdownImageCache() }
@@ -286,11 +298,6 @@ fun AeChatScreen(
                     }
                     AeStatusIndicators(status)
                 }
-                if (onPageClick != null) {
-                    ui.page?.let { pageValue ->
-                        AePageLinkRow(onClick = { onPageClick(pageValue) })
-                    }
-                }
                 if (ui.loading) {
                     Box(
                         modifier = Modifier.fillMaxWidth().weight(1f),
@@ -328,6 +335,9 @@ fun AeChatScreen(
                                 AeMessageRow(
                                     message = message,
                                     kind = session.kind,
+                                    pageButtons = pageButtons.getOrElse(entry.index) { emptyList() },
+                                    pageButtonsEnabled = pageButtonsEnabled,
+                                    onPageClick = onPageClick,
                                     onLinkClick = { url -> pendingLink = url },
                                     controlState = controlState,
                                     imageCache = imageCache,
@@ -511,27 +521,6 @@ internal fun messageItemKeys(messages: List<Message>): List<String> {
 }
 
 @Composable
-private fun AePageLinkRow(onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
-        color = AeTheme.colors.primarySoft,
-        contentColor = AeTheme.colors.primary,
-    ) {
-        Text(
-            "Open page",
-            modifier = Modifier.padding(
-                horizontal = DesignTokens.Spacing.Space4.dp,
-                vertical = DesignTokens.Spacing.Space3.dp,
-            ),
-            style = AeTheme.type.label,
-        )
-    }
-}
-
-@Composable
 private fun AeActivityBox(state: ActivityState) {
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("chat_activity"),
@@ -592,50 +581,125 @@ private fun AeActivityBox(state: ActivityState) {
 private fun AeMessageRow(
     message: Message,
     kind: SessionKind,
+    pageButtons: List<MessagePageButton>,
+    pageButtonsEnabled: Boolean,
+    onPageClick: ((url: String, title: String) -> Unit)?,
     onLinkClick: (String) -> Unit,
     controlState: MarkdownControlState,
     imageCache: AeMarkdownImageCache? = null,
     onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
 ) {
     val fromUser = message.role == "user"
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
-        color = if (fromUser) AeTheme.colors.primarySoft else AeTheme.colors.surfaceRaised,
-        contentColor = AeTheme.colors.ink,
-    ) {
-        Column(
-            modifier = Modifier.padding(
-                horizontal = DesignTokens.Spacing.Space3.dp,
-                vertical = DesignTokens.Spacing.Space2.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+    val bubble: @Composable (Modifier) -> Unit = { modifier ->
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+            color = if (fromUser) AeTheme.colors.primarySoft else AeTheme.colors.surfaceRaised,
+            contentColor = AeTheme.colors.ink,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = DesignTokens.Spacing.Space3.dp,
+                    vertical = DesignTokens.Spacing.Space2.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
             ) {
-                Text(
-                    messageSenderLabel(message.role, message.agent, kind),
-                    style = AeTheme.type.caption,
-                    color = AeTheme.colors.inkMuted,
-                )
-                if (message.time > 0) {
-                    Spacer(Modifier.weight(1f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        formatTime(message.time),
+                        messageSenderLabel(message.role, message.agent, kind),
                         style = AeTheme.type.caption,
                         color = AeTheme.colors.inkMuted,
                     )
+                    if (message.time > 0) {
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            formatTime(message.time),
+                            style = AeTheme.type.caption,
+                            color = AeTheme.colors.inkMuted,
+                        )
+                    }
+                }
+                AeMarkdown(
+                    markdown = message.text,
+                    onLinkClick = onLinkClick,
+                    controlState = controlState,
+                    onControlEvent = onControlEvent,
+                    imageCache = imageCache,
+                )
+            }
+        }
+    }
+    val pageClick = onPageClick
+    if (pageButtons.isEmpty() || pageClick == null) {
+        bubble(Modifier.fillMaxWidth())
+    } else {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            when (lavishButtonPlacement(maxWidth.value)) {
+                LavishButtonPlacement.Below -> Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    bubble(Modifier.fillMaxWidth())
+                    AeMessagePageButtons(pageButtons, pageButtonsEnabled, pageClick)
+                }
+                LavishButtonPlacement.Beside -> Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    bubble(Modifier.weight(1f))
+                    AeMessagePageButtons(pageButtons, pageButtonsEnabled, pageClick)
                 }
             }
-            AeMarkdown(
-                markdown = message.text,
-                onLinkClick = onLinkClick,
-                controlState = controlState,
-                onControlEvent = onControlEvent,
-                imageCache = imageCache,
-            )
+        }
+    }
+}
+
+@Composable
+private fun AeMessagePageButtons(
+    pages: List<MessagePageButton>,
+    enabled: Boolean,
+    onPageClick: (url: String, title: String) -> Unit,
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+    ) {
+        pages.forEach { page ->
+            OutlinedButton(
+                onClick = { onPageClick(page.url, page.title) },
+                enabled = enabled,
+                modifier = Modifier
+                    .widthIn(max = 260.dp)
+                    .testTag("message_page_${page.url}"),
+                shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+                contentPadding = PaddingValues(
+                    horizontal = DesignTokens.Spacing.Space3.dp,
+                    vertical = DesignTokens.Spacing.Space2.dp,
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = AeTheme.colors.primarySoft,
+                    contentColor = AeTheme.colors.primary,
+                    disabledContainerColor = AeTheme.colors.surfaceSunken,
+                    disabledContentColor = AeTheme.colors.inkMuted,
+                ),
+            ) {
+                Icon(
+                    imageVector = AeIcons.Page,
+                    contentDescription = "Lavish page",
+                    modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
+                    tint = LocalContentColor.current,
+                )
+                Spacer(Modifier.width(DesignTokens.Spacing.Space2.dp))
+                Text(
+                    page.title,
+                    style = AeTheme.type.label,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -30,6 +30,7 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
                     time = time,
                     agent = item.optString("agent").takeIf { it.isNotBlank() },
                     activity = parseToolActivity(item.optJSONObject("activity")),
+                    page = item.optString("page").takeIf { it.isNotBlank() },
                 )
             }
             ChatCache(
@@ -50,6 +51,7 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
                 .put("text", message.text)
                 .put("time", message.time)
             message.agent?.let { item.put("agent", it) }
+            message.page?.let { item.put("page", it) }
             message.activity?.let { activity ->
                 item.put(
                     "activity",

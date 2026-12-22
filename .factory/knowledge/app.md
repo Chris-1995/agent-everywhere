@@ -937,3 +937,34 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator` and
   `swipeRevealsDelete_andConfirmsOnlyLocalRemoval`; FakeBridgeServer honours
   limit/offset and emits `updated`/`pages`.
+
+- Lavish page buttons (#142, decisions #119/#120/#122, round 5 Q4, 2026-12-22):
+  `Message` and `Reply` carry the bridge `page` URL (`HttpBridgeClient` parses it
+  from history, turn and reply-user JSON; `FileChatCacheStore` round-trips it;
+  `ChatState.send` keeps it on the assistant turn). `commonMain/LavishPages.kt`
+  extracts `:4387/session/<key>` URLs from agent message text with the bridge's
+  Markdown/punctuation rules (`extractLavishUrls`, `isLavishUrl`), attaches all of
+  them per message in order, uses the bridge `page` field as an extra URL and falls
+  back to the next agent message at or after a stored page's `updated` time when a
+  page has no URL in any message (`messagePageButtons`). Titles come from
+  `Session.lavishPages` (the `pages` list, or a synthetic entry from `page`), so a
+  stored page title update changes the label; URLs keep coming from the message
+  text and use `LAVISH_PAGE_FALLBACK_TITLE` (`Lavish page`) when no session entry
+  names them. `AeChatScreen`
+  replaces the header `Open page` row with per-message icon+title `OutlinedButton`s
+  using `AeIcons.Page`: stacked below the message on narrow layouts and beside it
+  from `LAVISH_BUTTONS_BESIDE_MIN_WIDTH_DP = 600f` (pure `lavishButtonPlacement`),
+  disabled while VPN or bridge is offline (`lavishButtonsEnabled`, tested in
+  `LavishPagesTest`). `PhoneChatScreen` opens the existing fullscreen WebView
+  dialog from a button; `PageOverlayState` in `PhoneChat.kt` now tracks
+  `title`/`status` (`Loading`, `Loaded`, `Failed`)/`error` with
+  `loaded`/`failed`/`retry`/`close`, and the dialog shows a loading spinner, error
+  text with Retry (reloads the Tailnet review URL) and Close, with test tags
+  `message_page_<url>`, `page_overlay`, `page_loading`, `page_error`, `page_retry`,
+  `page_close`. Session-list indicator stays based on `hasLavishPage`.
+  Tests: `commonTest/LavishPagesTest.kt` (extraction, multiple buttons + titles,
+  message `page` field, next-message fallback, placement threshold, offline
+  disabled), `PhoneChatUiTest` overlay transitions, `HttpBridgeClientTest`
+  history/reply `page` parsing, `FileChatCacheStoreTest` page roundtrip,
+  `ChatStateTest.sendKeepsLavishPageOnTurnMessages` and phone E2E
+  `lavishMessageButtons_openPopupAndDisableOffline`.

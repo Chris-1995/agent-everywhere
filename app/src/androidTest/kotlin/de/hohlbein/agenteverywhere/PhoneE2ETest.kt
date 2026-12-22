@@ -932,6 +932,53 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun lavishMessageButtons_openPopupAndDisableOffline() {
+        val one = "https://opencode-server.tail310833.ts.net:4387/session/abc123"
+        val two = "https://opencode-server.tail310833.ts.net:4387/session/def456"
+        server.addSession(
+            FakeSession(
+                id = "lavish-chat",
+                title = "Lavish chat",
+                pages = listOf(one, two),
+                messages = mutableListOf(
+                    FakeMessage("user", "Show the reviews", 100),
+                    FakeMessage("assistant", "Pages: $one and $two", 200),
+                ),
+            ),
+        )
+
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_lavish-chat")
+        onNodeWithTag("session_row_lavish-chat").performClick()
+        waitForTag("chat_input")
+        waitForTag("message_page_$one")
+        waitForTag("message_page_$two")
+        val firstBounds = onNodeWithTag("message_page_$one")
+            .fetchSemanticsNode().boundsInRoot
+        val secondBounds = onNodeWithTag("message_page_$two")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("multiple page buttons stack", secondBounds.top >= firstBounds.bottom)
+        screenshot("27-lavish-buttons")
+
+        onNodeWithTag("message_page_$one").performClick()
+        waitForTag("page_overlay")
+        waitForTag("page_close")
+        screenshot("28-lavish-popup")
+        onNodeWithTag("page_close").performClick()
+        waitUntil { !hasTag("page_overlay") }
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_lavish-chat")
+
+        launchActivity(vpnConnected = false)
+        waitForTag("session_row_lavish-chat")
+        onNodeWithTag("session_row_lavish-chat").performClick()
+        waitForTag("chat_input")
+        waitForTag("message_page_$one")
+        onNodeWithTag("message_page_$one").assertIsNotEnabled()
+        screenshot("29-lavish-buttons-offline")
+    }
+
+    @Test
     fun swipeRevealsDelete_andConfirmsOnlyLocalRemoval() {
         server.addSession(FakeSession(id = "swipe-1", title = "Swipe session"))
         launchActivity(vpnConnected = true)

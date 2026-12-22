@@ -20,7 +20,12 @@ import de.hohlbein.agenteverywhere.shared.ModelRef as SharedModelRef
 import de.hohlbein.agenteverywhere.shared.Session as SharedSession
 import de.hohlbein.agenteverywhere.shared.SessionKind as SharedSessionKind
 
-internal data class FakeMessage(val role: String, val text: String, val time: Long = 1_700_000_000_000L)
+internal data class FakeMessage(
+    val role: String,
+    val text: String,
+    val time: Long = 1_700_000_000_000L,
+    val page: String? = null,
+)
 
 internal data class FakeOption(val id: String, val label: String, val hint: String? = null)
 
@@ -404,7 +409,8 @@ internal class FakeBridgeServer {
                 JSONObject()
                     .put("role", message.role)
                     .put("text", message.text)
-                    .put("time", message.time),
+                    .put("time", message.time)
+                    .also { item -> message.page?.let { item.put("page", it) } },
             )
         }
         return array
@@ -569,7 +575,8 @@ internal class FakeBridgeServer {
                             JSONObject()
                                 .put("role", message.role)
                                 .put("text", message.text)
-                                .put("time", message.time),
+                                .put("time", message.time)
+                                .also { item -> message.page?.let { item.put("page", it) } },
                         )
                     }
                     item.put("messages", messages)
