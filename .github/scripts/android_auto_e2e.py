@@ -581,33 +581,32 @@ def open_agent_everywhere(dhu: Dhu, ui: Ui, requests_log: Path) -> Dhu:
     """Open Agent Everywhere from the Android Auto launcher, returning the live DHU.
 
     The launcher order changes between runs, so the tap positions are scanned and each
-    one is checked against the fake bridge's request log; only Agent Everywhere talks
-    to that URL. After a wrong tap the app grid is opened again; if that fails, the DHU
-    is reconnected before the scan continues.
+    one is checked against the fake bridge's request log; only Agent Everywhere talks to
+    that URL. `keycode home` returns to the launcher after every attempt, because a
+    wrong app otherwise keeps the focus and later taps do nothing.
     """
     dhu = ensure_dhu(dhu, ui)
-    dhu.send("tap 40 678")
-    time.sleep(2)
-    dhu.screenshot(OUT / "12-dhu-apps.png")
-    misses = 0
+    dhu.send("keycode home")
+    time.sleep(1.5)
+    dhu.screenshot(OUT / "12-dhu-home.png")
     for index, (x, y) in enumerate(LAUNCHER_CANDIDATES, start=1):
+        dhu.send("keycode home")
+        time.sleep(1.2)
         dhu.send(f"tap {x} {y}")
-        time.sleep(1.5)
+        time.sleep(1.2)
         dhu.screenshot(OUT / f"13-dhu-tap-{index:02d}-{x}-{y}.png")
-        if bridge_request_seen(requests_log, 3):
+        if bridge_request_seen(requests_log, 2.5):
             log(f"Agent Everywhere opened at ({x}, {y})")
             return dhu
-        misses += 1
-        if misses % 5 == 0:
-            log(f"no bridge request after {misses} taps; reconnecting the DHU")
+        dhu.send("keycode back")
+        time.sleep(0.8)
+        if index % 10 == 0:
+            log(f"no bridge request after {index} taps; reconnecting the DHU")
             dhu.stop()
             restart_head_unit_server(ui)
             time.sleep(2)
             dhu = connect_dhu(ui)
             accept_android_auto_onboarding(ui)
-        # Back to the app grid for the next candidate.
-        dhu.send("tap 40 678")
-        time.sleep(1.5)
     raise RuntimeError("Agent Everywhere was not reachable in the Android Auto launcher")
 
 
