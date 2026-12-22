@@ -388,6 +388,66 @@ class SessionsFlowTest {
     }
 
     @Test
+    fun reloadRequestedDuringTheLocalListReadIsNotDropped() = runBlocking {
+        val localReadStarted = CompletableDeferred<Unit>()
+        val releaseLocalRead = CompletableDeferred<Unit>()
+        val session = Session("ses_one", "Nightly run")
+        var calls = 0
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = {
+                when (calls++) {
+                    0 -> listOf(session.copy(title = "Initial"))
+                    1 -> listOf(session.copy(title = "Stale"))
+                    else -> listOf(session.copy(title = "Fresh"))
+                }
+            },
+            previewsResult = { _, _ -> throw IllegalStateException("no previews") },
+        )
+        var gateStarted: CompletableDeferred<Unit>? = null
+        var gateRelease: CompletableDeferred<Unit>? = null
+        val storage = InMemoryChatListStore(listOf(ChatListEntry("ses_one", title = "Initial")))
+        val localList = object : ChatListStore {
+            override fun load(): List<ChatListEntry> {
+                val started = gateStarted
+                val release = gateRelease
+                if (started != null && release != null) {
+                    gateStarted = null
+                    gateRelease = null
+                    started.complete(Unit)
+                    runBlocking { release.await() }
+                }
+                return storage.load()
+            }
+
+            override fun save(entries: List<ChatListEntry>) = storage.save(entries)
+        }
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(
+            client = fake,
+            channel = "phone",
+            scope = this,
+            localList = localList,
+        )
+
+        flow.load()
+        awaitUntil { flow.state.sessions?.singleOrNull()?.id == "ses_one" && !flow.state.loading }
+        awaitUntil { fake.previewCalls.isNotEmpty() }
+
+        gateStarted = localReadStarted
+        gateRelease = releaseLocalRead
+        flow.load()
+        withTimeout(5_000) { localReadStarted.await() }
+        flow.load()
+        releaseLocalRead.complete(Unit)
+
+        awaitUntil {
+            flow.state.sessions?.singleOrNull()?.title == "Fresh" && !flow.state.loading
+        }
+        assertEquals("Fresh", flow.state.sessions!!.single().title)
+        assertEquals(3, calls)
+    }
+
+    @Test
     fun staleLoadThatStartedBeforeCreateIsDiscarded() = runBlocking {
         val staleStarted = CompletableDeferred<Unit>()
         val releaseStale = CompletableDeferred<Unit>()

@@ -120,7 +120,7 @@ class SessionsFlow(
                             }
                         }
                     }
-                    if (local == null || startListGeneration != listGeneration) {
+                    if (local == null || startListGeneration != listGeneration || reloadPending) {
                         update(state.startLoad())
                         continue
                     }
