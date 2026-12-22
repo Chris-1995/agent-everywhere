@@ -19,6 +19,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,7 @@ STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/shar
 META = STATE / "meta"
 CARDS = STATE / "cards"
 TURNS = STATE / "turns"
+PAGES = STATE / "pages"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
 SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "").strip() or "/home/pi/code"
 
@@ -55,7 +57,7 @@ HISTORY_HASH_FETCH = min(HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK, OPENCODE_ME
 
 # Per-session message previews keyed by (session updated, limit). The updated
 # timestamp comes from opencode itself, so a new turn makes the key miss.
-_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict]]] = {}
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict], bool]] = {}
 # Derived titles for blank/generic opencode titles, keyed by session updated.
 _TITLE_CACHE: dict[str, tuple[int, str]] = {}
 # Title state for blank/generic opencode titles, keyed by session id:
@@ -67,6 +69,9 @@ _TITLE_STATE: dict[str, dict] = {}
 # preview after a say, decision or delete landed.
 _HISTORY_CACHE_GEN: dict[str, int] = {}
 _HISTORY_CACHE_LOCK = threading.Lock()
+# Bumped when a session's page file is deleted, so an in-flight history fetch
+# cannot write the file back after the delete.
+_PAGE_GEN: dict[str, int] = {}
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
@@ -370,12 +375,19 @@ def list_sessions(limit: int = 20) -> list[dict]:
     return result
 
 
-def _history_cache_get(sid: str, key: tuple[int, int]) -> tuple[list[dict] | None, int]:
+def _history_cache_get(
+    sid: str, updated: int, limit: int,
+) -> tuple[list[dict] | None, int]:
+    """Cached messages for `updated` when they cover `limit` or the full history."""
     with _HISTORY_CACHE_LOCK:
         generation = _HISTORY_CACHE_GEN.get(sid, 0)
         cached = _HISTORY_CACHE.get(sid)
-        if cached is not None and cached[0] == key:
-            return cached[1], generation
+        if cached is not None and cached[0][0] == updated:
+            cached_limit = cached[0][1]
+            messages = cached[1]
+            complete = bool(cached[2]) if len(cached) > 2 else False
+            if cached_limit >= limit or complete or len(messages) >= limit:
+                return messages, generation
     return None, generation
 
 
@@ -384,6 +396,7 @@ def _history_cache_set(
     key: tuple[int, int],
     messages: list[dict],
     generation: int,
+    complete: bool = False,
 ) -> None:
     with _HISTORY_CACHE_LOCK:
         if _HISTORY_CACHE_GEN.get(sid, 0) != generation:
@@ -391,7 +404,11 @@ def _history_cache_set(
         cached = _HISTORY_CACHE.get(sid)
         if cached is not None and cached[0][0] > key[0]:
             return
-        _HISTORY_CACHE[sid] = (key, messages)
+        if cached is not None and cached[0][0] == key[0]:
+            old_complete = bool(cached[2]) if len(cached) > 2 else False
+            if not complete and (old_complete or len(cached[1]) >= len(messages)):
+                return
+        _HISTORY_CACHE[sid] = (key, messages, complete)
 
 
 def _history_cache_invalidate(sid: str) -> None:
@@ -412,25 +429,27 @@ def _history_cache_prune(ids: set[str]) -> None:
 
 
 def session_messages(sid: str, updated, limit: int) -> list[dict]:
-    """Latest `limit` messages of a session for the list preview; cached by updated."""
+    """Latest `limit` messages of a session for the list preview; cached by updated.
+
+    The cache holds the whole visible window of the fetch, so a later list
+    request with a larger `history` limit reuses it instead of fetching again.
+    """
     key = None
     generation = 0
     if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
         key = (updated, limit)
-        cached, generation = _history_cache_get(sid, key)
+        cached, generation = _history_cache_get(sid, updated, limit)
         if cached is not None:
-            return cached
+            return cached[-max(1, limit):]
     try:
-        status, response = recent_messages(sid, limit)
-        if status != 200 or not isinstance(response, dict):
+        status, response, messages, complete = _recent_turns(sid, limit)
+        if status != 200:
             return []
-        messages = response.get("messages")
-        messages = messages if isinstance(messages, list) else []
     except Exception:
         return []
     if key is not None:
-        _history_cache_set(sid, key, messages, generation)
-    return messages
+        _history_cache_set(sid, key, messages, generation, complete)
+    return messages[-max(1, limit):]
 
 
 def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
@@ -450,11 +469,32 @@ def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
                     continue
                 history_futures[sid] = pool.submit(
                     session_messages, sid, s.get("updated"), history_limit)
+    else:
+        # A cold list still needs Lavish URLs from message text; scan the latest
+        # window for sessions without a cached preview and remember what it finds.
+        pending = [
+            s for s in sessions
+            if s.get("id") and _cached_session_messages(s["id"], s.get("updated")) is None
+        ]
+        if pending:
+            with ThreadPoolExecutor(max_workers=min(len(pending), HISTORY_WORKERS)) as pool:
+                futures = [
+                    pool.submit(session_messages, s["id"], s.get("updated"), 1)
+                    for s in pending
+                ]
+                for future in futures:
+                    future.result()
     for s in sessions:
         sid = s.get("id")
         if history_limit > 0:
             history_future = history_futures.get(sid)
             s["messages"] = history_future.result() if history_future is not None else []
+        messages = s.get("messages") if history_limit > 0 else None
+        if messages is None:
+            messages = _cached_session_messages(sid, s.get("updated")) if sid else None
+        pages = session_pages(sid, messages) if sid else []
+        s["page"] = pages[-1]["url"] if pages else None
+        s["pages"] = pages
     return sessions
 
 
@@ -639,19 +679,21 @@ HISTORY_RAW_MIN = 20
 HISTORY_RAW_MAX = min(OPENCODE_MESSAGE_LIMIT_MAX, 200)
 
 
-def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
-    """Latest `limit` visible chat messages, oldest first.
+def _recent_turns(sid: str, limit: int = 50):
+    """Visible messages of one bounded raw window, oldest first.
 
-    opencode counts raw history entries, including blank assistant steps and idle
-    messages, so fetch a bounded window and grow it only while fewer visible
-    messages than requested were found.
+    Returns `(status, response, messages, complete)`. `messages` is the whole
+    visible window, not cut to `limit`, so callers can cache it and serve a
+    later larger limit from the same fetch. `complete` is true when the raw
+    window was not truncated, so `messages` is the session's full history.
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+    generation = _page_generation(sid)
     while True:
         status, response = session_history(sid, raw_limit, latest=True)
         if status != 200 or not isinstance(response, dict):
-            return status, response
+            return status, response, [], False
         raw = response.get("data")
         raw = raw if isinstance(raw, list) else []
         truncated = len(raw) >= raw_limit
@@ -661,8 +703,22 @@ def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
             while messages and messages[0].get("role") == "assistant":
                 messages.pop(0)
         if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
-            return 200, {"messages": messages[-wanted:]}
+            remember_page_entries(sid, pages_from_messages(messages), generation)
+            return 200, response, messages, not truncated
         raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
+
+
+def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
+    """Latest `limit` visible chat messages, oldest first.
+
+    opencode counts raw history entries, including blank assistant steps and idle
+    messages, so fetch a bounded window and grow it only while fewer visible
+    messages than requested were found.
+    """
+    status, response, messages, _ = _recent_turns(sid, limit)
+    if status != 200:
+        return status, response
+    return 200, {"messages": messages[-max(1, limit):]}
 
 
 def _message_page(sid: str, limit: int, cursor: str | None = None):
@@ -686,6 +742,7 @@ def history_page(sid: str, limit: int = 50, before: str | None = None):
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+    generation = _page_generation(sid)
     cursor = before or None
     raw: list = []
     seen_ids: set[str] = set()
@@ -720,6 +777,7 @@ def history_page(sid: str, limit: int = 50, before: str | None = None):
             cursor = next_cursor
             continue
         break
+    remember_page_entries(sid, pages_from_messages(turns), generation)
     return 200, {"messages": turns, "next": next_cursor,
                  "has_more": next_cursor is not None}
 
@@ -808,11 +866,14 @@ def _find_history_end(raw: list, after: str, truncated: bool,
 
 
 def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
+    generation = _page_generation(sid)
     status, response = session_history(sid, limit, latest=True)
     if status != 200:
         return status, response, None
     raw = response.get("data") if isinstance(response, dict) else []
-    return 200, response, raw if isinstance(raw, list) else []
+    raw = raw if isinstance(raw, list) else []
+    remember_page_entries(sid, pages_from_messages(chat_turns(raw)), generation)
+    return 200, response, raw
 
 
 def _is_assistant(msg) -> bool:
@@ -908,11 +969,16 @@ def chat_turns(raw: list) -> list[dict]:
             text = msg.get("text")
             if text is None:
                 text = (msg.get("payload") or {}).get("text") or ""
-            turns.append({
+            text = strip_context_card(text)
+            turn = {
                 "role": "user",
-                "text": strip_context_card(text),
+                "text": text,
                 "time": _message_time(msg),
-            })
+            }
+            page = message_page(text)
+            if page:
+                turn["page"] = page
+            turns.append(turn)
         elif kind == "assistant":
             text = _assistant_text(msg)
             turn_time = _message_time(msg)
@@ -925,15 +991,209 @@ def chat_turns(raw: list) -> list[dict]:
                     turns[-1]["time"] = turn_time
                 if agent:
                     turns[-1]["agent"] = agent
+                page = message_page(turns[-1]["text"])
+                if page:
+                    turns[-1]["page"] = page
             elif text.strip():
                 turn = {"role": "assistant", "text": text, "time": turn_time}
                 if agent:
                     turn["agent"] = agent
+                page = message_page(text)
+                if page:
+                    turn["page"] = page
                 turns.append(turn)
             previous_assistant = True
         else:
             previous_assistant = False
     return turns
+
+
+# ------------------------------------------------------------ lavish pages
+
+LAVISH_PAGE_RE = re.compile(
+    r"https?://[^\s<>()\[\]{}\"'`*_~]*:4387/session/[^\s<>()\[\]{}\"'`*_~]+"
+)
+
+
+def is_lavish_url(url) -> bool:
+    """True for an http(s) review URL on the Lavish port with a session key."""
+    if not isinstance(url, str) or not url or any(c.isspace() for c in url):
+        return False
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or port != 4387:
+        return False
+    return re.fullmatch(r"/session/[A-Za-z0-9-]+/?", parsed.path) is not None
+
+
+def extract_lavish_urls(text) -> list[str]:
+    """Lavish review URLs in text, oldest occurrence first, unique."""
+    if not isinstance(text, str):
+        return []
+    urls: list[str] = []
+    for match in LAVISH_PAGE_RE.findall(text):
+        url = match.rstrip(".,;:!?")
+        if not is_lavish_url(url):
+            continue
+        if url in urls:
+            urls.remove(url)
+        urls.append(url)
+    return urls
+
+
+def message_page(text) -> str | None:
+    urls = extract_lavish_urls(text)
+    return urls[-1] if urls else None
+
+
+def _page_path(sid: str) -> Path:
+    return PAGES / f"{_safe_sid(sid)}.json"
+
+
+def get_pages(sid: str) -> list[dict]:
+    path = _page_path(sid)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _merge_pages(stored, entries) -> list[dict]:
+    """Merge stored pages and extracted entries by URL, newest occurrence last."""
+    merged: dict[str, dict] = {}
+    order = 0
+    for page in stored or []:
+        url = page.get("url") if isinstance(page, dict) else None
+        if not isinstance(url, str) or not url:
+            continue
+        updated = page.get("updated")
+        if not isinstance(updated, int) or isinstance(updated, bool):
+            updated = 0
+        title = page.get("title") if isinstance(page.get("title"), str) else ""
+        merged[url] = {"url": url, "title": title, "updated": updated, "_order": order}
+        order += 1
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        url = entry.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        updated = entry.get("updated")
+        if not isinstance(updated, int) or isinstance(updated, bool):
+            updated = 0
+        previous = merged.get(url)
+        if previous is not None:
+            title = previous["title"]
+            if updated < previous["updated"]:
+                continue
+        else:
+            title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+        merged.pop(url, None)
+        merged[url] = {"url": url, "title": title, "updated": updated, "_order": order}
+        order += 1
+    pages = sorted(merged.values(), key=lambda p: (p["updated"], p["_order"]))
+    return [
+        {"url": p["url"], "title": p["title"], "updated": p["updated"]}
+        for p in pages
+    ]
+
+
+def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
+    url = url.strip()
+    with _session_lock(sid, "page"):
+        pages = get_pages(sid)
+        existing = next((p for p in pages if p.get("url") == url), None)
+        if title is None:
+            title = existing.get("title", "") if existing else ""
+        pages = [p for p in pages if p.get("url") != url]
+        entry = {"url": url, "title": title, "updated": _now_ms()}
+        pages.append(entry)
+        _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+    return entry, pages
+
+
+def _page_generation(sid: str) -> int:
+    with _HISTORY_CACHE_LOCK:
+        return _PAGE_GEN.get(sid, 0)
+
+
+def _delete_pages(sid: str) -> None:
+    """Remove a session's page file and invalidate in-flight history writes."""
+    with _session_lock(sid, "page"):
+        with _HISTORY_CACHE_LOCK:
+            _PAGE_GEN[sid] = _PAGE_GEN.get(sid, 0) + 1
+        try:
+            _page_path(sid).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def remember_page_entries(sid: str, entries, generation: int | None = None) -> None:
+    """Keep Lavish URLs found in messages without overwriting stored titles."""
+    if not entries:
+        return
+    with _session_lock(sid, "page"):
+        if generation is not None:
+            with _HISTORY_CACHE_LOCK:
+                if _PAGE_GEN.get(sid, 0) != generation:
+                    return
+        stored = get_pages(sid)
+        pages = _merge_pages(stored, entries)
+        if pages != stored:
+            _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+
+
+def remember_pages(sid: str, urls: list[str], timestamp=None,
+                   generation: int | None = None) -> None:
+    if not urls:
+        return
+    updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
+    remember_page_entries(sid, [{"url": url, "updated": updated} for url in urls],
+                          generation)
+
+
+def pages_from_messages(messages) -> list[dict]:
+    entries: list[dict] = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        text = msg.get("text") or ""
+        urls = extract_lavish_urls(text)
+        if not urls:
+            continue
+        ts = msg.get("time")
+        if not isinstance(ts, int) or isinstance(ts, bool):
+            ts = 0
+        for url in urls:
+            entries = [entry for entry in entries if entry["url"] != url]
+            entries.append({"url": url, "title": "", "updated": ts})
+    return entries
+
+
+def session_pages(sid: str, messages=None) -> list[dict]:
+    return _merge_pages(get_pages(sid), pages_from_messages(messages))
+
+
+def _cached_session_messages(sid: str, updated=None):
+    with _HISTORY_CACHE_LOCK:
+        cached = _HISTORY_CACHE.get(sid)
+    if cached is None:
+        return None
+    if isinstance(updated, int) and not isinstance(updated, bool) and cached[0][0] != updated:
+        return None
+    return cached[1]
 
 
 # ------------------------------------------------------------ channel profile
@@ -1094,22 +1354,27 @@ def set_turn(sid: str, turn: dict) -> dict:
 
 
 def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
-                 **fields) -> None:
+                 **fields) -> bool:
+    """Update a stored turn; False when it was deleted or belongs to another turn."""
     with _TURN_LOCK:
         turn = _read_turn(sid)
         if not turn or turn.get("id") != turn_id:
-            return
+            return False
         if only_state is not None and turn.get("state") != only_state:
-            return
+            return False
         turn.update(fields)
         _write_turn(sid, turn)
+        return True
 
 
 def _monitor_turn(sid: str, turn_id: str, user_time,
                   user_id: str | None = None,
-                  done: threading.Event | None = None) -> None:
+                  done: threading.Event | None = None,
+                  generation: int | None = None) -> None:
     """Wait for the turn in the background, polling its partial text meanwhile."""
     key = (sid, turn_id)
+    if generation is None:
+        generation = _page_generation(sid)
     stop_partial = threading.Event()
 
     def poll_partial() -> None:
@@ -1155,8 +1420,11 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
         if failure:
             _update_turn(sid, turn_id, state="failed", error=failure, partial="")
             return
-        _update_turn(sid, turn_id, state="done", answer=answer,
-                     time=answer_time or 0, error=None, partial="")
+        if _update_turn(sid, turn_id, state="done", answer=answer,
+                        time=answer_time or 0, error=None, partial=""):
+            # Only record pages while the turn (and its session file) still exists.
+            remember_pages(sid, extract_lavish_urls(answer), answer_time,
+                           generation)
     except Exception as exc:
         stop_partial.set()
         _update_turn(sid, turn_id, state="failed",
@@ -1171,17 +1439,20 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
 
 
 def start_turn_monitor(sid: str, turn: dict,
-                       done: threading.Event | None = None) -> None:
+                       done: threading.Event | None = None,
+                       generation: int | None = None) -> None:
     key = (sid, turn["id"])
     with _ACTIVE_LOCK:
         if key in _ACTIVE_TURNS:
             return
         _ACTIVE_TURNS.add(key)
+    if generation is None:
+        generation = _page_generation(sid)
     user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
     user_id = turn.get("user_id") if isinstance(turn.get("user_id"), str) else None
     thread = threading.Thread(
         target=_monitor_turn,
-        args=(sid, turn["id"], user.get("time"), user_id, done),
+        args=(sid, turn["id"], user.get("time"), user_id, done, generation),
         daemon=True,
     )
     thread.start()
@@ -1222,26 +1493,40 @@ class Handler(BaseHTTPRequestHandler):
     def _send_turn(self, turn: dict) -> None:
         state = turn.get("state")
         user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
-        user_body = {"text": user.get("text") or "", "time": user.get("time")}
+        user_text = user.get("text") or ""
+        user_body = {"text": user_text, "time": user.get("time")}
+        user_page = user.get("page") or message_page(user_text)
+        if user_page:
+            user_body["page"] = user_page
         if state == "done":
-            return self._send(200, {
+            answer = turn.get("answer") or ""
+            body = {
                 "accepted": True,
-                "answer": turn.get("answer") or "",
+                "answer": answer,
                 "time": turn.get("time") or 0,
                 "user": user_body,
-            })
+            }
+            page = message_page(answer)
+            if page:
+                body["page"] = page
+            return self._send(200, body)
         if state == "failed":
             return self._send(502, {
                 "accepted": False,
                 "error": turn.get("error") or "turn failed",
             })
-        return self._send(202, {
+        partial = turn.get("partial") or ""
+        body = {
             "accepted": True,
             "pending": True,
             "turn": turn.get("id"),
-            "partial": turn.get("partial") or "",
+            "partial": partial,
             "user": user_body,
-        })
+        }
+        page = message_page(partial)
+        if page:
+            body["page"] = page
+        return self._send(202, body)
 
     def _read(self) -> dict:
         try:
@@ -1416,6 +1701,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "a turn is already running in this session",
                 })
             try:
+                page_generation = _page_generation(sid)
                 pending = get_turn(sid)
                 if pending and pending.get("state") == "pending":
                     return self._send(409, {
@@ -1440,19 +1726,25 @@ class Handler(BaseHTTPRequestHandler):
                     user_text = (user.get("payload") or {}).get("text") or prompt
                 _history_cache_invalidate(sid)
                 _write_title_from_history(sid)
+                user_body = {
+                    "text": strip_context_card(user_text),
+                    "time": user_time,
+                }
+                user_page = message_page(user_body["text"])
+                if user_page:
+                    user_body["page"] = user_page
+                remember_pages(sid, extract_lavish_urls(user_body["text"]), user_time,
+                               page_generation)
                 turn = {
                     "id": uuid.uuid4().hex,
                     "state": "pending",
                     "created": int(time.time()),
-                    "user": {
-                        "text": strip_context_card(user_text),
-                        "time": user_time,
-                    },
+                    "user": user_body,
                     "user_id": user_id,
                 }
                 set_turn(sid, turn)
                 done = threading.Event()
-                start_turn_monitor(sid, turn, done)
+                start_turn_monitor(sid, turn, done, page_generation)
                 done.wait(TURN_GRACE)
                 current = get_turn(sid)
                 return self._send_turn(
@@ -1466,6 +1758,19 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "model":
             status, payload = switch_session_model(parts[1], data)
             return self._send(status, payload)
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "page":
+            url = data.get("url")
+            if not isinstance(url, str) or not is_lavish_url(url.strip()):
+                return self._send(400, {"error": "url must be an http(s) Lavish review URL on port 4387"})
+            title = data.get("title")
+            if title is not None and not isinstance(title, str):
+                return self._send(400, {"error": "title must be a string"})
+            entry, pages = add_page(parts[1], url.strip(), title)
+            return self._send(200, {
+                "page": entry["url"],
+                "pages": pages,
+            })
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "card":
             if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
@@ -1553,6 +1858,7 @@ class Handler(BaseHTTPRequestHandler):
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
+            _delete_pages(parts[1])
             return self._send(200 if status < 400 else status, {"deleted": status < 400})
         return self._send(404, {"error": "unknown path"})
 

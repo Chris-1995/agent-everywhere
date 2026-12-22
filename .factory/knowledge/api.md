@@ -52,7 +52,8 @@ knowledge-base question about 30 s.
 
 State lives under `~/.local/share/agent-everywhere/` (override with
 `AGENT_EVERYWHERE_STATE`); one JSON file per session holds the channel card under `meta/`,
-one holds the decision card under `cards/`. New sessions target
+one holds the decision card under `cards/`, and one holds the Lavish page list under
+`pages/`. New sessions target
 `AGENT_EVERYWHERE_SESSION_DIRECTORY` (default `/home/pi/code`; the service unit sets it
 explicitly), sent as `location.directory` on `POST /api/session` so creation does not
 inherit the bridge's working directory. Listing stays global across OpenCode projects.
@@ -78,7 +79,10 @@ Existing routes:
   /api/session/<id>/model` and returns 200 with the flat model ref (`variant` `"default"`
   when omitted). Opencode errors keep their status with `error` text.
 - `GET /sessions?limit=N`; each item has `id`, `title`, `agent`, `kind`, `updated`,
-  `channel`. Blank-title history lookups for the title fallback run in a parallel pool
+  `channel`, `page` (latest Lavish review URL or `null`) and `pages` (all page entries
+  with `url`, `title`, `updated`). Lavish URLs are extracted from session message text;
+  `POST /sessions/<id>/page` adds or updates a stored entry. Blank-title history lookups
+  for the title fallback run in a parallel pool
   with up to 5 workers, no sequential per-session title loop. `kind` is `decision` when an open card exists, `factory` when
   `location.directory` lies under the software-factory workspace
   (`/mnt/oc-storage/factory`, override `SOFTWARE_FACTORY_WORKSPACES`), else the
@@ -103,7 +107,10 @@ Existing routes:
   Optional `history=K` (default 0, non-numeric returns 400) adds `messages` (latest K
   oldest-first) to every item. The bridge fetches those histories concurrently (up to 16
   workers) and caches each preview in memory keyed by the session's opencode `updated`
-  timestamp and `K`; `say`, `decision` and `delete` invalidate the session entry, a late
+  timestamp and `K`; the cache stores the whole visible window of the fetch (plus a
+  complete flag when the raw window was not truncated) and serves larger `K` from it, so
+  the cold-list scan and the phone's following `history=5` make one history call per
+  session; `say`, `decision` and `delete` invalidate the session entry, a late
   older/invalidated fetch is ignored, and the cache is pruned to the sessions in the
   current list. Measured on the Pi with
   `python3 tools/session_load_timing.py` (mocked 0.47 s opencode call, 10 sessions,
@@ -146,12 +153,30 @@ Existing routes:
   user message `id` (falling back to the start time, never the whole history). Client
   disconnects during a response are swallowed (`BrokenPipeError`, `ConnectionResetError`),
   and the server `handle_error` ignores them instead of printing a traceback.
-- `DELETE /sessions/<id>`; removes the session and its channel and card files.
+- `POST /sessions/<id>/page` with `{"url", "title"}` validates an `http(s)` Lavish review
+  URL (`:4387/session/<key>`, key letters/digits/hyphens, so Markdown-wrapped URLs are
+  rejected) and stores or updates it under `pages/<id>.json` as a list of `url`, `title`,
+  `updated` entries (`updated` in epoch milliseconds, matching opencode message times);
+  an invalid URL returns 400. Re-posting or re-seeing a URL moves it to the end with the
+  newer timestamp while keeping a stored title. Returns the latest `page` URL and the
+  `pages` list.
+- `DELETE /sessions/<id>`; removes the session and its channel, card, turn and page files.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
-  entries include `agent` when opencode provides it. The bridge fetches a bounded raw
+  entries include `agent` when opencode provides it, and any message whose text contains
+  a Lavish review URL (`:4387/session/<key>`, Markdown backticks/asterisks/underscores
+  and trailing punctuation ignored) gets a `page` URL field (the latest URL in
+  that message). Messages without a Lavish URL keep the old shape; turn responses carry
+  the same `page` field on the answer and on `user` when present. Extraction uses every
+  message returned by a history fetch, not only the visible slice, including
+  `/history/hash`, `/history?after=<hash>` (tail and reset) and older pages via
+  `/history?before=<cursor>`; a cold `GET /sessions` scans each session's latest window
+  once per `updated` timestamp to remember pages (bound:
+  the fetched window, at least 20 raw messages). A finishing turn monitor records the
+  answer's pages only when `_update_turn` still finds its turn file, so deleting a session
+  with a pending turn does not recreate `pages/<id>.json`. The bridge fetches a bounded raw
   window from `/api/session/<id>/message?order=desc&limit=M` (`M` starts at
-  `max(4*N, 20)`, capped at 1000, and doubles only while fewer than N visible messages
+  `max(4*N, 20)`, capped at 200, and doubles only while fewer than N visible messages
   result, dropping a leading assistant fragment if the window starts mid-answer).
   Consecutive assistant raw messages are steps of one answer and join into one assistant
   message; blank assistant steps (tool/reasoning only) do not create or consume a
@@ -165,7 +190,8 @@ Existing routes:
   call `limit<=200&cursor=<before>` without `order`. Raw pages are consumed whole, a
   leading assistant turn crossing a raw boundary pulls older pages until the turn is
   whole, duplicate raw ids across pages are dropped, and `next`/`has_more` are
-  null/false at the start of the session. `HISTORY_RAW_MAX` is capped at 200 (opencode
+  null/false at the start of the session. Returned messages carry the same `page` field
+  and remember their Lavish URLs under the page generation, like the other history paths. `HISTORY_RAW_MAX` is capped at 200 (opencode
   rejects larger limits). Plain `/history`, `?after=<hash>` and `/history/hash` keep
   their old response shapes.
 - `POST /sessions/<id>/card` stores the posted card JSON under `cards/<id>.json`. The body
