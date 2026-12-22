@@ -706,3 +706,35 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `saveError` and `DesktopApp` keeps the settings screen open on failure.
 - README state table no longer lists car notifications, decision list and status as in
   progress.
+
+## Device-local chat list (#136, 2026-12-22)
+
+- `shared/commonMain/ChatList.kt` holds `ChatListEntry(sessionId, title, preview, time,
+  kind, page)` and `ChatListStore` (`load`/`save`), plus `InMemoryChatListStore` and pure
+  helpers (`Session.toChatListEntry`, `ChatListEntry.toSession`, `withSession`,
+  `withoutSession`, `refreshFrom`, `toSessions`). One entry stores only list metadata and
+  the last preview/time; the server session stays the source of truth for the conversation.
+- `shared/jvmCommonMain/FileChatListStore.kt` stores one JSON file (`{"entries":[...]}`)
+  atomically; missing or corrupt files load as an empty list (fresh install starts empty).
+  Phone uses `filesDir/local-chats.json`, car `filesDir/local-chats.json`, desktop
+  `$XDG_DATA_HOME/agent-everywhere/local-chats.json` (`defaultDesktopChatListFile`).
+- `SessionsFlow` takes `localList: ChatListStore`; `load()` fetches the server list and
+  shows only sessions whose ids are in the local list (local entries missing from the
+  server list keep their cached metadata), refreshes cached title/preview/time from list
+  and preview responses, and on a failed load falls back to cached local sessions.
+  `open(session)` and `addExisting(session)` add a session and open it in one step;
+  `create()` adds the new session; `removeFromList(sessionId)` and
+  `requestDelete`/`confirmDelete` remove only the local entry (and its chat cache) and
+  never call `BridgeClient.deleteSession`. No automatic create on an empty list
+  (`createDirectly` is gone); fresh install shows the loaded empty list with New Session.
+- Phone/desktop `AeSessionsScreen` keeps the overflow action as `Remove from list`
+  (tag `session_remove_<id>`) with a local-removal confirmation dialog (`Remove from
+  list?`, button `Remove`); the old server-delete dialog text and server-delete path are
+  gone. Car uses the same store and shared helpers, keeps local deletion (no server
+  delete) and shows a New session row on an empty loaded list. Phone E2E seeds
+  `local-chats.json` from the fake server for list tests (`seedLocalListFromServer`) and
+  covers remove-from-list leaving the server session alive.
+- Tests: `commonTest/ChatListTest.kt`, `commonTest/SessionsFlowTest.kt` (fresh install,
+  auto-add, Add Existing, remove, local delete, metadata offline), `commonTest/
+  PhoneSessionsStateTest.kt`, `desktopTest/FileChatListStoreTest.kt` (fresh install,
+  round trip, corrupt fallback), car state/template tests.

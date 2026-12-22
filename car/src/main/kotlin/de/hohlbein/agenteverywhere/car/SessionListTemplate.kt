@@ -15,7 +15,7 @@ import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 
 private const val SESSIONS_TITLE = "Sessions"
 private const val NEW_SESSION_TITLE = "New session"
-private const val DELETE_TITLE = "Delete session?"
+private const val REMOVE_TITLE = "Remove from list?"
 
 internal sealed interface SessionSelection {
     data object Create : SessionSelection
@@ -73,15 +73,15 @@ fun buildSessionListTemplate(
     if (sessions.isEmpty()) {
         val createErrorRow = createError?.let { Row.Builder().setTitle(it).build() }
         val topRows = offlineRows + loadErrorRows + listOfNotNull(createErrorRow)
-        val hasNewSessionRow = createErrorRow != null
+        val showNewSession = loadErrorRows.isEmpty() && (offlineRows.isEmpty() || createErrorRow != null)
         val list = ItemList.Builder()
-        if (hasNewSessionRow || hasLoadErrorRow) {
+        if (showNewSession || hasLoadErrorRow) {
             list.setOnSelectedListener { index ->
                 when (
                     sessionSelection(
                         index,
                         offlineRows.size,
-                        hasErrorRow = hasNewSessionRow,
+                        hasErrorRow = createErrorRow != null,
                         hasLoadErrorRow = hasLoadErrorRow,
                     )
                 ) {
@@ -92,7 +92,7 @@ fun buildSessionListTemplate(
             }
         }
         topRows.forEach { list.addItem(it) }
-        if (hasNewSessionRow) {
+        if (showNewSession) {
             list.addItem(newSessionRow())
         } else if (topRows.isEmpty()) {
             list.addItem(Row.Builder().setTitle(error ?: "No sessions").build())
@@ -149,7 +149,7 @@ fun buildDeleteConfirmationTemplate(
     onCancel: () -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
-    if (deleting) return loadingTemplate(DELETE_TITLE, status, context)
+    if (deleting) return loadingTemplate(REMOVE_TITLE, status, context)
     val rows = mutableListOf<Row>()
     rows += statusRows(status)
     val title = sessionTitle(session.title)
@@ -158,7 +158,7 @@ fun buildDeleteConfirmationTemplate(
     }
     if (error != null) rows += Row.Builder().setTitle(error).build()
     rows += Row.Builder()
-        .setTitle("Delete")
+        .setTitle("Remove")
         .setOnClickListener { onConfirm() }
         .build()
     rows += Row.Builder()
@@ -168,7 +168,7 @@ fun buildDeleteConfirmationTemplate(
     val list = ItemList.Builder()
     rows.forEach { list.addItem(it) }
     return ListTemplate.Builder()
-        .setHeader(statusHeader(DELETE_TITLE, status, context))
+        .setHeader(statusHeader(REMOVE_TITLE, status, context))
         .setSingleList(list.build())
         .build()
 }
@@ -195,7 +195,7 @@ private fun conversationItem(
         builder.addAction(
             Action.Builder()
                 .setIcon(CarTheme.icon(context, R.drawable.ic_delete, CarTheme.danger))
-                .setTitle("Delete")
+                .setTitle("Remove")
                 .setOnClickListener { onDelete(session) }
                 .build(),
         )

@@ -10,20 +10,21 @@ class PhoneSessionsStateTest {
     private val existing = Session("ses_one", "Nightly run")
 
     @Test
-    fun emptyLoadCreatesDirectly() {
+    fun emptyLoadIsReadyWithoutAutoCreating() {
         val state = PhoneSessionsState().loaded(emptyList())
 
-        assertTrue(state.createDirectly)
-        assertFalse(state.hasNewSessionRow)
+        assertEquals(emptyList<Session>(), state.sessions)
+        assertTrue(state.loaded)
         assertFalse(state.loading)
+        assertNull(state.createError)
+        assertTrue(state.loadFailed("Bridge down", unreachable = true).sessions == null)
     }
 
     @Test
-    fun existingSessionsShowTheNewSessionRowAndDoNotCreate() {
+    fun existingSessionsStayAndDoNotCreate() {
         val state = PhoneSessionsState().loaded(listOf(existing))
 
-        assertFalse(state.createDirectly)
-        assertTrue(state.hasNewSessionRow)
+        assertTrue(state.loaded)
         assertEquals("Nightly run", state.sessions!!.single().title)
     }
 
@@ -31,7 +32,6 @@ class PhoneSessionsStateTest {
     fun failedReloadOfAnEmptyListShowsTheErrorInsteadOfCreating() {
         val loading = PhoneSessionsState().loaded(emptyList()).startLoad()
         assertTrue(loading.loading)
-        assertFalse(loading.createDirectly)
 
         val failed = loading.loadFailed("HTTP 500")
 
@@ -39,11 +39,10 @@ class PhoneSessionsStateTest {
         assertEquals("HTTP 500", failed.loadError)
         assertFalse(failed.loading)
         assertFalse(failed.unreachable)
-        assertFalse(failed.createDirectly)
     }
 
     @Test
-    fun unreachableReloadOfAnEmptyListDoesNotCreateDirectly() {
+    fun unreachableReloadOfAnEmptyListKeepsTheEmptyList() {
         val failed = PhoneSessionsState().loaded(emptyList())
             .startLoad()
             .loadFailed("Bridge down", unreachable = true)
@@ -51,16 +50,37 @@ class PhoneSessionsStateTest {
         assertEquals(emptyList(), failed.sessions)
         assertNull(failed.loadError)
         assertTrue(failed.unreachable)
-        assertFalse(failed.createDirectly)
     }
 
     @Test
-    fun failedLoadDoesNotCreateDirectly() {
+    fun failedFirstLoadKeepsSessionsUnknown() {
         val state = PhoneSessionsState().startLoad().loadFailed("Bridge offline")
 
-        assertFalse(state.createDirectly)
         assertEquals("Bridge offline", state.loadError)
         assertNull(state.sessions)
+        assertFalse(state.loaded)
+    }
+
+    @Test
+    fun offlineLoadFillsCachedLocalSessions() {
+        val cached = listOf(
+            Session(
+                "ses_one",
+                "Nightly run",
+                listOf(Message("assistant", "Last answer", 7)),
+            ),
+        )
+
+        val failed = PhoneSessionsState().startLoad().loadFailed(
+            "Bridge down",
+            unreachable = true,
+            cached = cached,
+        )
+
+        assertEquals(cached, failed.sessions)
+        assertTrue(failed.unreachable)
+        assertFalse(failed.loaded)
+        assertNull(failed.loadError)
     }
 
     @Test
@@ -71,7 +91,6 @@ class PhoneSessionsStateTest {
         assertNull(failed.loadError)
         assertTrue(failed.unreachable)
         assertFalse(failed.loaded)
-        assertFalse(failed.createDirectly)
         assertTrue(shouldReloadOnVpnReconnect(true, failed.loaded, failed.unreachable))
 
         val loaded = failed.loaded(listOf(existing))
@@ -117,7 +136,6 @@ class PhoneSessionsStateTest {
         assertEquals("HTTP 500", failed.loadError)
         assertFalse(failed.unreachable)
         assertFalse(failed.loading)
-        assertFalse(failed.createDirectly)
     }
 
     @Test
@@ -130,7 +148,6 @@ class PhoneSessionsStateTest {
         assertNull(failed.loadError)
         assertTrue(failed.unreachable)
         assertFalse(failed.loading)
-        assertFalse(failed.createDirectly)
     }
 
     @Test
@@ -148,7 +165,6 @@ class PhoneSessionsStateTest {
         val state = PhoneSessionsState().loaded(emptyList()).startCreate()
 
         assertTrue(state.creating)
-        assertFalse(state.createDirectly)
     }
 
     @Test
@@ -158,13 +174,11 @@ class PhoneSessionsStateTest {
             .createFailed("model unavailable")
 
         assertFalse(failed.creating)
-        assertFalse(failed.createDirectly)
         assertEquals("model unavailable", failed.createError)
 
         val retried = failed.startCreate()
         assertTrue(retried.creating)
         assertNull(retried.createError)
-        assertFalse(retried.createDirectly)
     }
 
     @Test
@@ -178,7 +192,6 @@ class PhoneSessionsStateTest {
         assertEquals("ses_new", state.openedSessionId)
         assertFalse(state.creating)
         assertNull(state.createError)
-        assertTrue(state.hasNewSessionRow)
 
         val handled = state.openedSessionHandled()
         assertNull(handled.openedSessionId)
@@ -196,6 +209,28 @@ class PhoneSessionsStateTest {
 
         assertEquals(1, again.sessions!!.count { it.id == "ses_new" })
         assertEquals("Named", again.sessions!!.single().title)
+    }
+
+    @Test
+    fun openedSessionIsAddedToTheLocalListAutomatically() {
+        val opened = PhoneSessionsState().loaded(emptyList())
+            .withSession(Session("ses_added", "Existing chat"))
+
+        assertEquals(listOf("ses_added"), opened.sessions!!.map { it.id })
+        assertEquals("Existing chat", opened.sessions!!.single().title)
+        assertTrue(opened.loaded)
+        assertFalse(opened.loading)
+    }
+
+    @Test
+    fun openingAnExistingSessionKeepsItsPreviewAndUpdatesMetadata() {
+        val preview = Message("assistant", "Latest answer", 2)
+        val state = PhoneSessionsState().loaded(listOf(existing.copy(messages = listOf(preview))))
+            .withSession(Session("ses_one", "Renamed"))
+
+        val session = state.sessions!!.single()
+        assertEquals("Renamed", session.title)
+        assertEquals(listOf(preview), session.messages)
     }
 
     @Test
@@ -246,12 +281,13 @@ class PhoneSessionsStateTest {
 
         val updated = loaded.previewsLoaded(
             listOf(
-                existing.copy(messages = messages),
+                existing.copy(title = "Renamed", messages = messages),
                 other.copy(messages = emptyList()),
             ),
         )
 
         assertEquals(messages, updated.sessions!!.first().messages)
+        assertEquals("Renamed", updated.sessions!!.first().title)
         assertEquals(emptyList(), updated.sessions!!.last().messages)
         assertEquals(loaded, loaded.previewsLoaded(emptyList()))
     }
@@ -286,76 +322,31 @@ class PhoneSessionsStateTest {
 
         val requested = loaded.requestDelete("ses_one")
         assertEquals("ses_one", requested.pendingDeleteId)
-        assertNull(requested.deletingSessionId)
         assertEquals(listOf("ses_one"), requested.sessions!!.map { it.id })
 
         val cancelled = requested.cancelDelete()
         assertNull(cancelled.pendingDeleteId)
-        assertNull(cancelled.deleteError)
-
-        val deleting = requested.startDelete("ses_one")
-        assertNull(deleting.pendingDeleteId)
-        assertEquals("ses_one", deleting.deletingSessionId)
-        assertFalse(deleting.unreachable)
     }
 
     @Test
-    fun deletedSessionIsRemovedAndClearsDeleting() {
+    fun deletedSessionIsRemovedFromTheLocalList() {
         val state = PhoneSessionsState().loaded(listOf(existing, Session("ses_two", "Park")))
             .requestDelete("ses_one")
-            .startDelete("ses_one")
             .deleted("ses_one")
 
         assertEquals(listOf("ses_two"), state.sessions!!.map { it.id })
         assertNull(state.pendingDeleteId)
-        assertNull(state.deletingSessionId)
-        assertNull(state.deleteError)
+        assertTrue(state.loaded)
     }
 
     @Test
-    fun deleteFailureKeepsTheListAndShowsTheError() {
-        val state = PhoneSessionsState().loaded(listOf(existing))
-            .requestDelete("ses_one")
-            .startDelete("ses_one")
-            .deleteFailed("model unavailable")
-
-        assertEquals(listOf("ses_one"), state.sessions!!.map { it.id })
-        assertNull(state.deletingSessionId)
-        assertEquals("model unavailable", state.deleteError)
-        assertFalse(state.unreachable)
-
-        val unreachable = state.startDelete("ses_one").deleteFailed("timeout", unreachable = true)
-        assertTrue(unreachable.unreachable)
-        assertNull(unreachable.deleteError)
-        assertTrue(shouldReloadOnVpnReconnect(true, unreachable.loaded, unreachable.unreachable))
-    }
-
-    @Test
-    fun deletingTheOnlySessionReloadsEmptyAndCreatesAgain() {
+    fun deletingTheOnlySessionLeavesAnEmptyLoadedList() {
         val deleted = PhoneSessionsState().loaded(listOf(existing))
             .requestDelete("ses_one")
-            .startDelete("ses_one")
             .deleted("ses_one")
+
         assertEquals(emptyList<Session>(), deleted.sessions)
-
-        val reloaded = deleted.startLoad().loaded(emptyList())
-
-        assertTrue(reloaded.createDirectly)
-    }
-
-    @Test
-    fun reloadClearsAStaleDeleteError() {
-        val failed = PhoneSessionsState().loaded(listOf(existing))
-            .requestDelete("ses_one")
-            .startDelete("ses_one")
-            .deleteFailed("model unavailable")
-        assertEquals("model unavailable", failed.deleteError)
-
-        val reloading = failed.startLoad()
-        assertNull(reloading.deleteError)
-
-        val reloaded = failed.loaded(listOf(existing))
-        assertNull(reloaded.deleteError)
+        assertTrue(deleted.loaded)
     }
 
     @Test

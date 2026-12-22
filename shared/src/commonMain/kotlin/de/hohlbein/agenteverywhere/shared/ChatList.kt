@@ -1,0 +1,102 @@
+package de.hohlbein.agenteverywhere.shared
+
+/**
+ * One device-local chat list entry: the session id plus cached list metadata.
+ * The server session stays the source of truth for the conversation.
+ */
+data class ChatListEntry(
+    val sessionId: String,
+    val title: String = "",
+    val preview: String = "",
+    val time: Long = 0,
+    val kind: SessionKind = SessionKind.GENERAL,
+    val page: String? = null,
+)
+
+interface ChatListStore {
+    fun load(): List<ChatListEntry>
+
+    fun save(entries: List<ChatListEntry>)
+}
+
+class InMemoryChatListStore(initial: List<ChatListEntry> = emptyList()) : ChatListStore {
+    private var entries: List<ChatListEntry> = initial
+
+    override fun load(): List<ChatListEntry> = entries
+
+    override fun save(entries: List<ChatListEntry>) {
+        this.entries = entries
+    }
+}
+
+fun Session.toChatListEntry(): ChatListEntry {
+    val latest = messages.lastOrNull { it.text.isNotBlank() }
+    return ChatListEntry(
+        sessionId = id,
+        title = title,
+        preview = latest?.text.orEmpty(),
+        time = latest?.time ?: 0L,
+        kind = kind,
+        page = page,
+    )
+}
+
+fun ChatListEntry.toSession(): Session = Session(
+    id = sessionId,
+    title = title,
+    messages = if (preview.isNotBlank()) {
+        listOf(Message("assistant", preview, time))
+    } else {
+        emptyList()
+    },
+    kind = kind,
+    page = page,
+)
+
+fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
+    val latest = session.messages.lastOrNull { it.text.isNotBlank() }
+    return copy(
+        title = session.title.ifBlank { title },
+        kind = session.kind,
+        page = session.page,
+        preview = latest?.text ?: preview,
+        time = latest?.time ?: time,
+    )
+}
+
+fun List<ChatListEntry>.withSession(session: Session): List<ChatListEntry> =
+    if (any { it.sessionId == session.id }) {
+        map { entry ->
+            if (entry.sessionId == session.id) entry.updatedFrom(session) else entry
+        }
+    } else {
+        this + session.toChatListEntry()
+    }
+
+fun List<ChatListEntry>.withoutSession(sessionId: String): List<ChatListEntry> =
+    filterNot { it.sessionId == sessionId }
+
+fun List<ChatListEntry>.refreshFrom(sessions: List<Session>): List<ChatListEntry> {
+    val byId = sessions.associateBy { it.id }
+    return map { entry -> byId[entry.sessionId]?.let { entry.updatedFrom(it) } ?: entry }
+}
+
+/** Local list sessions with the newest server metadata and the last known preview. */
+fun List<ChatListEntry>.toSessions(
+    serverSessions: List<Session> = emptyList(),
+    previous: List<Session> = emptyList(),
+): List<Session> {
+    val serverById = serverSessions.associateBy { it.id }
+    val previousById = previous.associateBy { it.id }
+    return refreshFrom(serverSessions).map { entry ->
+        val cached = entry.toSession()
+        val server = serverById[entry.sessionId]
+        val prior = previousById[entry.sessionId]
+        val messages = when {
+            server != null && server.messages.isNotEmpty() -> server.messages
+            prior != null && prior.messages.isNotEmpty() -> prior.messages
+            else -> cached.messages
+        }
+        cached.copy(messages = messages)
+    }
+}

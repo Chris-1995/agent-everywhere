@@ -8,13 +8,14 @@ private const val SESSION_LIMIT = 10
 private const val HISTORY_LIMIT = 5
 private const val LOAD_ERROR = "Could not load sessions"
 private const val CREATE_ERROR = "Could not create a session"
-private const val DELETE_ERROR = "Could not delete the session"
 
 /**
- * Session list flow shared by the phone and desktop screens.
+ * Session list flow shared by the phone and desktop screens over the device-local chat list.
  *
- * A reload requested while a fetch is in flight is queued and the in-flight
- * response is discarded, so a deleted row cannot come back.
+ * The list holds only chats opened, created or added on this device. A reload requested
+ * while a fetch is in flight is queued and the in-flight response is discarded, so a
+ * removed row cannot come back. Deleting and Remove from list only change the local list;
+ * server sessions are never deleted from the app.
  */
 class SessionsFlow(
     private val client: BridgeClient,
@@ -24,6 +25,7 @@ class SessionsFlow(
     private val onState: (PhoneSessionsState) -> Unit = {},
     private val onOpen: (Session) -> Unit = {},
     private val cache: ChatCacheStore? = null,
+    private val localList: ChatListStore = InMemoryChatListStore(),
 ) {
     var state: PhoneSessionsState = PhoneSessionsState()
         private set
@@ -34,6 +36,13 @@ class SessionsFlow(
     private fun update(next: PhoneSessionsState) {
         state = next
         onState(next)
+    }
+
+    private fun storedEntries(): List<ChatListEntry> =
+        runCatching { localList.load() }.getOrDefault(emptyList())
+
+    private fun persist(entries: List<ChatListEntry>) {
+        runCatching { localList.save(entries) }
     }
 
     fun load() {
@@ -51,6 +60,7 @@ class SessionsFlow(
                 val result = withContext(ioDispatcher) {
                     runCatching { client.sessions(limit = SESSION_LIMIT) }
                 }
+                val local = withContext(ioDispatcher) { storedEntries() }
                 if (reloadPending) {
                     reloadPending = false
                     currentGeneration = ++generation
@@ -63,12 +73,27 @@ class SessionsFlow(
                         state.loadFailed(
                             message = it.message ?: LOAD_ERROR,
                             unreachable = it.isBridgeUnreachable(),
+                            cached = local.toSessions(previous = state.sessions.orEmpty()),
                         ),
                     )
                     loadInFlight = false
                     return@launch
                 }
-                update(state.loaded(sessions))
+                if (local.isEmpty()) {
+                    update(state.loaded(emptyList()))
+                    loadInFlight = false
+                    return@launch
+                }
+                val refreshed = local.refreshFrom(sessions)
+                withContext(ioDispatcher) { persist(refreshed) }
+                update(
+                    state.loaded(
+                        refreshed.toSessions(
+                            serverSessions = sessions,
+                            previous = state.sessions.orEmpty(),
+                        ),
+                    ),
+                )
                 loadInFlight = false
                 loadPreviews(currentGeneration)
                 return@launch
@@ -79,6 +104,8 @@ class SessionsFlow(
     // Rows appear after the list request; one aggregate request fills every preview.
     private fun loadPreviews(currentGeneration: Int) {
         scope.launch {
+            if (withContext(ioDispatcher) { storedEntries().isEmpty() }) return@launch
+            if (currentGeneration != generation) return@launch
             val previews = withContext(ioDispatcher) {
                 runCatching {
                     client.sessionsWithMessages(
@@ -87,9 +114,11 @@ class SessionsFlow(
                     )
                 }.getOrNull()
             }
-            if (currentGeneration == generation && previews != null) {
-                update(state.previewsLoaded(previews))
+            if (previews == null || currentGeneration != generation) return@launch
+            withContext(ioDispatcher) {
+                persist(storedEntries().refreshFrom(previews))
             }
+            update(state.previewsLoaded(previews))
         }
     }
 
@@ -104,6 +133,7 @@ class SessionsFlow(
             }
             result.onSuccess { id ->
                 val session = Session(id = id, title = "")
+                persist(storedEntries().withSession(session))
                 update(state.created(session).openedSessionHandled())
                 // A list fetch already in flight predates the new session; discard it.
                 if (loadInFlight) reloadPending = true
@@ -119,35 +149,35 @@ class SessionsFlow(
         }
     }
 
+    /** Opening a session (a row, a notification or a deep link) adds it to the local list. */
+    fun open(session: Session) {
+        persist(storedEntries().withSession(session))
+        update(state.withSession(session))
+        onOpen(session)
+    }
+
+    /** Add Existing adds the chosen server session to the local list and opens it in one step. */
+    fun addExisting(session: Session) {
+        open(session)
+    }
+
+    /** Removes only the device-local list entry; the server session is never touched. */
+    fun removeFromList(sessionId: String) {
+        persist(storedEntries().withoutSession(sessionId))
+        runCatching { cache?.remove(sessionId) }
+        update(state.deleted(sessionId))
+    }
+
     fun requestDelete(sessionId: String) {
-        if (state.deletingSessionId == null) update(state.requestDelete(sessionId))
+        if (state.pendingDeleteId == null) update(state.requestDelete(sessionId))
     }
 
     fun cancelDelete() {
-        if (state.deletingSessionId == null) update(state.cancelDelete())
+        if (state.pendingDeleteId != null) update(state.cancelDelete())
     }
 
     fun confirmDelete() {
         val sessionId = state.pendingDeleteId ?: return
-        if (state.deletingSessionId != null) return
-        update(state.startDelete(sessionId))
-        scope.launch {
-            val result = withContext(ioDispatcher) {
-                val deleted = runCatching { client.deleteSession(sessionId) }
-                if (deleted.isSuccess) runCatching { cache?.remove(sessionId) }
-                deleted
-            }
-            result.onSuccess {
-                update(state.deleted(sessionId))
-                load()
-            }.onFailure {
-                update(
-                    state.deleteFailed(
-                        message = it.message ?: DELETE_ERROR,
-                        unreachable = it.isBridgeUnreachable(),
-                    ),
-                )
-            }
-        }
+        removeFromList(sessionId)
     }
 }

@@ -1,0 +1,118 @@
+package de.hohlbein.agenteverywhere.shared
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class ChatListTest {
+    @Test
+    fun inMemoryStoreStartsEmptyAndPersistsEntries() {
+        val store = InMemoryChatListStore()
+        assertTrue(store.load().isEmpty())
+
+        val entries = listOf(ChatListEntry("ses_one", "Nightly run", "Last answer", 12))
+        store.save(entries)
+
+        assertEquals(entries, store.load())
+    }
+
+    @Test
+    fun sessionMetadataBecomesTheCachedEntry() {
+        val session = Session(
+            id = "ses_one",
+            title = "Nightly run",
+            messages = listOf(
+                Message("user", "Question", 10),
+                Message("assistant", "Latest answer", 12, "general"),
+                Message("assistant", "   ", 13),
+            ),
+            kind = SessionKind.WORK,
+            page = "https://example.test/page",
+        )
+
+        val entry = session.toChatListEntry()
+
+        assertEquals("ses_one", entry.sessionId)
+        assertEquals("Nightly run", entry.title)
+        assertEquals("Latest answer", entry.preview)
+        assertEquals(12, entry.time)
+        assertEquals(SessionKind.WORK, entry.kind)
+        assertEquals("https://example.test/page", entry.page)
+    }
+
+    @Test
+    fun cachedEntryFillsTheSessionOffline() {
+        val entry = ChatListEntry(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            preview = "Latest answer",
+            time = 12,
+            kind = SessionKind.FACTORY,
+        )
+
+        val session = entry.toSession()
+
+        assertEquals("ses_one", session.id)
+        assertEquals("Nightly run", session.title)
+        assertEquals("Latest answer", session.messages.single().text)
+        assertEquals(12, session.messages.single().time)
+        assertEquals(SessionKind.FACTORY, session.kind)
+    }
+
+    @Test
+    fun refreshKeepsCachedPreviewWhenTheServerListHasNoMessages() {
+        val cached = listOf(
+            ChatListEntry("ses_one", "Old title", "Cached preview", 7),
+        )
+        val server = listOf(Session("ses_one", "New title"))
+
+        val refreshed = cached.refreshFrom(server)
+
+        val entry = refreshed.single()
+        assertEquals("New title", entry.title)
+        assertEquals("Cached preview", entry.preview)
+        assertEquals(7, entry.time)
+    }
+
+    @Test
+    fun serverPreviewUpdatesTheCachedMetadata() {
+        val cached = listOf(ChatListEntry("ses_one", "Old title"))
+        val message = Message("assistant", "New preview", 21)
+        val server = listOf(Session("ses_one", "New title", listOf(message)))
+
+        val entry = cached.refreshFrom(server).single()
+
+        assertEquals("New title", entry.title)
+        assertEquals("New preview", entry.preview)
+        assertEquals(21, entry.time)
+    }
+
+    @Test
+    fun withSessionAddsOnlyNewEntriesAndWithoutSessionRemovesLocally() {
+        val existing = listOf(ChatListEntry("ses_one", "One"))
+
+        val added = existing.withSession(Session("ses_two", "Two"))
+        assertEquals(listOf("ses_one", "ses_two"), added.map { it.sessionId })
+
+        val updated = added.withSession(Session("ses_one", "Renamed"))
+        assertEquals(listOf("ses_one", "ses_two"), updated.map { it.sessionId })
+        assertEquals("Renamed", updated.first().title)
+
+        val removed = updated.withoutSession("ses_one")
+        assertEquals(listOf("ses_two"), removed.map { it.sessionId })
+        assertFalse(removed.any { it.sessionId == "ses_one" })
+    }
+
+    @Test
+    fun toSessionsFallsBackToTheCachedPreview() {
+        val entries = listOf(ChatListEntry("ses_one", "Nightly run", "Cached preview", 5))
+
+        val sessions = entries.toSessions()
+
+        assertEquals(1, sessions.size)
+        assertEquals("Nightly run", sessions.single().title)
+        assertEquals("Cached preview", sessions.single().messages.single().text)
+        assertEquals(5, sessions.single().messages.single().time)
+    }
+}

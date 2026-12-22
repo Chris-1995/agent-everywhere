@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
+import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
@@ -74,7 +75,8 @@ private fun DesktopScreens(
     var openSession by remember(client) { mutableStateOf<Session?>(null) }
     val scope = rememberCoroutineScope()
     val chatCache = remember { FileChatCacheStore(defaultDesktopChatCacheDir()) }
-    val flow = remember(client, chatCache, settings.channel) {
+    val chatList = remember { FileChatListStore(defaultDesktopChatListFile()) }
+    val flow = remember(client, chatCache, chatList, settings.channel) {
         SessionsFlow(
             client = client,
             channel = settings.channel,
@@ -83,15 +85,12 @@ private fun DesktopScreens(
             onState = { state = it },
             onOpen = { openSession = it },
             cache = chatCache,
+            localList = chatList,
         )
     }
 
     LaunchedEffect(client) {
         flow.load()
-    }
-
-    LaunchedEffect(state.createDirectly, openSession == null) {
-        if (state.createDirectly && openSession == null) flow.create()
     }
 
     val session = openSession
@@ -126,7 +125,7 @@ private fun DesktopScreens(
             vpnConnected = true,
             onRetryLoad = { flow.load() },
             onCreate = { flow.create() },
-            onOpen = { openSession = it },
+            onOpen = { flow.open(it) },
             onRequestDelete = { flow.requestDelete(it.id) },
             onConfirmDelete = { flow.confirmDelete() },
             onCancelDelete = { flow.cancelDelete() },

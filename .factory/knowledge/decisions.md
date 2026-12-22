@@ -368,3 +368,13 @@ recognition, no cached answers.
   (Q15 B); notifications stay plain via `markdownToPlainText`. Images/SVGs/interactive
   controls are out of scope; desktop app view is out of scope while shared code stays
   platform-neutral.
+
+- Device-local chat list (#113, #116, 2026-12-21): the main session list is a
+  device-local list of session ids in app storage (survives restarts, not synced; fresh
+  install starts empty, no auto-create). Opening, creating or picking a session via Add
+  Existing adds it automatically; Add Existing adds and opens in one step. Metadata
+  (title, preview, time) is cached for offline display while the server session remains
+  the conversation source of truth. All app deletion is local only (`Remove from list`
+  in the overflow, swipe/confirm delete removes only the local entry); server sessions
+  are never deleted from the app. Add Existing lists all server sessions newest first
+  with title search, title/kind/preview/time rows and 20-per-page loading.

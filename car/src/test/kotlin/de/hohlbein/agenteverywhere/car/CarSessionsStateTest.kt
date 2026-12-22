@@ -71,15 +71,13 @@ class CarSessionsStateTest {
     }
 
     @Test
-    fun emptySuccessfulLoadCreatesDirectlyOnce() {
+    fun emptySuccessfulLoadStartsWithoutCreating() {
         val state = CarSessionsState().loadStarted().loaded(emptyList())
 
-        assertTrue(state.createDirectly)
         assertFalse(state.loading)
         assertTrue(state.loaded)
 
         val creating = state.startCreate()
-        assertFalse(creating.createDirectly)
         assertTrue(creating.creating)
     }
 
@@ -87,7 +85,6 @@ class CarSessionsStateTest {
     fun existingListDoesNotCreateDirectly() {
         val state = CarSessionsState().loadStarted().loaded(listOf(existing))
 
-        assertFalse(state.createDirectly)
         assertEquals("Nightly run", state.sessions!!.single().title)
     }
 
@@ -98,7 +95,6 @@ class CarSessionsStateTest {
         assertTrue(state.unreachable)
         assertNull(state.error)
         assertEquals(emptyList<Session>(), state.sessions)
-        assertFalse(state.createDirectly)
     }
 
     @Test
@@ -120,7 +116,6 @@ class CarSessionsStateTest {
         assertFalse(state.unreachable)
         assertEquals("model unavailable", state.error)
         assertEquals(emptyList<Session>(), state.sessions)
-        assertFalse(state.createDirectly)
     }
 
     @Test
@@ -143,7 +138,6 @@ class CarSessionsStateTest {
         assertFalse(failed.creating)
         assertEquals("model unavailable", failed.createError)
         assertEquals(listOf("ses_one"), failed.sessions!!.map { it.id })
-        assertFalse(failed.createDirectly)
 
         val retried = failed.startCreate()
         assertTrue(retried.creating)
@@ -168,7 +162,6 @@ class CarSessionsStateTest {
         assertFalse(created.unreachable)
         assertFalse(created.creating)
         assertNull(created.createError)
-        assertFalse(created.createDirectly)
     }
 
     @Test
@@ -188,7 +181,6 @@ class CarSessionsStateTest {
             .created(Session("ses_new", ""))
 
         assertEquals(listOf("ses_new"), state.sessions!!.map { it.id })
-        assertFalse(state.createDirectly)
     }
 
     @Test
@@ -242,7 +234,7 @@ class CarSessionsStateTest {
     }
 
     @Test
-    fun deletingTheOnlySessionLetsAnEmptyReloadCreateAgain() {
+    fun deletingTheOnlySessionLeavesAnEmptyLoadedList() {
         val state = CarSessionsState().loadStarted().loaded(listOf(existing))
             .requestDelete(existing)
             .startDelete()
@@ -250,7 +242,9 @@ class CarSessionsStateTest {
             .loadStarted()
             .loaded(emptyList())
 
-        assertTrue(state.createDirectly)
+        assertEquals(emptyList<Session>(), state.sessions)
+        assertTrue(state.loaded)
+        assertFalse(state.loading)
     }
 
     @Test

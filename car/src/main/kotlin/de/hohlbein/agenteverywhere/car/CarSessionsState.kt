@@ -25,13 +25,6 @@ data class CarSessionsState(
     val deleting: Boolean = false,
     val deleteError: String? = null,
 ) {
-    val createDirectly: Boolean
-        get() = loaded &&
-            !loading &&
-            sessions?.isEmpty() == true &&
-            !creating &&
-            createError == null
-
     fun loadStarted(): CarSessionsState = copy(
         loading = true,
         error = null,
@@ -50,8 +43,12 @@ data class CarSessionsState(
         deleteError = null,
     )
 
-    fun loadFailed(message: String, unreachable: Boolean): CarSessionsState = copy(
-        sessions = sessions ?: emptyList(),
+    fun loadFailed(
+        message: String,
+        unreachable: Boolean,
+        cached: List<Session> = emptyList(),
+    ): CarSessionsState = copy(
+        sessions = sessions ?: cached.ifEmpty { emptyList() },
         loading = false,
         loaded = false,
         unreachable = unreachable,

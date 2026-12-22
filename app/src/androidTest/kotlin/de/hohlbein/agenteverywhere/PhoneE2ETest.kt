@@ -53,7 +53,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.toChatListEntry
+import de.hohlbein.agenteverywhere.shared.withSession
 import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
 import de.hohlbein.agenteverywhere.shared.ui.aeShapes
 import java.io.File
@@ -104,6 +107,26 @@ class PhoneE2ETest {
     private fun clearChatCache() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         runCatching { File(context.filesDir, "chat-cache").deleteRecursively() }
+        runCatching { localChatListFile(context).delete() }
+    }
+
+    private fun localChatListFile(context: Context): File =
+        File(context.filesDir, "local-chats.json")
+
+    private fun seedLocalListFromServer() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val entries = server.localSessions().map {
+            it.copy(messages = emptyList()).toChatListEntry()
+        }
+        FileChatListStore(localChatListFile(context).toPath()).save(entries)
+    }
+
+    private fun addLocalSession(sessionId: String) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = server.localSessions().first { it.id == sessionId }
+            .copy(messages = emptyList())
+        val store = FileChatListStore(localChatListFile(context).toPath())
+        store.save(store.load().withSession(session))
     }
 
     @Test
@@ -508,7 +531,7 @@ class PhoneE2ETest {
     }
 
     @Test
-    fun delete_asksFirst_andRemovesOnlyConfirmedSession() {
+    fun removeFromList_asksFirst_andRemovesOnlyLocalEntry() {
         assertDeleteDialogStyleUsesDesignTokens()
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
         server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
@@ -517,96 +540,72 @@ class PhoneE2ETest {
         waitForTag("session_row_keep-me")
 
         onNodeWithTag("session_menu_delete-me").performClick()
-        waitForTag("session_delete_delete-me")
+        waitForTag("session_remove_delete-me")
+        onNodeWithText("Remove from list").assertIsDisplayed()
         screenshot("09-session-menu")
-        onNodeWithTag("session_delete_delete-me").performClick()
+        onNodeWithTag("session_remove_delete-me").performClick()
         waitForTag("delete_dialog")
-        waitForText("Delete session?")
-        onNodeWithText("Delete session?").assertIsDisplayed()
-        onNodeWithText("\"Temporary session\" and its history will be deleted.")
-            .assertIsDisplayed()
+        waitForText("Remove from list?")
+        onNodeWithText("Remove from list?").assertIsDisplayed()
+        onNodeWithText(
+            "\"Temporary session\" will be removed from this device's list. The session stays on the server.",
+        ).assertIsDisplayed()
         assertDeleteDialogLayout(
-            title = "Delete session?",
-            body = "\"Temporary session\" and its history will be deleted.",
+            title = "Remove from list?",
+            body = "\"Temporary session\" will be removed from this device's list. The session stays on the server.",
         )
         onNodeWithTag("delete_cancel").assertIsDisplayed().assertIsEnabled()
         onNodeWithTag("delete_confirm").assertIsDisplayed().assertIsEnabled()
-        screenshot("09-delete-dialog")
+        screenshot("09-remove-dialog")
         onNodeWithTag("delete_cancel").performClick()
-        waitUntil { !hasText("Delete session?") }
+        waitUntil { !hasText("Remove from list?") }
         assertTrue(server.hasSession("delete-me"))
         assertFalse(server.requests.any { it.method == "DELETE" })
 
         onNodeWithTag("session_menu_delete-me").performClick()
-        waitForTag("session_delete_delete-me")
-        onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("session_remove_delete-me")
+        onNodeWithTag("session_remove_delete-me").performClick()
         waitForTag("delete_confirm")
         onNodeWithTag("delete_confirm").performClick()
-        waitUntil { !server.hasSession("delete-me") }
         waitUntil { !hasTag("session_row_delete-me") }
         onNodeWithTag("session_row_keep-me").assertIsDisplayed()
-        assertTrue(
-            server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" },
-        )
-        screenshot("10-deleted-session")
+        assertTrue(server.hasSession("delete-me"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
+        screenshot("10-removed-session")
     }
 
     @Test
-    fun delete_showsDeletingRow_andReloadUsesTheContentRow() {
+    fun removedSessionStaysGoneAfterReload_andServerKeepsIt() {
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
         server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
         launchActivity()
         waitForTag("session_row_delete-me")
         waitForTag("session_row_keep-me")
-        assertFalse(hasTag("sessions_reloading"))
 
         onNodeWithTag("session_menu_delete-me").performClick()
-        waitForTag("session_delete_delete-me")
-        onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("session_remove_delete-me")
+        onNodeWithTag("session_remove_delete-me").performClick()
         waitForTag("delete_confirm")
-        server.deleteGate = CountDownLatch(1)
-        server.sessionListGate = CountDownLatch(1)
         onNodeWithTag("delete_confirm").performClick()
-
-        compose.waitUntil(timeoutMillis = 15_000) { hasText("Deleting…") }
-        onNodeWithText("Deleting…").assertIsDisplayed()
-        assertFalse(hasTag("sessions_reloading"))
-        screenshot("17-delete-in-progress")
-
-        server.deleteGate?.countDown()
-        waitUntil {
-            server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" } &&
-                server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
-        }
-        waitForTag("sessions_reloading")
-        compose.waitUntil(timeoutMillis = 15_000) { !hasText("Deleting…") }
-        screenshot("18-delete-reload")
-
-        server.addSession(FakeSession(id = "reloaded-1", title = "Reloaded session"))
-        server.sessionListGate?.countDown()
-        waitForTag("session_row_reloaded-1")
-        waitUntil { !hasTag("sessions_reloading") }
-        onNodeWithTag("session_row_keep-me").assertIsDisplayed()
-        assertFalse(hasTag("session_row_delete-me"))
-        screenshot("19-deleted-without-pull-refresh")
+        waitUntil { !hasTag("session_row_delete-me") }
+        assertTrue(server.hasSession("delete-me"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
 
         val getsBeforeReturn = server.requests.count {
             it.method == "GET" && it.path == "/sessions"
         }
         onNodeWithTag("session_row_keep-me").performClick()
         waitForTag("chat_input")
-        server.sessionListGate = CountDownLatch(1)
         onNodeWithTag("chat_back").performClick()
         waitUntil {
             server.requests.count {
                 it.method == "GET" && it.path == "/sessions"
             } > getsBeforeReturn
         }
-        waitForTag("sessions_reloading")
-        server.addSession(FakeSession(id = "returned-1", title = "Returned session"))
-        server.sessionListGate?.countDown()
-        waitForTag("session_row_returned-1")
+        waitForTag("session_row_keep-me")
         waitUntil { !hasTag("sessions_reloading") }
+        assertFalse(hasTag("session_row_delete-me"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
     }
 
     @Test
@@ -622,6 +621,7 @@ class PhoneE2ETest {
         screenshot("20-pull-refresh")
 
         server.addSession(FakeSession(id = "pulled-1", title = "Pulled session"))
+        addLocalSession("pulled-1")
         server.sessionListGate?.countDown()
         waitForTag("session_row_pulled-1")
         waitUntil { !hasTag("sessions_reloading") }
@@ -651,22 +651,23 @@ class PhoneE2ETest {
             waitForFontScale(1.5f)
             waitForTag("session_row_large-font")
             onNodeWithTag("session_menu_large-font").performClick()
-            waitForTag("session_delete_large-font")
-            onNodeWithTag("session_delete_large-font").performClick()
+            waitForTag("session_remove_large-font")
+            onNodeWithTag("session_remove_large-font").performClick()
             waitForTag("delete_dialog")
-            waitForText("Delete session?")
-            onNodeWithText("Delete session?").assertIsDisplayed()
-            onNodeWithText("\"Large font session\" and its history will be deleted.")
-                .assertIsDisplayed()
+            waitForText("Remove from list?")
+            onNodeWithText("Remove from list?").assertIsDisplayed()
+            onNodeWithText(
+                "\"Large font session\" will be removed from this device's list. The session stays on the server.",
+            ).assertIsDisplayed()
             assertDeleteDialogLayout(
-                title = "Delete session?",
-                body = "\"Large font session\" and its history will be deleted.",
+                title = "Remove from list?",
+                body = "\"Large font session\" will be removed from this device's list. The session stays on the server.",
             )
             onNodeWithTag("delete_cancel").assertIsDisplayed().assertIsEnabled()
             onNodeWithTag("delete_confirm").assertIsDisplayed().assertIsEnabled()
             screenshot("09-delete-dialog-large-font")
             onNodeWithTag("delete_cancel").performClick()
-            waitUntil { !hasText("Delete session?") }
+            waitUntil { !hasText("Remove from list?") }
         } catch (error: Throwable) {
             failure = error
         }
@@ -690,7 +691,13 @@ class PhoneE2ETest {
 
     @Test
     fun emptyList_createsPhoneSession_andOpensChat() {
-        launchActivity()
+        launchActivity(seedLocalList = false)
+        waitForTag("new_session")
+        onNodeWithTag("new_session").assertIsDisplayed()
+        assertFalse(hasTag("chat_input"))
+        assertFalse(server.requests.any { it.method == "POST" && it.path == "/sessions" })
+        screenshot("11-fresh-install")
+        onNodeWithTag("new_session").performClick()
         waitForTag("chat_input")
         waitForText("No messages yet")
         assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
@@ -846,7 +853,7 @@ class PhoneE2ETest {
     fun bridgeOffline_showsOfflinePillWithoutReloadIndicator() {
         server.addSession(FakeSession(id = "offline-1", title = "Offline session"))
         server.stop()
-        launchActivity(vpnConnected = true)
+        launchActivity(vpnConnected = true, seedLocalList = false)
         waitForText("Bridge offline")
         onNodeWithText("Bridge offline").assertIsDisplayed()
         assertStatusIconsVisible()
@@ -1151,8 +1158,10 @@ class PhoneE2ETest {
         reuseTask: Boolean = false,
         withBridgeUrl: Boolean = true,
         vpnConnected: Boolean? = null,
+        seedLocalList: Boolean = true,
     ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        if (!reuseTask && seedLocalList) seedLocalListFromServer()
         val intent = Intent(context, MainActivity::class.java).apply {
             if (withBridgeUrl) putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
             if (vpnConnected != null) putExtra(MainActivity.EXTRA_VPN_CONNECTED, vpnConnected)

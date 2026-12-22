@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
+import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
@@ -39,7 +40,10 @@ fun PhoneApp(
     val chatCache = remember(context) {
         FileChatCacheStore(File(context.filesDir, "chat-cache").toPath())
     }
-    val flow = remember(client, chatCache) {
+    val chatList = remember(context) {
+        FileChatListStore(File(context.filesDir, "local-chats.json").toPath())
+    }
+    val flow = remember(client, chatCache, chatList) {
         SessionsFlow(
             client = client,
             channel = PHONE_CHANNEL,
@@ -47,6 +51,7 @@ fun PhoneApp(
             onState = { state = it },
             onOpen = { openSession = it },
             cache = chatCache,
+            localList = chatList,
         )
     }
 
@@ -63,11 +68,7 @@ fun PhoneApp(
     }
 
     LaunchedEffect(openRequest) {
-        if (initialSession != null) openSession = initialSession
-    }
-
-    LaunchedEffect(state.createDirectly, openSession == null) {
-        if (state.createDirectly && openSession == null) flow.create()
+        initialSession?.let { flow.open(it) }
     }
 
     val session = openSession
@@ -104,7 +105,7 @@ fun PhoneApp(
                 vpnConnected = vpnConnected,
                 onRetryLoad = { flow.load() },
                 onCreate = { flow.create() },
-                onOpen = { openSession = it },
+                onOpen = { flow.open(it) },
                 onRequestDelete = { flow.requestDelete(it.id) },
                 onConfirmDelete = { flow.confirmDelete() },
                 onCancelDelete = { flow.cancelDelete() },
