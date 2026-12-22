@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -414,7 +415,10 @@ private fun AeSessionRow(
                     contentDescription = "Lavish page",
                     modifier = Modifier
                         .size(DesignTokens.Spacing.Space4.dp)
-                        .testTag("session_page_${session.id}"),
+                        .testTag("session_page_${session.id}")
+                        // Own semantics node: the row's clickable surface merges its
+                        // descendants, which would hide this indicator from the merged tree.
+                        .semantics(mergeDescendants = true) {},
                     tint = AeTheme.colors.primary,
                 )
             }

@@ -877,7 +877,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   time; picking a row closes the popup and calls `SessionsFlow.addExisting` (add + open).
 - `AeSessionsScreen` puts half-width `+ New Session` and secondary `Add Existing` side by
   side (both disabled and muted when `ConnectionStatus.offline`), adds the Lavish page
-  indicator (`session_page_<id>`) and wraps each row in Material3 `SwipeToDismissBox`
+  indicator (`session_page_<id>`; it sets `semantics(mergeDescendants = true)` so the
+  clickable row Surface does not swallow its test tag in the merged Compose tree) and
+  wraps each row in Material3 `SwipeToDismissBox`
   with a red `Delete` background (`session_swipe_delete_<id>`, right-to-left only) that
   opens the local-removal confirmation dialog; the overflow `Remove from list` stays.
 - Tests: `commonTest/AddExistingTest.kt` (filter, first page/newest order, next-page
