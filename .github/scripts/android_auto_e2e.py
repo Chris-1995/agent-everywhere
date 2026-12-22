@@ -561,6 +561,8 @@ def accept_android_auto_onboarding(ui: Ui) -> None:
             time.sleep(1)
 
 
+ROTARY_STEPS = 25
+
 LAUNCHER_CANDIDATES = (
     # App carousel / tile area.
     [(x, y) for y in (100, 200, 300, 400, 500) for x in (95, 389, 683, 977, 1120)]
@@ -585,15 +587,37 @@ def bridge_request_seen(requests_log: Path, timeout: float) -> bool:
 def open_agent_everywhere(dhu: Dhu, ui: Ui, requests_log: Path) -> Dhu:
     """Open Agent Everywhere from the Android Auto launcher, returning the live DHU.
 
-    The launcher order changes between runs, so the tap positions are scanned and each
-    one is checked against the fake bridge's request log; only Agent Everywhere talks to
-    that URL. `keycode home` returns to the launcher after every attempt, because a
-    wrong app otherwise keeps the focus and later taps do nothing.
+    The launcher order and layout change between runs, so the UI is walked instead of
+    trusted coordinates: a rotary scan focuses every item in order, clicks it and checks
+    the fake bridge's request log, which only Agent Everywhere talks to. `keycode back`
+    returns to the launcher after every attempt. A tap scan over the usual positions is
+    the fallback when the rotary scan finds nothing.
     """
     dhu = ensure_dhu(dhu, ui)
     dhu.send("keycode home")
     time.sleep(1.5)
     dhu.screenshot(OUT / "12-dhu-home.png")
+    dhu.send("tap 40 678")
+    time.sleep(1.5)
+    dhu.screenshot(OUT / "12-dhu-apps.png")
+
+    for step in range(ROTARY_STEPS):
+        dhu.send("dpad rotate right")
+        time.sleep(0.4)
+        dhu.send("dpad click")
+        time.sleep(1.2)
+        dhu.screenshot(OUT / f"13-dhu-rotary-{step:02d}.png")
+        if bridge_request_seen(requests_log, 2.5):
+            log(f"Agent Everywhere opened by the rotary scan at step {step}")
+            return dhu
+        dhu.send("keycode back")
+        time.sleep(0.8)
+        if step % 10 == 9:
+            dhu.send("keycode home")
+            time.sleep(1.2)
+            dhu.send("tap 40 678")
+            time.sleep(1.2)
+
     for index, (x, y) in enumerate(LAUNCHER_CANDIDATES, start=1):
         dhu.send("keycode home")
         time.sleep(1.2)
@@ -605,13 +629,6 @@ def open_agent_everywhere(dhu: Dhu, ui: Ui, requests_log: Path) -> Dhu:
             return dhu
         dhu.send("keycode back")
         time.sleep(0.8)
-        if index % 10 == 0:
-            log(f"no bridge request after {index} taps; reconnecting the DHU")
-            dhu.stop()
-            restart_head_unit_server(ui)
-            time.sleep(2)
-            dhu = connect_dhu(ui)
-            accept_android_auto_onboarding(ui)
     raise RuntimeError("Agent Everywhere was not reachable in the Android Auto launcher")
 
 
