@@ -106,7 +106,14 @@ class ChatState(
         val result = withContext(ioDispatcher) {
             runCatching { client.pendingTurn(sessionId) }
         }
-        if (result.isFailure) return
+        if (result.isFailure) {
+            // A reachable HTTP error (e.g. the bridge's 502 for a failed turn) ends the
+            // remote turn; only transport failures are retried.
+            if (result.exceptionOrNull() !is BridgeResponseException || !pendingElsewhere) return
+            applyPending(null)
+            load()
+            return
+        }
         val pending = result.getOrNull()
         if (pending != null) {
             applyPending(pending)

@@ -442,6 +442,8 @@ recognition, no cached answers.
   `GET /sessions/<id>/turn` and returns a `PendingTurn(activity)` only while the turn is
   pending, so a chat opened during a turn started elsewhere shows the box. While a turn
   runs elsewhere the chat polls `pendingTurn` each second and reloads history when it
-  ends; a rejected HTTP send (409) re-queries `pendingTurn` so the box stays visible. A
+  ends, including a reachable HTTP error such as the bridge's 502 for a failed turn;
+  only transport failures are retried. A rejected HTTP send (409) re-queries
+  `pendingTurn` so the box stays visible. A
   car conversation reply while a turn runs is rejected by `ChatState.send` and posts a
   `postReplyFailureNotification` instead of dropping the text.

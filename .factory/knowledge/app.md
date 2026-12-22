@@ -845,7 +845,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   a turn started elsewhere shows that turn's activity; a pending turn without a tool is
   `Thinking`, never an older history message's activity. While `pendingElsewhere` is
   true, `AeChatScreen` and the car `ChatScreen` poll `refreshPending()` every second,
-  update the tool activity and reload history once the remote turn ends. `send()` clears
+  update the tool activity and reload history once the remote turn ends (a reachable HTTP
+  error such as the bridge's 502 for a failed turn also ends it; transport failures are
+  retried). `send()` clears
   the remote pending flag only on success and re-queries `pendingTurn()` after a rejected
   HTTP send, so a 409 keeps the remote activity box visible. `PhoneChatUi.activity` feeds
   `AeChatScreen`: a

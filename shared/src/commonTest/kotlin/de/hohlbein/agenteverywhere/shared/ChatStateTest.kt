@@ -494,6 +494,34 @@ class ChatStateTest {
     }
 
     @Test
+    fun refreshPendingTreatsAReachableTurnErrorAsEnded() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+        assertTrue(state.pendingElsewhere)
+
+        client.pendingTurnResult = { throw BridgeResponseException(502, "turn failed") }
+        client.historyResult = {
+            listOf(
+                Message("user", "Hello", 1),
+                Message("assistant", "Done", 2),
+            )
+        }
+        val historyCallsBefore = client.historyCalls
+        state.refreshPending()
+
+        assertFalse(state.pendingElsewhere)
+        assertNull(state.activity)
+        assertEquals(ActivityState.None, state.activityState)
+        assertTrue(client.historyCalls > historyCallsBefore)
+        assertEquals(listOf("Hello", "Done"), state.messages!!.map { it.text })
+    }
+
+    @Test
     fun rejectedSendKeepsTheRemotePendingActivity() = runBlocking {
         val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
         val client = ChatFakeBridgeClient(
