@@ -96,10 +96,9 @@ internal fun AeMarkdownImage(
         if (cache?.get(image.url) != null) return@LaunchedEffect
         localState = ImageLoadState.Loading
         val loaded = loadMarkdownImage(image.url)
+        localState = loaded
         if (cache != null) {
             cache.put(image.url, loaded)
-        } else {
-            localState = loaded
         }
     }
     when (val loaded = cached ?: localState) {

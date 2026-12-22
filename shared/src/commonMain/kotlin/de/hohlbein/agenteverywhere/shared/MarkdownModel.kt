@@ -364,24 +364,6 @@ private fun findSvgSpans(masked: String): List<SvgSpan> {
     return spans
 }
 
-private fun findTagEnd(text: String, start: Int): Int {
-    var quote: Char? = null
-    var index = start
-    while (index < text.length) {
-        val char = text[index]
-        if (quote != null) {
-            if (char == quote) quote = null
-        } else {
-            when (char) {
-                '"', '\'' -> quote = char
-                '>' -> return index
-            }
-        }
-        index += 1
-    }
-    return -1
-}
-
 private fun splitAroundSvg(
     raw: String,
     masked: String,

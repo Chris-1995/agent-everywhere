@@ -94,9 +94,11 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
     var buttonCount = 0
 
     var labelDepth = 0
+    var labelForId = ""
     val labelText = StringBuilder()
     val labelRadios = mutableListOf<PendingRadio>()
     val pendingRadios = mutableListOf<PendingRadio>()
+    val pendingForLabels = mutableMapOf<String, String>()
 
     var buttonDepth = 0
     var buttonAttrs: Map<String, String>? = null
@@ -147,10 +149,27 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
         return true
     }
 
-    fun finishLabel() {
+    fun flushLabelBeforeControl() {
+        if (labelDepth <= 0) return
         if (labelRadios.isNotEmpty()) {
             val label = collapseHtmlText(labelText.toString())
             for (radio in labelRadios) emitRadio(radio, label)
+            labelRadios.clear()
+        } else {
+            val text = collapseHtmlText(labelText.toString())
+            if (text.isNotEmpty()) items += MarkdownInteractiveItem.Text(text)
+        }
+        labelText.clear()
+    }
+
+    fun finishLabel() {
+        val label = collapseHtmlText(labelText.toString())
+        val forId = labelForId
+        labelForId = ""
+        if (labelRadios.isNotEmpty()) {
+            for (radio in labelRadios) emitRadio(radio, label)
+        } else if (forId.isNotEmpty()) {
+            if (label.isNotEmpty()) pendingForLabels[forId] = label
         } else {
             pendingText.append(labelText)
         }
@@ -180,12 +199,14 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
     fun finishTextarea() {
         val attrs = textareaAttrs ?: return
         textCount++
-        val key = attrs["id"]?.trim()?.takeIf { it.isNotEmpty() }
+        val id = attrs["id"]?.trim().orEmpty()
+        val key = id.takeIf { it.isNotEmpty() }
             ?: attrs["name"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: "text$textCount"
+        val forLabel = id.takeIf { it.isNotEmpty() }?.let { pendingForLabels.remove(it) }
         items += MarkdownInteractiveItem.TextBox(
             key = key,
-            placeholder = attrs["placeholder"]?.trim().orEmpty(),
+            placeholder = attrs["placeholder"]?.trim().orEmpty().ifEmpty { forLabel.orEmpty() },
             initial = textareaText.toString().trim(),
             multiline = true,
         )
@@ -202,6 +223,7 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                         labelText.clear()
                         labelRadios.clear()
                         val forId = token.attrs["for"]?.trim().orEmpty()
+                        labelForId = forId
                         if (pendingRadios.isNotEmpty()) {
                             val matched = if (forId.isEmpty()) {
                                 emptyList()
@@ -231,21 +253,32 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                             if (labelDepth > 0) {
                                 labelRadios += pending
                             } else {
+                                val forLabel = id.takeIf { it.isNotEmpty() }
+                                    ?.let { pendingForLabels.remove(it) }
+                                flushPendingRadios()
                                 flushText()
-                                pendingRadios += pending
+                                if (forLabel != null) {
+                                    emitRadio(pending, forLabel)
+                                } else {
+                                    pendingRadios += pending
+                                }
                             }
                         }
                         "text", "search", "email", "url", "tel", "number", "password", "" -> {
                             hasControl = true
                             flushPendingRadios()
                             flushText()
+                            flushLabelBeforeControl()
                             textCount++
-                            val key = token.attrs["id"]?.trim()?.takeIf { it.isNotEmpty() }
+                            val id = token.attrs["id"]?.trim().orEmpty()
+                            val key = id.takeIf { it.isNotEmpty() }
                                 ?: token.attrs["name"]?.trim()?.takeIf { it.isNotEmpty() }
                                 ?: "text$textCount"
+                            val forLabel = id.takeIf { it.isNotEmpty() }?.let { pendingForLabels.remove(it) }
                             items += MarkdownInteractiveItem.TextBox(
                                 key = key,
-                                placeholder = token.attrs["placeholder"]?.trim().orEmpty(),
+                                placeholder = token.attrs["placeholder"]?.trim().orEmpty()
+                                    .ifEmpty { forLabel.orEmpty() },
                                 initial = token.attrs["value"]?.takeIf { it.isNotEmpty() }.orEmpty(),
                                 multiline = false,
                             )
@@ -257,6 +290,7 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                     hasControl = true
                     flushPendingRadios()
                     flushText()
+                    flushLabelBeforeControl()
                     textareaAttrs = token.attrs
                     textareaText.clear()
                 }
@@ -264,6 +298,7 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                     hasControl = true
                     flushPendingRadios()
                     flushText()
+                    flushLabelBeforeControl()
                     if (buttonDepth == 0) {
                         buttonAttrs = token.attrs
                         buttonText.clear()
@@ -298,6 +333,10 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
     if (labelDepth > 0) finishLabel()
     if (buttonDepth > 0) finishButton()
     if (textareaAttrs != null) finishTextarea()
+    pendingForLabels.values.forEach { label ->
+        if (label.isNotEmpty()) items += MarkdownInteractiveItem.Text(label)
+    }
+    pendingForLabels.clear()
     flushPendingRadios()
     flushText()
     if (!hasControl) return null
@@ -371,11 +410,11 @@ private fun tokenizeHtml(raw: String): List<HtmlToken> {
                 i = if (end < 0) length else end + 3
             }
             raw.startsWith("<!", i) || raw.startsWith("<?", i) -> {
-                val end = findHtmlTagEnd(raw, i + 2)
+                val end = findTagEnd(raw, i + 2)
                 i = if (end < 0) length else end + 1
             }
             raw.startsWith("</", i) -> {
-                val end = findHtmlTagEnd(raw, i + 2)
+                val end = findTagEnd(raw, i + 2)
                 if (end < 0) {
                     i = length
                 } else {
@@ -387,14 +426,14 @@ private fun tokenizeHtml(raw: String): List<HtmlToken> {
                 }
             }
             else -> {
-                val end = findHtmlTagEnd(raw, i + 1)
+                val end = findTagEnd(raw, i + 1)
                 if (end < 0) break
                 var inner = raw.substring(i + 1, end).trim()
                 val selfClosing = inner.endsWith("/")
                 if (selfClosing) inner = inner.dropLast(1).trim()
                 val nameEnd = inner.indexOfFirst { it.isWhitespace() || it == '/' }
                 val name = (if (nameEnd < 0) inner else inner.substring(0, nameEnd)).lowercase()
-                val attrs = if (nameEnd < 0) emptyMap() else parseHtmlAttributes(inner.substring(nameEnd + 1))
+                val attrs = if (nameEnd < 0) emptyMap() else parseAttributes(inner.substring(nameEnd + 1))
                 if (name.isNotEmpty()) {
                     val isVoid = selfClosing || name in voidTags
                     tokens += HtmlToken.Start(name, attrs, isVoid)
@@ -404,56 +443,4 @@ private fun tokenizeHtml(raw: String): List<HtmlToken> {
         }
     }
     return tokens
-}
-
-private fun findHtmlTagEnd(text: String, start: Int): Int {
-    var quote: Char? = null
-    var i = start
-    while (i < text.length) {
-        val c = text[i]
-        if (quote != null) {
-            if (c == quote) quote = null
-        } else {
-            when (c) {
-                '"', '\'' -> quote = c
-                '>' -> return i
-            }
-        }
-        i++
-    }
-    return -1
-}
-
-private fun parseHtmlAttributes(raw: String): Map<String, String> {
-    val attrs = mutableMapOf<String, String>()
-    var i = 0
-    while (i < raw.length) {
-        while (i < raw.length && (raw[i].isWhitespace() || raw[i] == '/')) i++
-        if (i >= raw.length) break
-        val nameStart = i
-        while (i < raw.length && !raw[i].isWhitespace() && raw[i] != '=' && raw[i] != '/') i++
-        val name = raw.substring(nameStart, i).lowercase()
-        while (i < raw.length && raw[i].isWhitespace()) i++
-        if (i < raw.length && raw[i] == '=') {
-            i++
-            while (i < raw.length && raw[i].isWhitespace()) i++
-            val value = if (i < raw.length && (raw[i] == '"' || raw[i] == '\'')) {
-                val quote = raw[i]
-                i++
-                val start = i
-                while (i < raw.length && raw[i] != quote) i++
-                val v = raw.substring(start, i)
-                if (i < raw.length) i++
-                v
-            } else {
-                val start = i
-                while (i < raw.length && !raw[i].isWhitespace()) i++
-                raw.substring(start, i)
-            }
-            if (name.isNotEmpty()) attrs[name] = decodeMarkdownHtmlEntities(value)
-        } else {
-            if (name.isNotEmpty()) attrs[name] = ""
-        }
-    }
-    return attrs
 }

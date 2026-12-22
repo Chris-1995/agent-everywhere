@@ -26,6 +26,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import de.hohlbein.agenteverywhere.shared.SvgFillRule
 import de.hohlbein.agenteverywhere.shared.SvgGraphic
@@ -193,6 +194,7 @@ private fun DrawScope.drawSvgNode(
             val style = node.style
             val color = svgPaint(style.fill ?: style.stroke, contentColor, style.opacity * style.fillOpacity)
                 ?: return
+            // Measure in SVG user units: the canvas transform already scales to screen density.
             val layout = textMeasurer.measure(
                 text = node.text,
                 style = TextStyle(
@@ -200,6 +202,7 @@ private fun DrawScope.drawSvgNode(
                     fontSize = style.fontSize.sp,
                     fontWeight = FontWeight(style.fontWeight),
                 ),
+                density = Density(1f),
             )
             val drawX = when (style.textAnchor) {
                 SvgTextAnchor.MIDDLE -> node.x - layout.size.width / 2f
@@ -256,7 +259,7 @@ private fun svgPaint(raw: String?, contentColor: Color, opacity: Float): Color? 
     if (value.equals("currentColor", ignoreCase = true)) {
         return contentColor.copy(alpha = contentColor.alpha * opacity.coerceIn(0f, 1f))
     }
-    val base = parseSvgColor(value) ?: return null
+    val base = parseSvgColor(value) ?: contentColor
     return base.copy(alpha = base.alpha * opacity.coerceIn(0f, 1f))
 }
 

@@ -390,3 +390,17 @@ recognition, no cached answers.
   SVG transform matrices in source order, resolves common CSS named colours, defaults SVG
   fill to `currentColor`, clips the SVG canvas, caches loaded images per URL at screen
   level and decodes data URIs off the main thread with a size cap.
+
+- Round 4 (#137, 2026-12-22): SVG text is measured in SVG user units (`Density(1f)`) so
+  the canvas scale applies once at every screen density; numeric `font-weight` is clamped
+  to 1..1000 (non-numeric keeps the inherited weight); unsupported paints such as
+  `url(#grad)` fall back to `currentColor`. Supported SVG styling is presentation and
+  inline `style` attributes plus inheritance; `<style>` blocks and CSS class selectors are
+  not resolved (recorded in `docs/decisions.md` E14). The tag-end scanner and attribute
+  parser live once in `MarkdownSvg.kt` (`findTagEnd`, `parseAttributes`) and are used by
+  the Markdown, interactive and SVG parsers. `parseMarkdownInteractive` emits label text
+  before a text field/textarea/button inside `<label>`, remembers a `label for="id"`
+  until its matching radio or text input arrives (radio label, text placeholder), and
+  `AeMarkdownImage` always stores the loaded state locally so eviction from the 32-entry
+  cache cannot leave "Loading image" behind. `desktopTest/AeChatControlTest.kt` covers
+  `messageControlStateKey`, the event-to-button-prompt path and the image cache cap.

@@ -332,6 +332,59 @@ class MarkdownExtrasTest {
     }
 
     @Test
+    fun svgFontWeightStaysInsideComposableRange() {
+        val svg = parseMarkdown(
+            """
+            <svg viewBox="0 0 10 20">
+              <g font-weight="600">
+                <text x="0" y="5" font-weight="0">a</text>
+                <text x="0" y="10" font-weight="1200">b</text>
+                <text x="0" y="15" font-weight="loud">c</text>
+              </g>
+            </svg>
+            """.trimIndent(),
+        ).filterIsInstance<MarkdownBlock.Svg>().single().graphic
+        val texts = svg.nodes.filterIsInstance<SvgNode.Group>().single()
+            .children.filterIsInstance<SvgNode.Text>()
+        assertEquals(1, texts[0].style.fontWeight)
+        assertEquals(1000, texts[1].style.fontWeight)
+        assertEquals(600, texts[2].style.fontWeight)
+    }
+
+    @Test
+    fun labelWrappedTextInputKeepsLabelBeforeField() {
+        val before = parseMarkdown("<label>Name <input type=\"text\" name=\"n\"></label>")
+            .filterIsInstance<MarkdownBlock.Interactive>().single().items
+        val text = before[0] as MarkdownInteractiveItem.Text
+        val box = before[1] as MarkdownInteractiveItem.TextBox
+        assertEquals("Name", text.text)
+        assertEquals("n", box.key)
+
+        val after = parseMarkdown("<label><input type=\"text\" name=\"n\"> Name</label>")
+            .filterIsInstance<MarkdownBlock.Interactive>().single().items
+        assertTrue(after[0] is MarkdownInteractiveItem.TextBox)
+        assertEquals("Name", (after[1] as MarkdownInteractiveItem.Text).text)
+    }
+
+    @Test
+    fun labelFirstForAttributesLabelFollowingControls() {
+        val radioItems = parseMarkdown(
+            "<label for=\"a\">Alpha</label><input id=\"a\" type=\"radio\" name=\"q\" value=\"a\">",
+        ).filterIsInstance<MarkdownBlock.Interactive>().single().items
+        val radio = radioItems.single() as MarkdownInteractiveItem.Radio
+        assertEquals("q", radio.group)
+        assertEquals("Alpha", radio.label)
+        assertEquals("a", radio.value)
+
+        val textItems = parseMarkdown(
+            "<label for=\"n\">Your name</label><input id=\"n\" type=\"text\">",
+        ).filterIsInstance<MarkdownBlock.Interactive>().single().items
+        val box = textItems.single() as MarkdownInteractiveItem.TextBox
+        assertEquals("n", box.key)
+        assertEquals("Your name", box.placeholder)
+    }
+
+    @Test
     fun partialSvgAndHtmlDoNotCrash() {
         val svg = parseMarkdown("<svg viewBox=\"0 0 10 10\"><rect x=\"1\" y=\"2\"")
         assertTrue(svg.isNotEmpty())

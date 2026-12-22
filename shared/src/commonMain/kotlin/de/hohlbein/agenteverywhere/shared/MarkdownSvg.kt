@@ -324,11 +324,11 @@ private fun tokenizeSvg(xml: String): List<SvgXmlToken> {
                 i = if (end < 0) length else end + 2
             }
             xml.startsWith("<!", i) -> {
-                val end = findXmlTagEnd(xml, i + 2)
+                val end = findTagEnd(xml, i + 2)
                 i = if (end < 0) length else end + 1
             }
             xml.startsWith("</", i) -> {
-                val end = findXmlTagEnd(xml, i + 2)
+                val end = findTagEnd(xml, i + 2)
                 if (end < 0) {
                     i = length
                 } else {
@@ -342,14 +342,14 @@ private fun tokenizeSvg(xml: String): List<SvgXmlToken> {
                 }
             }
             else -> {
-                val end = findXmlTagEnd(xml, i + 1)
+                val end = findTagEnd(xml, i + 1)
                 if (end < 0) break
                 var inner = xml.substring(i + 1, end).trim()
                 val selfClosing = inner.endsWith("/")
                 if (selfClosing) inner = inner.dropLast(1).trim()
                 val nameEnd = inner.indexOfFirst { it.isWhitespace() || it == '/' }
                 val name = (if (nameEnd < 0) inner else inner.substring(0, nameEnd)).lowercase()
-                val attrs = if (nameEnd < 0) emptyMap() else parseSvgAttributes(inner.substring(nameEnd + 1))
+                val attrs = if (nameEnd < 0) emptyMap() else parseAttributes(inner.substring(nameEnd + 1))
                 if (name.isNotEmpty()) tokens += SvgXmlToken.Start(name, attrs, selfClosing)
                 i = end + 1
             }
@@ -358,7 +358,7 @@ private fun tokenizeSvg(xml: String): List<SvgXmlToken> {
     return tokens
 }
 
-private fun findXmlTagEnd(text: String, start: Int): Int {
+internal fun findTagEnd(text: String, start: Int): Int {
     var quote: Char? = null
     var i = start
     while (i < text.length) {
@@ -376,7 +376,7 @@ private fun findXmlTagEnd(text: String, start: Int): Int {
     return -1
 }
 
-private fun parseSvgAttributes(raw: String): Map<String, String> {
+internal fun parseAttributes(raw: String): Map<String, String> {
     val attrs = mutableMapOf<String, String>()
     var i = 0
     while (i < raw.length) {
@@ -482,7 +482,7 @@ private fun resolveSvgStyle(parent: SvgStyle, attrs: Map<String, String>): SvgSt
             fontWeight = when (it) {
                 "bold", "bolder" -> 700
                 "normal", "lighter" -> 400
-                else -> it.toIntOrNull() ?: style.fontWeight
+                else -> it.toIntOrNull()?.coerceIn(1, 1000) ?: style.fontWeight
             },
         )
     }
