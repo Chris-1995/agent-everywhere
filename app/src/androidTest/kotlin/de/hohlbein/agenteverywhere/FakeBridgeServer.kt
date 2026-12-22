@@ -14,6 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.json.JSONArray
 import org.json.JSONObject
+import de.hohlbein.agenteverywhere.shared.Message as SharedMessage
+import de.hohlbein.agenteverywhere.shared.Session as SharedSession
+import de.hohlbein.agenteverywhere.shared.SessionKind as SharedSessionKind
 
 internal data class FakeMessage(val role: String, val text: String, val time: Long = 1_700_000_000_000L)
 
@@ -127,6 +130,24 @@ internal class FakeBridgeServer {
 
     @Synchronized
     fun hasSession(sessionId: String): Boolean = sessions.any { it.id == sessionId }
+
+    @Synchronized
+    fun localSessions(): List<SharedSession> = sessions.map { session ->
+        val card = cards[session.id]
+        val kind = when {
+            session.kind == "decision" && card != null && !card.closed -> SharedSessionKind.DECISION
+            session.kind == "decision" -> SharedSessionKind.GENERAL
+            else -> SharedSessionKind.fromWire(session.kind)
+        }
+        SharedSession(
+            id = session.id,
+            title = session.title,
+            messages = session.messages.map {
+                SharedMessage(it.role, it.text, it.time)
+            },
+            kind = kind,
+        )
+    }
 
     @Synchronized
     fun sessionTitles(): List<String> = sessions.map { it.title }

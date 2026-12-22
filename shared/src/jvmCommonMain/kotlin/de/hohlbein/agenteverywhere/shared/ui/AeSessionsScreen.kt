@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,44 +127,6 @@ fun AeSessionsScreen(
                         }
                     } else if (state.creating) {
                         AeCreatingMessage()
-                    } else if (sessions.isEmpty()) {
-                        if (loadError != null) {
-                            AeCenteredMessage {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                                ) {
-                                    Text(
-                                        loadError,
-                                        style = AeTheme.type.body,
-                                        color = AeTheme.colors.danger,
-                                    )
-                                    AePrimaryButton(label = "Retry", onClick = onRetryLoad)
-                                }
-                            }
-                        } else if (createError != null || state.unreachable) {
-                            AeCenteredMessage {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                                ) {
-                                    createError?.let { error ->
-                                        Text(
-                                            error,
-                                            style = AeTheme.type.body,
-                                            color = AeTheme.colors.danger,
-                                        )
-                                    }
-                                    AePrimaryButton(label = "Retry", onClick = onCreate)
-                                }
-                            }
-                        } else if (state.createDirectly) {
-                            AeCreatingMessage()
-                        } else {
-                            AeCenteredMessage {
-                                CircularProgressIndicator(modifier = Modifier.testTag("sessions_loading"))
-                            }
-                        }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxSize(),
@@ -175,15 +138,13 @@ fun AeSessionsScreen(
                             loadError?.let { error ->
                                 AeErrorRow(message = error, onAction = onRetryLoad)
                             }
+                            if (state.unreachable && loadError == null) {
+                                AeRetryActionRow(
+                                    onClick = if (state.createError != null) onCreate else onRetryLoad,
+                                )
+                            }
                             createError?.let { error ->
                                 AeErrorRow(message = error, onAction = onCreate)
-                            }
-                            state.deleteError?.let { error ->
-                                Text(
-                                    error,
-                                    style = AeTheme.type.body,
-                                    color = AeTheme.colors.danger,
-                                )
                             }
                             LazyColumn(
                                 modifier = Modifier
@@ -198,8 +159,6 @@ fun AeSessionsScreen(
                                 items(sessions, key = { it.id }) { session ->
                                     AeSessionRow(
                                         session = session,
-                                        deleting = state.deletingSessionId == session.id,
-                                        deleteEnabled = state.deletingSessionId == null,
                                         onClick = { onOpen(session) },
                                         onDelete = { onRequestDelete(session) },
                                     )
@@ -209,6 +168,18 @@ fun AeSessionsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AeRetryActionRow(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        TextButton(onClick = onClick) {
+            Text("Retry", style = AeTheme.type.label)
         }
     }
 }
@@ -275,8 +246,6 @@ private fun AeNewSessionRow(onClick: () -> Unit) {
 @Composable
 private fun AeSessionRow(
     session: Session,
-    deleting: Boolean,
-    deleteEnabled: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -339,46 +308,36 @@ private fun AeSessionRow(
                     )
                 }
             }
-            if (deleting) {
-                Text(
-                    "Deleting…",
-                    modifier = Modifier.testTag("session_deleting_${session.id}"),
-                    style = AeTheme.type.label,
-                    color = AeTheme.colors.inkMuted,
-                )
-            } else {
-                Box {
-                    IconButton(
-                        onClick = { menuOpen = true },
-                        modifier = Modifier.testTag("session_menu_${session.id}"),
-                        enabled = deleteEnabled && !deleting,
-                    ) {
-                        Icon(
-                            imageVector = AeIcons.Overflow,
-                            contentDescription = "More actions",
-                            modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
-                            tint = AeTheme.colors.inkMuted,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Delete",
-                                    style = AeTheme.type.label,
-                                    color = AeTheme.colors.danger,
-                                )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                onDelete()
-                            },
-                            modifier = Modifier.testTag("session_delete_${session.id}"),
-                        )
-                    }
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.testTag("session_menu_${session.id}"),
+                ) {
+                    Icon(
+                        imageVector = AeIcons.Overflow,
+                        contentDescription = "More actions",
+                        modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                        tint = AeTheme.colors.inkMuted,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "Remove from list",
+                                style = AeTheme.type.label,
+                                color = AeTheme.colors.danger,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                        modifier = Modifier.testTag("session_remove_${session.id}"),
+                    )
                 }
             }
         }

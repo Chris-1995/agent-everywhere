@@ -43,7 +43,7 @@ class SessionListTemplateTest {
         val item = template.singleList!!.items.filterIsInstance<ConversationItem>().single()
 
         val action = item.actions.single()
-        assertEquals("Delete", action.title.toString())
+        assertEquals("Remove", action.title.toString())
         assertEquals(R.drawable.ic_delete, action.icon!!.icon!!.resId)
         assertEquals(CarTheme.danger, action.icon!!.tint)
     }
@@ -53,22 +53,21 @@ class SessionListTemplateTest {
         val template = buildDeleteConfirmationTemplate(Session("ses_one", "Nightly run"))
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
 
-        assertEquals("Delete session?", template.header!!.title.toString())
-        assertEquals(listOf("Nightly run", "Delete", "Cancel"), titles)
+        assertEquals("Remove from list?", template.header!!.title.toString())
+        assertEquals(listOf("Nightly run", "Remove", "Cancel"), titles)
     }
 
     @Test
-    fun deleteConfirmationShowsErrorAndStatusRows() {
+    fun deleteConfirmationShowsStatusRows() {
         val status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true)
         val template = buildDeleteConfirmationTemplate(
             session = Session("ses_one", "Nightly run"),
-            error = "model unavailable",
             status = status,
         )
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
 
         assertEquals(
-            listOf("Bridge offline", "Nightly run", "model unavailable", "Delete", "Cancel"),
+            listOf("Bridge offline", "Nightly run", "Remove", "Cancel"),
             titles,
         )
     }
@@ -78,17 +77,7 @@ class SessionListTemplateTest {
         val template = buildDeleteConfirmationTemplate(Session("ses_new", ""))
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
 
-        assertEquals(listOf("Delete", "Cancel"), titles)
-    }
-
-    @Test
-    fun deletingShowsTheLoadingState() {
-        val template = buildDeleteConfirmationTemplate(
-            session = Session("ses_one", "Nightly run"),
-            deleting = true,
-        )
-
-        assertTrue(template.isLoading)
+        assertEquals(listOf("Remove", "Cancel"), titles)
     }
 
     @Test
@@ -114,12 +103,14 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun emptyListShowsNoSessionsHint() {
+    fun emptyListOffersTheNewSessionRow() {
         val empty = buildSessionListTemplate(emptyList())
         assertEquals(
-            "No sessions",
+            "New session",
             (empty.singleList!!.items.single() as Row).title.toString(),
         )
+        val selection = empty.singleList!!.onSelectedDelegate!!
+        assertNotNull(selection)
     }
 
     @Test
