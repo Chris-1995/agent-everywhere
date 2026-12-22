@@ -124,6 +124,29 @@ internal fun AeAddExistingDialog(
                         ),
                     )
                     val visible = state.visibleSessions
+                    val listState = rememberLazyListState()
+                    val lastVisible by remember {
+                        derivedStateOf {
+                            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        }
+                    }
+                    LaunchedEffect(
+                        lastVisible,
+                        visible.size,
+                        state.hasMore,
+                        state.loading,
+                        state.loadingMore,
+                        state.error,
+                        state.query,
+                    ) {
+                        if (!state.loading && !state.loadingMore && state.hasMore &&
+                            state.error == null &&
+                            (visible.isEmpty() ||
+                                lastVisible >= visible.size - ADD_EXISTING_PREFETCH)
+                        ) {
+                            flow.loadMore()
+                        }
+                    }
                     when {
                         state.loading && state.sessions.isEmpty() -> Row(
                             modifier = Modifier.fillMaxWidth().padding(
@@ -156,28 +179,6 @@ internal fun AeAddExistingDialog(
                             color = AeTheme.colors.inkMuted,
                         )
                         else -> {
-                            val listState = rememberLazyListState()
-                            val lastVisible by remember {
-                                derivedStateOf {
-                                    listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                                }
-                            }
-                            LaunchedEffect(
-                                lastVisible,
-                                visible.size,
-                                state.hasMore,
-                                state.loading,
-                                state.loadingMore,
-                                state.error,
-                            ) {
-                                if (!state.loading && !state.loadingMore && state.hasMore &&
-                                    state.error == null &&
-                                    (visible.isEmpty() ||
-                                        lastVisible >= visible.size - ADD_EXISTING_PREFETCH)
-                                ) {
-                                    flow.loadMore()
-                                }
-                            }
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier

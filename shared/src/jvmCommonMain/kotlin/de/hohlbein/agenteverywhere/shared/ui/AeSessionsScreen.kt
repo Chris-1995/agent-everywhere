@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -312,6 +313,7 @@ private fun AeSessionRow(
         confirmValueChange = { value -> value != SwipeToDismissBoxValue.StartToEnd },
     )
     val scope = rememberCoroutineScope()
+    val deleteRevealed = dismissState.currentValue == SwipeToDismissBoxValue.EndToStart
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
@@ -320,11 +322,18 @@ private fun AeSessionRow(
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .testTag("session_swipe_delete_${session.id}")
-                    .clickable(role = Role.Button) {
-                        scope.launch { dismissState.reset() }
-                        onDelete()
-                    },
+                    .then(
+                        if (deleteRevealed) {
+                            Modifier
+                                .testTag("session_swipe_delete_${session.id}")
+                                .clickable(role = Role.Button) {
+                                    scope.launch { dismissState.reset() }
+                                    onDelete()
+                                }
+                        } else {
+                            Modifier.clearAndSetSemantics {}
+                        },
+                    ),
                 shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
                 color = AeTheme.colors.danger,
                 contentColor = AeTheme.colors.surface,

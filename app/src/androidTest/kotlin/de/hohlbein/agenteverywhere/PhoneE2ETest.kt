@@ -931,6 +931,7 @@ class PhoneE2ETest {
         server.addSession(FakeSession(id = "swipe-1", title = "Swipe session"))
         launchActivity(vpnConnected = true)
         waitForTag("session_row_swipe-1")
+        assertFalse(hasTag("session_swipe_delete_swipe-1"))
         onNodeWithTag("session_row_swipe-1").performTouchInput { swipeLeft() }
         waitForTag("session_swipe_delete_swipe-1")
         onNodeWithTag("session_swipe_delete_swipe-1").performClick()

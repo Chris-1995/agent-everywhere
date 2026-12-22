@@ -183,6 +183,43 @@ class AddExistingTest {
     }
 
     @Test
+    fun searchFetchesLaterPagesUntilMatchIsFound() = runBlocking {
+        val all = (0 until 25).map { session(it) }
+        val client = AddExistingFakeClient { _, offset, _ -> all.drop(offset).take(20) }
+        lateinit var flow: AddExistingFlow
+        flow = AddExistingFlow(client = client, scope = this)
+
+        flow.load()
+        awaitAddExisting { flow.state.loaded && !flow.state.loading }
+        assertEquals(20, flow.state.sessions.size)
+
+        flow.setQuery("Session 24")
+        awaitAddExisting { !flow.state.hasMore && !flow.state.loadingMore }
+
+        assertEquals(25, flow.state.sessions.size)
+        assertEquals(listOf("ses_24"), flow.state.visibleSessions.map { it.id })
+        assertFalse(flow.state.empty)
+    }
+
+    @Test
+    fun searchOnlyReportsEmptyAfterAllPagesAreLoaded() = runBlocking {
+        val all = (0 until 25).map { session(it) }
+        val client = AddExistingFakeClient { _, offset, _ -> all.drop(offset).take(20) }
+        lateinit var flow: AddExistingFlow
+        flow = AddExistingFlow(client = client, scope = this)
+
+        flow.load()
+        awaitAddExisting { flow.state.loaded && !flow.state.loading }
+
+        flow.setQuery("nothing")
+        assertFalse(flow.state.empty)
+        awaitAddExisting { !flow.state.hasMore && !flow.state.loadingMore }
+
+        assertTrue(flow.state.visibleSessions.isEmpty())
+        assertTrue(flow.state.empty)
+    }
+
+    @Test
     fun queryUpdatesVisibleSessionsAndEmptyState() = runBlocking {
         val client = AddExistingFakeClient { _, _, _ ->
             listOf(session(1).copy(title = "Garden"), session(2).copy(title = "Work"))

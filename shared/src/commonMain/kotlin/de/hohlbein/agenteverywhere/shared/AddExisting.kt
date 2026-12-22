@@ -21,9 +21,13 @@ data class AddExistingState(
     val visibleSessions: List<Session>
         get() = filterSessionsByTitle(sessions, query)
 
-    /** True when the loaded list has no row matching the search, or no server rows at all. */
+    /**
+     * True when no row matches and no more pages can change that: either the server list
+     * is exhausted, or no search is active and no rows were returned.
+     */
     val empty: Boolean
-        get() = loaded && !loading && error == null && visibleSessions.isEmpty()
+        get() = loaded && !loading && error == null && visibleSessions.isEmpty() &&
+            (!hasMore || query.isBlank())
 }
 
 fun filterSessionsByTitle(sessions: List<Session>, query: String): List<Session> {
@@ -73,6 +77,7 @@ class AddExistingFlow(
                             hasMore = page.size >= pageSize,
                         ),
                     )
+                    maybeLoadMoreForQuery()
                 },
                 onFailure = { error ->
                     update(
@@ -114,6 +119,7 @@ class AddExistingFlow(
                             hasMore = page.size >= pageSize,
                         ),
                     )
+                    maybeLoadMoreForQuery()
                 },
                 onFailure = { error ->
                     update(
@@ -134,5 +140,19 @@ class AddExistingFlow(
 
     fun setQuery(query: String) {
         update(state.copy(query = query))
+        maybeLoadMoreForQuery()
+    }
+
+    // A search can match a session on a page that is not loaded yet, so keep fetching
+    // while the query has fewer loaded matches than the prefetch threshold.
+    private fun maybeLoadMoreForQuery() {
+        if (state.query.isBlank() || !state.hasMore || state.loading ||
+            state.loadingMore || state.error != null
+        ) {
+            return
+        }
+        if (filterSessionsByTitle(state.sessions, state.query).size < ADD_EXISTING_PREFETCH) {
+            loadMore()
+        }
     }
 }
