@@ -72,8 +72,7 @@ class ChatState(
             olderNext = cached.olderNext
             olderExhausted = cached.olderExhausted
             loaded = true
-            hasMoreOlder = !olderExhausted && messages.orEmpty().size >= historyLimit
-            if (!hasMoreOlder) olderExhausted = true
+            hasMoreOlder = !olderExhausted
         }
     }
 
@@ -98,11 +97,9 @@ class ChatState(
             update.hash?.let { historyHash = it }
             if (cleared) {
                 olderNext = null
+                olderExhausted = true
             }
-            if (!olderExhausted) {
-                hasMoreOlder = messages.orEmpty().size >= historyLimit
-                if (!hasMoreOlder) olderExhausted = true
-            }
+            hasMoreOlder = !olderExhausted
             error = null
             unreachable = false
             loaded = true

@@ -364,8 +364,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   flight is kept) and drops duplicates by role|time occurrence counts with existing
   entries authoritative and blanks filtered, and newer tail messages merge at the end. `ChatCache` also persists the older cursor
   and exhausted flag, so a reload keeps the cursor and a reopened fully loaded chat stays
-  exhausted without walking again. `hasMoreOlder` starts true only when the loaded window
-  reaches `historyLimit` and the start-of-session hint appears once no older page remains.
+  exhausted without walking again. `hasMoreOlder` stays true for a non-cleared loaded chat
+  and from a cache with `olderExhausted` false, regardless of how many visible messages a
+  raw-limited reset/tail window returned; exhaustion is recorded only when an older page
+  result has no older messages or no next cursor (or an empty reset clears the chat), and
+  the start-of-session hint appears once no older page remains.
   `PhoneChatUi` carries `hasMoreOlder` and `loadingOlder`; `AeChatScreen` wraps the
   reversed `LazyColumn` in `PullToRefreshBox` (classic indicator while `loadingOlder`),
   keys and markdown control state use stable role/time/text occurrence keys so prepending

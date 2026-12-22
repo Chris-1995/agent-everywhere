@@ -701,7 +701,7 @@ class ChatStateTest {
         assertEquals(1, client.updateCalls)
         assertEquals(0, client.historyCalls)
         assertEquals(
-            ChatCache("hash-2", listOf(first, second, third), olderExhausted = true),
+            ChatCache("hash-2", listOf(first, second, third)),
             store.load("ses_one"),
         )
     }
@@ -778,7 +778,7 @@ class ChatStateTest {
         assertFalse(state.unreachable)
         assertEquals(listOf("Fresh"), state.messages!!.map { it.text })
         assertEquals(
-            ChatCache("hash-2", listOf(Message("user", "Fresh", 2)), olderExhausted = true),
+            ChatCache("hash-2", listOf(Message("user", "Fresh", 2))),
             store.load("ses_one"),
         )
         assertEquals(0, client.hashCalls)
@@ -804,7 +804,7 @@ class ChatStateTest {
 
         assertEquals(listOf(message), state.messages)
         assertEquals(
-            ChatCache("hash-1", listOf(message), olderExhausted = true),
+            ChatCache("hash-1", listOf(message)),
             store.load("ses_one"),
         )
         assertEquals(0, client.hashCalls)
@@ -873,7 +873,7 @@ class ChatStateTest {
         assertEquals(0, client.historyCalls)
         assertEquals(listOf("Hello", "Next", "Answer"), reopened.messages!!.map { it.text })
         assertEquals(
-            ChatCache("hash-2", listOf(first, ownUser, ownAnswer), olderExhausted = true),
+            ChatCache("hash-2", listOf(first, ownUser, ownAnswer)),
             store.load("ses_one"),
         )
     }
@@ -1255,6 +1255,44 @@ class ChatStateTest {
         assertFalse(reopened.hasMoreOlder)
         assertEquals(pagesFetched, client.historyPageBefores.size)
         assertEquals(listOf("One", "Two", "Three"), reopened.messages!!.map { it.text })
+    }
+
+    @Test
+    fun rawLimitedFirstWindowBelowHistoryLimitKeepsOlderPagesAvailable() = runBlocking {
+        val older = listOf(
+            Message("user", "One", 1),
+            Message("assistant", "Two", 2),
+        )
+        val visible = (10..14).map {
+            Message(if (it % 2 == 0) "user" else "assistant", "m$it", it.toLong())
+        }
+        val store = MemoryChatCacheStore()
+        val client = ChatFakeBridgeClient(
+            updateResult = { _, after ->
+                assertNull(after)
+                HistoryUpdate(changed = true, hash = "hash-1", messages = visible, reset = true)
+            },
+            hashResult = { "hash-1" },
+            historyPageResult = { before ->
+                assertNull(before)
+                HistoryPage(older, next = null, hasMore = false)
+            },
+            historyResult = { error("legacy history must not be fetched") },
+        )
+        val state = ChatState(client, "ses_one", store, historyLimit = CHAT_HISTORY_LIMIT)
+
+        state.load()
+
+        assertTrue(state.hasMoreOlder)
+        assertFalse(store.load("ses_one")!!.olderExhausted)
+        val reopened = ChatState(client, "ses_one", store, historyLimit = CHAT_HISTORY_LIMIT)
+        assertTrue(reopened.hasMoreOlder)
+        reopened.load()
+        assertTrue(reopened.hasMoreOlder)
+        assertTrue(reopened.loadOlder())
+        assertEquals(older + visible, reopened.messages)
+        assertFalse(reopened.hasMoreOlder)
+        assertTrue(store.load("ses_one")!!.olderExhausted)
     }
 
     @Test
