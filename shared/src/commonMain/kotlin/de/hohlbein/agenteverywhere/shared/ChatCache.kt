@@ -31,6 +31,46 @@ interface ChatCacheStore {
  */
 fun messageKey(message: Message): String = "${message.role}|${message.time}"
 
+/** Unmatched messages before the loaded window and after it. */
+data class OlderSplit(
+    val older: List<Message>,
+    val newer: List<Message>,
+)
+
+/**
+ * Splits a bridge page window (oldest first) around the loaded messages.
+ * Overlapping entries are dropped, unmatched entries before the overlap are
+ * older and unmatched entries after it are newer. Without any overlap the
+ * message times tell which side of the window the page lies on.
+ */
+fun splitOlderMessages(existing: List<Message>, window: List<Message>): OlderSplit {
+    val existingCounts = existing.groupingBy { messageKey(it) }.eachCount().toMutableMap()
+    val older = mutableListOf<Message>()
+    val newer = mutableListOf<Message>()
+    var matched = false
+    for (message in window) {
+        if (message.text.isBlank()) continue
+        val key = messageKey(message)
+        val count = existingCounts[key] ?: 0
+        if (count > 0) {
+            existingCounts[key] = count - 1
+            matched = true
+        } else if (matched) {
+            newer += message
+        } else {
+            older += message
+        }
+    }
+    if (matched || older.isEmpty() || existing.isEmpty()) return OlderSplit(older, newer)
+    val windowNewest = older.last().time
+    val windowOldest = older.first().time
+    return when {
+        windowNewest <= existing.first().time -> OlderSplit(older, emptyList())
+        windowOldest >= existing.last().time -> OlderSplit(emptyList(), older)
+        else -> OlderSplit(older, emptyList())
+    }
+}
+
 /**
  * Prepends an older page (oldest first) to the already loaded messages.
  * Both sides are oldest first; existing entries stay authoritative.

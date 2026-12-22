@@ -1062,6 +1062,33 @@ class ChatStateTest {
     }
 
     @Test
+    fun loadOlderAppendsANewerMessageWhileWalkingToTheOlderPage() = runBlocking {
+        val one = Message("user", "One", 1)
+        val two = Message("assistant", "Two", 2)
+        val three = Message("user", "Three", 3)
+        val newer = Message("user", "Newer", 4)
+        val store = MemoryChatCacheStore()
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(two, three) },
+            historyPageResult = { before ->
+                when (before) {
+                    null -> HistoryPage(listOf(two, three, newer), next = "c1", hasMore = true)
+                    else -> HistoryPage(listOf(one), next = null, hasMore = false)
+                }
+            },
+        )
+        val state = ChatState(client, "ses_one", store, historyLimit = 2)
+        state.load()
+
+        assertTrue(state.loadOlder())
+
+        assertEquals(listOf(one, two, three, newer), state.messages)
+        assertEquals(listOf(one, two, three, newer), store.load("ses_one")!!.messages)
+        assertEquals(listOf<String?>(null, "c1"), client.historyPageBefores)
+        assertFalse(state.hasMoreOlder)
+    }
+
+    @Test
     fun loadOlderUsesTheCursorFromThePreviousPage() = runBlocking {
         val one = Message("user", "One", 1)
         val two = Message("assistant", "Two", 2)

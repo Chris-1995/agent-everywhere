@@ -20,6 +20,14 @@ private sealed interface SendUpdate {
     data class Activity(val activity: ToolActivity?) : SendUpdate
 }
 
+/** A fetched older page separated from newer tail messages the bridge returned too. */
+private data class OlderPage(
+    val older: List<Message>,
+    val newer: List<Message>,
+    val next: String?,
+    val hasMore: Boolean,
+)
+
 class ChatState(
     private val client: BridgeClient,
     private val sessionId: String,
@@ -131,8 +139,9 @@ class ChatState(
                 olderCursorKnown = false
             } else {
                 // Merge into the latest list: a send or refresh may have finished while
-                // the older page was in flight.
-                messages = mergeOlderMessages(messages.orEmpty(), page.messages)
+                // the older page was in flight. Newer tail messages belong at the end.
+                val withOlder = mergeOlderMessages(messages.orEmpty(), page.older)
+                messages = mergeChatMessages(withOlder, page.newer)
                 val more = page.hasMore && page.next != null
                 olderNext = if (more) page.next else null
                 olderCursorKnown = more
@@ -155,9 +164,10 @@ class ChatState(
     /**
      * Walks from the known cursor (or from the newest page when the cursor is unknown)
      * until at least one message older than [current] appears. Raw pages can overlap
-     * across calls, so the bridge pages are accumulated and deduplicated by the merge.
+     * across calls and the newest page can carry messages newer than [current]; those
+     * are returned separately so they are appended instead of prepended.
      */
-    private fun fetchOlder(current: List<Message>): HistoryPage? {
+    private fun fetchOlder(current: List<Message>): OlderPage? {
         var cursor = if (olderCursorKnown) olderNext else null
         val accumulated = mutableListOf<Message>()
         val seenCursors = mutableSetOf<String>()
@@ -165,13 +175,13 @@ class ChatState(
             val page = client.historyPage(sessionId, cursor, CHAT_OLDER_PAGE) ?: return null
             accumulated.addAll(0, page.messages)
             val hasMore = page.hasMore && page.next != null
-            val merged = mergeOlderMessages(current, accumulated)
-            if (merged.size > current.size || !hasMore) {
-                return HistoryPage(accumulated, page.next, hasMore)
+            val split = splitOlderMessages(current, accumulated)
+            if (split.older.isNotEmpty() || !hasMore) {
+                return OlderPage(split.older, split.newer, page.next, hasMore)
             }
-            val next = page.next ?: return HistoryPage(accumulated, null, false)
+            val next = page.next ?: return OlderPage(split.older, split.newer, null, false)
             if (next == cursor || !seenCursors.add(next)) {
-                return HistoryPage(accumulated, next, false)
+                return OlderPage(split.older, split.newer, next, false)
             }
             cursor = next
         }
