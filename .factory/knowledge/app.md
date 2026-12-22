@@ -409,6 +409,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ChatStateTest.partialAnswerKeepsMarkdownForTheRenderer` and the phone E2E test
   `markdown_rendersFormatted_inPreviewAndChat`, which checks the preview, rendered
   spans, code scroll/copy, wrapping/scrolling table cell and link chooser/page overlay.
+- Phone Markdown extras (#137): `MarkdownInline.Image` (URL + alt) renders through
+  `AeMarkdownImage` in `AeMarkdownExtras.kt` (http/https/data URIs; bitmap decode is an
+  expect/actual `decodeImageBytes` in jvmCommonMain with `BitmapFactory` on Android and
+  Skia `Image.makeFromEncoded` on desktop; `.svg` URLs and `data:image/svg+xml` go through
+  `parseSvg`, 4 MiB cap, 5 s connect / 10 s read timeout). `MarkdownSvg.kt` parses inline
+  SVG into `SvgGraphic` (`viewBox`, shapes, path data, text, inherited fill/stroke/opacity,
+  translate/scale/rotate, `currentColor`) and `AeMarkdownSvg.kt` draws it on a Compose Canvas
+  using `PathParser`, design tokens and `AeSvgGraphic`; single-line `<svg>` paragraphs that
+  the Markdown parser emits as HTML_TAG tokens are also recognized. HTML blocks/fragments
+  with radio inputs, text inputs/textarea and buttons become `MarkdownBlock.Interactive`;
+  `MarkdownInteractive.kt` parses them and holds `MarkdownControlState` (radio map, text map,
+  pressed button) with pure `apply(MarkdownControlEvent)`. `AeInteractiveBlock` renders
+  Material3 `RadioButton`, `OutlinedTextField`, `Button`/`OutlinedButton` with `AeTheme` and
+  `DesignTokens`, test tags `markdown_radio_*`, `markdown_text_*`, `markdown_button_*`;
+  `AeMarkdown` keeps local control state and accepts `controlState`/`onControlEvent`
+  overrides (also passed from `AeChatScreen`). Covered by `commonTest/MarkdownExtrasTest.kt`
+  (image, SVG, controls parsing and interaction state; `MarkdownModelTest` still passes).
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions, chat and
   decision) and once in a direct `DecisionPage`; updates arrive from the network callback

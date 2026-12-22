@@ -55,6 +55,7 @@ import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.MarkdownControlEvent
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
@@ -82,6 +83,7 @@ fun AeChatScreen(
     onAssistantAnswer: (Message) -> Unit = {},
     cache: ChatCacheStore? = null,
     onOpenLink: ((url: String, inApp: Boolean) -> Unit)? = null,
+    onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
 ) {
     val state = remember(session.id) { ChatState(client, session.id, cache) }
     var revision by remember(session.id) { mutableStateOf(0) }
@@ -252,6 +254,7 @@ fun AeChatScreen(
                                 message = message,
                                 kind = session.kind,
                                 onLinkClick = { url -> pendingLink = url },
+                                onControlEvent = onControlEvent,
                             )
                         }
                     }
@@ -398,6 +401,7 @@ private fun AeMessageRow(
     message: Message,
     kind: SessionKind,
     onLinkClick: (String) -> Unit,
+    onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
 ) {
     val fromUser = message.role == "user"
     Surface(
@@ -434,6 +438,7 @@ private fun AeMessageRow(
             AeMarkdown(
                 markdown = message.text,
                 onLinkClick = onLinkClick,
+                onControlEvent = onControlEvent,
             )
         }
     }

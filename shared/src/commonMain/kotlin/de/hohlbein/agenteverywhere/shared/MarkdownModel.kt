@@ -29,11 +29,18 @@ sealed interface MarkdownInline {
         val url: String,
         val children: List<MarkdownInline>,
     ) : MarkdownInline
+
+    data class Image(
+        val url: String,
+        val alt: String,
+    ) : MarkdownInline
 }
 
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val inlines: List<MarkdownInline>) : MarkdownBlock
     data class Paragraph(val inlines: List<MarkdownInline>) : MarkdownBlock
+    data class Svg(val graphic: SvgGraphic) : MarkdownBlock
+    data class Interactive(val items: List<MarkdownInteractiveItem>) : MarkdownBlock
     data class CodeBlock(val language: String?, val code: String) : MarkdownBlock
     data class ListBlock(
         val ordered: Boolean,
@@ -86,6 +93,21 @@ fun markdownPreviewInlines(markdown: String): List<MarkdownInline> {
                     addSpace()
                     raw += block.inlines
                 }
+                is MarkdownBlock.Svg -> Unit
+                is MarkdownBlock.Interactive -> {
+                    for (item in block.items) {
+                        val text = when (item) {
+                            is MarkdownInteractiveItem.Text -> item.text
+                            is MarkdownInteractiveItem.Radio -> item.label
+                            is MarkdownInteractiveItem.TextBox -> item.placeholder
+                            is MarkdownInteractiveItem.Button -> item.label
+                        }
+                        if (text.isNotBlank()) {
+                            addSpace()
+                            raw += MarkdownInline.Text(text)
+                        }
+                    }
+                }
                 is MarkdownBlock.CodeBlock -> {
                     addSpace()
                     if (block.code.isNotBlank()) {
@@ -137,8 +159,14 @@ private fun parseBlocks(
     for (node in nodes) {
         when (node.type) {
             MarkdownElementTypes.PARAGRAPH -> {
-                val inlines = trimInlines(parseInlines(node.children, text, linkMap))
-                if (inlines.isNotEmpty()) blocks += MarkdownBlock.Paragraph(inlines)
+                val raw = node.getTextInNode(text).toString().trim()
+                val rawBlock = parseRawHtmlBlock(raw)
+                if (rawBlock != null) {
+                    blocks += rawBlock
+                } else {
+                    val inlines = trimInlines(parseInlines(node.children, text, linkMap))
+                    if (inlines.isNotEmpty()) blocks += MarkdownBlock.Paragraph(inlines)
+                }
             }
             MarkdownElementTypes.ATX_1 -> addHeading(blocks, 1, node, text, linkMap)
             MarkdownElementTypes.ATX_2 -> addHeading(blocks, 2, node, text, linkMap)
@@ -167,13 +195,34 @@ private fun parseBlocks(
             MarkdownElementTypes.HTML_BLOCK -> {
                 val raw = node.getTextInNode(text).toString().trim()
                 if (raw.isNotEmpty()) {
-                    blocks += MarkdownBlock.Paragraph(listOf(MarkdownInline.Text(raw)))
+                    val rawBlock = parseRawHtmlBlock(raw)
+                    if (rawBlock != null) {
+                        blocks += rawBlock
+                    } else if (!raw.startsWith("<!--")) {
+                        blocks += MarkdownBlock.Paragraph(listOf(MarkdownInline.Text(raw)))
+                    }
                 }
             }
             else -> Unit
         }
     }
     return blocks
+}
+
+private fun parseRawHtmlBlock(raw: String): MarkdownBlock? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    if (htmlContainsControls(trimmed)) {
+        parseMarkdownInteractive(trimmed)?.let { return MarkdownBlock.Interactive(it) }
+    }
+    if (trimmed.contains("<svg", ignoreCase = true)) {
+        val start = trimmed.indexOf("<svg", ignoreCase = true)
+        val close = "</svg>"
+        val end = trimmed.lastIndexOf(close, ignoreCase = true)
+        val fragment = if (end >= start) trimmed.substring(start, end + close.length) else trimmed.substring(start)
+        parseSvg(fragment)?.let { return MarkdownBlock.Svg(it) }
+    }
+    return null
 }
 
 private fun addHeading(
@@ -432,15 +481,7 @@ private fun parseInlines(
                     out += MarkdownInline.Link(url, listOf(MarkdownInline.Text(raw, style.bold, style.italic, style.strike)))
                 }
             }
-            MarkdownElementTypes.IMAGE -> {
-                val alt = node.findLinkLabel()
-                    ?.let { parseLinkLabel(it, text, linkMap, style) }
-                    ?.let(::markdownInlineText)
-                    .orEmpty()
-                if (alt.isNotEmpty()) {
-                    addText(alt, style)
-                }
-            }
+            MarkdownElementTypes.IMAGE -> addImage(out, node, text, linkMap, style)
             else -> {
                 if (node.children.isNotEmpty()) {
                     out += parseInlines(node.children, text, linkMap, style)
@@ -527,6 +568,55 @@ private fun parseLinkLabel(
 ): List<MarkdownInline> = trimInlines(
     node?.let { parseInlines(it.linkLabelChildren(), text, linkMap, style) }.orEmpty(),
 )
+
+private fun addImage(
+    out: MutableList<MarkdownInline>,
+    node: ASTNode,
+    text: String,
+    linkMap: LinkMap,
+    style: InlineStyle,
+) {
+    val alt = node.findLinkLabel()
+        ?.let { parseLinkLabel(it, text, linkMap, style) }
+        ?.let(::markdownInlineText)
+        .orEmpty()
+    val inlineLink = node.findDescendantOfType(MarkdownElementTypes.INLINE_LINK)
+    val destinationNode = inlineLink?.findDescendantOfType(MarkdownElementTypes.AUTOLINK)
+        ?: inlineLink?.findDescendantOfType(MarkdownElementTypes.LINK_DESTINATION)
+    var url = cleanUrl(destinationNode?.getTextInNode(text)?.toString())
+    if (url.isEmpty()) {
+        val reference = node.findDescendantOfType(MarkdownElementTypes.FULL_REFERENCE_LINK)
+            ?: node.findDescendantOfType(MarkdownElementTypes.SHORT_REFERENCE_LINK)
+        val labelNode = reference?.findDescendantOfType(MarkdownElementTypes.LINK_LABEL)
+            ?: node.findDescendantOfType(MarkdownElementTypes.LINK_LABEL)
+        url = labelNode
+            ?.let { linkMap.getLinkInfo(it.getTextInNode(text))?.destination?.toString() }
+            ?.let(::cleanUrl)
+            .orEmpty()
+    }
+    if (url.isEmpty()) {
+        if (alt.isNotEmpty()) {
+            val last = out.lastOrNull()
+            if (last is MarkdownInline.Text && !last.code &&
+                last.bold == style.bold && last.italic == style.italic && last.strike == style.strike
+            ) {
+                out[out.lastIndex] = last.copy(text = last.text + alt)
+            } else {
+                out += MarkdownInline.Text(alt, style.bold, style.italic, style.strike)
+            }
+        }
+    } else {
+        out += MarkdownInline.Image(url, alt)
+    }
+}
+
+private fun ASTNode.findDescendantOfType(type: IElementType): ASTNode? {
+    if (this.type == type) return this
+    for (child in children) {
+        child.findDescendantOfType(type)?.let { return it }
+    }
+    return null
+}
 
 private fun addInlineLink(
     out: MutableList<MarkdownInline>,
@@ -678,6 +768,10 @@ private fun appendNormalized(
                 appendNormalized(inline.children, children, state)
                 if (children.isNotEmpty()) out += inline.copy(children = children)
             }
+            is MarkdownInline.Image -> {
+                state.lastSpace = false
+                out += inline
+            }
         }
     }
 }
@@ -704,6 +798,7 @@ private fun trimTrailingInlines(inlines: MutableList<MarkdownInline>) {
                 inlines[inlines.lastIndex] = last.copy(children = children)
                 return
             }
+            is MarkdownInline.Image -> return
         }
     }
 }
@@ -713,6 +808,7 @@ private fun appendInlineText(builder: StringBuilder, inlines: List<MarkdownInlin
         when (inline) {
             is MarkdownInline.Text -> builder.append(inline.text)
             is MarkdownInline.Link -> appendInlineText(builder, inline.children)
+            is MarkdownInline.Image -> builder.append(inline.alt)
         }
     }
 }

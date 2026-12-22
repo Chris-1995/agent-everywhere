@@ -365,6 +365,19 @@ recognition, no cached answers.
   answers render through the same path. Link taps open the shared chooser ("Open in
   browser" / "Open in app"); phone opens in-app web links in its WebView overlay and other
   links with `Intent.ACTION_VIEW`. Session previews format inline Markdown on one line
-  (Q15 B); notifications stay plain via `markdownToPlainText`. Images/SVGs/interactive
-  controls are out of scope; desktop app view is out of scope while shared code stays
-  platform-neutral.
+  (Q15 B); notifications stay plain via `markdownToPlainText`. Desktop app view is out of
+  scope while shared code stays platform-neutral.
+- Markdown images, SVGs and interactive elements (#137, 2026-12-22): `MarkdownInline.Image`
+  keeps URL and alt text, rendered by `AeMarkdownImage` (network/data URIs, PNG/JPEG decoded
+  through per-platform `decodeImageBytes`, `.svg` and `data:image/svg+xml` parsed with
+  `parseSvg`). Inline/block SVG (`<svg>…</svg>`, including single-line HTML_TAG paragraphs)
+  parses in commonMain (`MarkdownSvg.kt`: viewBox, rect/circle/ellipse/line/polyline/polygon/
+  path/text, fill/stroke/opacity, simple translate/scale/rotate transforms, `currentColor`)
+  and draws natively on a token-styled Compose canvas (`AeMarkdownSvg.kt`), no WebView or SVG
+  dependency. HTML fragments with `<input type=radio|text>`, `<textarea>` and `<button>`
+  become `MarkdownBlock.Interactive` items via `parseMarkdownInteractive`; `AeInteractiveBlock`
+  renders Material3 controls with `AeTheme`/`DesignTokens`, and `MarkdownControlState` in
+  commonMain tracks radio selection, text values and the last pressed button (`apply` of
+  `MarkdownControlEvent`); `AeMarkdown` updates local state and optionally forwards events via
+  `onControlEvent` (also on `AeChatScreen`). `commonTest/MarkdownExtrasTest.kt` covers image/SVG/
+  control parsing and interaction state.
