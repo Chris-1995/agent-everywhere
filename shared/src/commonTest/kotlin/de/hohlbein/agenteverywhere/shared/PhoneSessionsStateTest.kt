@@ -297,6 +297,15 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun previewsLoadedKeepsTheCachedTitleWhenThePreviewTitleIsBlank() {
+        val loaded = PhoneSessionsState().loaded(listOf(existing))
+
+        val updated = loaded.previewsLoaded(listOf(existing.copy(title = "")))
+
+        assertEquals("Nightly run", updated.sessions!!.single().title)
+    }
+
+    @Test
     fun previewsLoadedDoesNotDropASessionCreatedAfterTheRequest() {
         val message = Message("assistant", "Latest answer", 2)
         val loaded = PhoneSessionsState().loaded(listOf(existing))

@@ -483,7 +483,7 @@ class SessionsFlowTest {
         releaseStale.complete(Unit)
 
         awaitUntil {
-            flow.state.sessions?.singleOrNull()?.id == "ses_new" &&
+            flow.state.sessions?.singleOrNull()?.let { it.id == "ses_new" && it.title == "New" } == true &&
                 flow.state.loaded &&
                 !flow.state.loading
         }

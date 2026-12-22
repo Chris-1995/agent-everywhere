@@ -52,7 +52,7 @@ data class PhoneSessionsState(
             sessions = sessions?.map { session ->
                 val preview = previews[session.id] ?: return@map session
                 session.copy(
-                    title = preview.title,
+                    title = preview.title.ifBlank { session.title },
                     kind = preview.kind,
                     page = preview.page ?: session.page,
                     messages = if (preview.messages.isEmpty()) session.messages else preview.messages,
