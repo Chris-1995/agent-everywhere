@@ -63,6 +63,7 @@ import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.markdownControlPrompt
 import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
@@ -139,6 +140,7 @@ fun AeChatScreen(
     }
     val listState = rememberLazyListState()
     val controlStates = remember(session.id) { mutableStateMapOf<String, MarkdownControlState>() }
+    val imageCache = remember { AeMarkdownImageCache() }
     val lastItemIndex = when {
         ui.messages.isNotEmpty() -> ui.messages.lastIndex + if (ui.waiting) 1 else 0
         ui.waiting -> 0
@@ -176,12 +178,13 @@ fun AeChatScreen(
         }
     }
     // Button presses from inline controls reach the agent as a chat message unless the
-    // host supplies its own handler.
-    val handleControlEvent: (MarkdownControlEvent) -> Unit = { event ->
+    // host supplies its own handler. The message carries the form state (selected radio
+    // labels and text box values) plus the button label.
+    val handleControlEvent: (MarkdownControlEvent, Message, MarkdownControlState) -> Unit = { event, message, controlState ->
         if (onControlEvent != null) {
             onControlEvent(event)
         } else if (event is MarkdownControlEvent.ButtonPressed) {
-            val text = event.label.trim()
+            val text = markdownControlPrompt(message.text, controlState, event.label).trim()
             if (text.isNotEmpty() && !state.waiting && state.messages != null) {
                 scope.launch {
                     val handled = state.send(text) { revision++ }
@@ -283,10 +286,12 @@ fun AeChatScreen(
                                 kind = session.kind,
                                 onLinkClick = { url -> pendingLink = url },
                                 controlState = controlState,
+                                imageCache = imageCache,
                                 onControlEvent = { event ->
                                     val current = controlStates[stateKey] ?: MarkdownControlState()
-                                    controlStates[stateKey] = current.apply(event)
-                                    handleControlEvent(event)
+                                    val updated = current.apply(event)
+                                    controlStates[stateKey] = updated
+                                    handleControlEvent(event, message, updated)
                                 },
                             )
                         }
@@ -438,6 +443,7 @@ private fun AeMessageRow(
     kind: SessionKind,
     onLinkClick: (String) -> Unit,
     controlState: MarkdownControlState,
+    imageCache: AeMarkdownImageCache? = null,
     onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
 ) {
     val fromUser = message.role == "user"
@@ -477,6 +483,7 @@ private fun AeMessageRow(
                 onLinkClick = onLinkClick,
                 controlState = controlState,
                 onControlEvent = onControlEvent,
+                imageCache = imageCache,
             )
         }
     }

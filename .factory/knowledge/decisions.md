@@ -385,4 +385,8 @@ recognition, no cached answers.
   controls require the paragraph to start with markup; repeated interactive keys/groups per
   message are namespaced. `AeChatScreen` hoists per-message control state across LazyColumn
   disposal and button presses send their label through the normal chat send path unless a
-  caller supplies `onControlEvent`.
+  caller supplies `onControlEvent`; with the form state the sent prompt includes selected
+  radio labels and text box values (`markdownControlPrompt`). Round 3 also keeps affine
+  SVG transform matrices in source order, resolves common CSS named colours, defaults SVG
+  fill to `currentColor`, clips the SVG canvas, caches loaded images per URL at screen
+  level and decodes data URIs off the main thread with a size cap.

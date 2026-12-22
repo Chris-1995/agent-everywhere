@@ -261,6 +261,77 @@ class MarkdownExtrasTest {
     }
 
     @Test
+    fun svgDefaultsUseCurrentColorAndTransformsKeepOrderAndCenter() {
+        val blocks = parseMarkdown(
+            """
+            <svg viewBox="0 0 200 200">
+              <rect width="10" height="10"/>
+              <g transform="scale(2) translate(10 0)"><rect width="1" height="1"/></g>
+              <g transform="rotate(-90 100 100)"><rect x="101" y="100" width="1" height="1"/></g>
+            </svg>
+            """.trimIndent(),
+        )
+        val svg = blocks.filterIsInstance<MarkdownBlock.Svg>().single().graphic
+        val rect = svg.nodes.filterIsInstance<SvgNode.Rect>().single()
+        assertEquals("currentColor", rect.style.fill)
+
+        val groups = svg.nodes.filterIsInstance<SvgNode.Group>()
+        assertEquals(2, groups.size)
+        val scaled = groups[0].transform
+        assertEquals(22f, scaled.mapX(1f, 0f), 0.001f)
+        assertEquals(0f, scaled.mapY(1f, 0f), 0.001f)
+
+        val rotated = groups[1].transform
+        assertEquals(100f, rotated.mapX(100f, 100f), 0.001f)
+        assertEquals(100f, rotated.mapY(100f, 100f), 0.001f)
+        assertEquals(100f, rotated.mapX(101f, 100f), 0.001f)
+        assertEquals(99f, rotated.mapY(101f, 100f), 0.001f)
+    }
+
+    @Test
+    fun standaloneRadiosTakeFollowingTextOrMatchingLabel() {
+        val blocks = parseMarkdown(
+            """
+            <div>
+              <input type="radio" name="q" value="yes"> Yes
+              <input type="radio" id="opt-b" name="q" value="no">
+              <label for="opt-b">No way</label>
+            </div>
+            """.trimIndent(),
+        )
+        val items = blocks.filterIsInstance<MarkdownBlock.Interactive>().single().items
+        val radios = items.filterIsInstance<MarkdownInteractiveItem.Radio>()
+        assertEquals(2, radios.size)
+        assertEquals("q", radios[0].group)
+        assertEquals("yes", radios[0].value)
+        assertEquals("Yes", radios[0].label)
+        assertEquals("no", radios[1].value)
+        assertEquals("No way", radios[1].label)
+        assertFalse(items.any { it is MarkdownInteractiveItem.Text && it.text.contains("Yes") })
+    }
+
+    @Test
+    fun buttonPromptIncludesSelectedRadioAndTextValue() {
+        val markdown = """
+            <div>
+              <label><input type="radio" name="pick" value="a"> Alpha</label>
+              <label><input type="radio" name="pick" value="b" checked> Beta</label>
+              <input type="text" name="name" placeholder="Your name">
+              <button type="button">Send</button>
+            </div>
+        """.trimIndent()
+        val button = parseMarkdown(markdown)
+            .filterIsInstance<MarkdownBlock.Interactive>().single().items
+            .filterIsInstance<MarkdownInteractiveItem.Button>().single()
+        var state = MarkdownControlState()
+        state = state.apply(MarkdownControlEvent.TextChanged("name", "Ada"))
+        assertEquals("Beta\nYour name: Ada\nSend", markdownControlPrompt(markdown, state, button.label))
+
+        state = state.apply(MarkdownControlEvent.RadioSelected("pick", "a"))
+        assertEquals("Alpha\nYour name: Ada\nSend", markdownControlPrompt(markdown, state, button.label))
+    }
+
+    @Test
     fun partialSvgAndHtmlDoNotCrash() {
         val svg = parseMarkdown("<svg viewBox=\"0 0 10 10\"><rect x=\"1\" y=\"2\"")
         assertTrue(svg.isNotEmpty())

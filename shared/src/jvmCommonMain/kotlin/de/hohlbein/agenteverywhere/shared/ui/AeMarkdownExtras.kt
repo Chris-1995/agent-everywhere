@@ -21,9 +21,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,12 +49,37 @@ import java.net.URLDecoder
 import java.util.Base64
 import kotlinx.coroutines.withContext
 
-private sealed interface ImageLoadState {
+internal sealed interface ImageLoadState {
     object Loading : ImageLoadState
     data class Bitmap(val bitmap: ImageBitmap) : ImageLoadState
     data class Vector(val graphic: SvgGraphic) : ImageLoadState
     data class Failed(val message: String) : ImageLoadState
 }
+
+/**
+ * Screen-level URL cache for Markdown images. LazyColumn disposes rows outside the viewport,
+ * so keeping the finished load (including failures) makes scrolling back instant and shares
+ * repeated URLs between messages.
+ */
+class AeMarkdownImageCache {
+    private val states = mutableStateMapOf<String, ImageLoadState>()
+
+    internal fun get(url: String): ImageLoadState? = states[url]
+
+    internal fun put(url: String, state: ImageLoadState) {
+        if (url !in states && states.size >= MAX_CACHED_IMAGES) {
+            val oldest = states.keys.firstOrNull() ?: return
+            states.remove(oldest)
+        }
+        states[url] = state
+    }
+
+    private companion object {
+        const val MAX_CACHED_IMAGES = 32
+    }
+}
+
+internal val LocalAeMarkdownImageCache = staticCompositionLocalOf<AeMarkdownImageCache?> { null }
 
 @Composable
 internal fun AeMarkdownImage(
@@ -60,12 +87,22 @@ internal fun AeMarkdownImage(
     modifier: Modifier = Modifier,
     contentColor: Color = AeTheme.colors.ink,
 ) {
-    var state by remember(image.url) { mutableStateOf<ImageLoadState>(ImageLoadState.Loading) }
-    LaunchedEffect(image.url) {
-        state = ImageLoadState.Loading
-        state = loadMarkdownImage(image.url)
+    val cache = LocalAeMarkdownImageCache.current
+    val cached = cache?.get(image.url)
+    var localState by remember(image.url) {
+        mutableStateOf<ImageLoadState>(cached ?: ImageLoadState.Loading)
     }
-    when (val loaded = state) {
+    LaunchedEffect(image.url) {
+        if (cache?.get(image.url) != null) return@LaunchedEffect
+        localState = ImageLoadState.Loading
+        val loaded = loadMarkdownImage(image.url)
+        if (cache != null) {
+            cache.put(image.url, loaded)
+        } else {
+            localState = loaded
+        }
+    }
+    when (val loaded = cached ?: localState) {
         ImageLoadState.Loading -> Text(
             text = image.alt.ifBlank { "Loading image" },
             modifier = modifier.testTag("markdown_image"),
@@ -231,11 +268,13 @@ internal fun AeInteractiveBlock(
     }
 }
 
+private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
+
 private suspend fun loadMarkdownImage(rawUrl: String): ImageLoadState {
     val url = rawUrl.trim()
     if (url.isEmpty()) return ImageLoadState.Failed("Image not available")
     if (url.startsWith("data:", ignoreCase = true)) {
-        return loadDataImage(url)
+        return withContext(ioDispatcher) { loadDataImage(url) }
     }
     if (!url.startsWith("http://", ignoreCase = true) &&
         !url.startsWith("https://", ignoreCase = true)
@@ -265,6 +304,7 @@ private fun loadDataImage(url: String): ImageLoadState {
     if (comma < 0) return ImageLoadState.Failed("Image not available")
     val meta = url.substring(5, comma)
     val payload = url.substring(comma + 1)
+    if (payload.length > MAX_IMAGE_BYTES * 4) return ImageLoadState.Failed("Image not available")
     val mime = meta.substringBefore(';').trim().lowercase()
     val isBase64 = meta.contains(";base64", ignoreCase = true)
     val bytes = if (isBase64) {
@@ -274,6 +314,7 @@ private fun loadDataImage(url: String): ImageLoadState {
             URLDecoder.decode(payload.replace("+", "%2B"), "UTF-8").toByteArray(Charsets.UTF_8)
         }.getOrNull()
     } ?: return ImageLoadState.Failed("Image not available")
+    if (bytes.size > MAX_IMAGE_BYTES) return ImageLoadState.Failed("Image not available")
     if (mime.contains("svg")) {
         val graphic = parseSvg(bytes.decodeToString())
         return if (graphic != null) {
@@ -301,12 +342,11 @@ private fun fetchImage(url: String): FetchedImage {
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8_192)
             var total = 0
-            val maxBytes = 4 * 1024 * 1024
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
                 total += read
-                if (total > maxBytes) throw IllegalStateException("image too large")
+                if (total > MAX_IMAGE_BYTES) throw IllegalStateException("image too large")
                 output.write(buffer, 0, read)
             }
             return FetchedImage(output.toByteArray(), connection.contentType)

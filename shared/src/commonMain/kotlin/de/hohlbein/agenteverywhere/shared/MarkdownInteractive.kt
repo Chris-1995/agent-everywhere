@@ -70,6 +70,7 @@ private data class PendingRadio(
     val ariaLabel: String,
     val checked: Boolean,
     val checkbox: Boolean,
+    val id: String = "",
 )
 
 private val htmlControlTagRegex = Regex("""(?i)<\s*(?:input|button|textarea)\b""")
@@ -95,6 +96,7 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
     var labelDepth = 0
     val labelText = StringBuilder()
     val labelRadios = mutableListOf<PendingRadio>()
+    val pendingRadios = mutableListOf<PendingRadio>()
 
     var buttonDepth = 0
     var buttonAttrs: Map<String, String>? = null
@@ -109,26 +111,46 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
         if (text.isNotEmpty()) items += MarkdownInteractiveItem.Text(text)
     }
 
+    fun emitRadio(radio: PendingRadio, labelHint: String) {
+        val label = collapseHtmlText(labelHint)
+        radioCount++
+        val value = radio.value.ifEmpty {
+            radio.ariaLabel.ifEmpty {
+                label.ifEmpty { radio.id.ifEmpty { "option$radioCount" } }
+            }
+        }
+        val effectiveLabel = label.ifEmpty {
+            radio.ariaLabel.ifEmpty { value }
+        }
+        items += MarkdownInteractiveItem.Radio(
+            group = if (radio.checkbox) "${radio.group}:$value" else radio.group,
+            value = value,
+            label = effectiveLabel,
+            checked = radio.checked,
+        )
+    }
+
+    fun flushPendingRadios(labelHint: String = "") {
+        if (pendingRadios.isEmpty()) return
+        for ((index, radio) in pendingRadios.withIndex()) {
+            emitRadio(radio, if (index == pendingRadios.lastIndex) labelHint else "")
+        }
+        pendingRadios.clear()
+    }
+
+    fun consumeStandaloneLabel(raw: String): Boolean {
+        val text = collapseHtmlText(raw)
+        if (text.isEmpty() || pendingRadios.isEmpty()) return false
+        val radio = pendingRadios.removeAt(pendingRadios.lastIndex)
+        flushPendingRadios()
+        emitRadio(radio, text)
+        return true
+    }
+
     fun finishLabel() {
         if (labelRadios.isNotEmpty()) {
             val label = collapseHtmlText(labelText.toString())
-            for (radio in labelRadios) {
-                radioCount++
-                val value = radio.value.ifEmpty {
-                    radio.ariaLabel.ifEmpty {
-                        label.ifEmpty { "option$radioCount" }
-                    }
-                }
-                val effectiveLabel = label.ifEmpty {
-                    radio.ariaLabel.ifEmpty { value }
-                }
-                items += MarkdownInteractiveItem.Radio(
-                    group = if (radio.checkbox) "${radio.group}:$value" else radio.group,
-                    value = value,
-                    label = effectiveLabel,
-                    checked = radio.checked,
-                )
-            }
+            for (radio in labelRadios) emitRadio(radio, label)
         } else {
             pendingText.append(labelText)
         }
@@ -179,6 +201,17 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                         flushText()
                         labelText.clear()
                         labelRadios.clear()
+                        val forId = token.attrs["for"]?.trim().orEmpty()
+                        if (pendingRadios.isNotEmpty()) {
+                            val matched = if (forId.isEmpty()) {
+                                emptyList()
+                            } else {
+                                pendingRadios.filter { it.id == forId }
+                            }
+                            pendingRadios.filter { it !in matched }.forEach { emitRadio(it, "") }
+                            pendingRadios.clear()
+                            labelRadios += matched
+                        }
                     }
                     labelDepth++
                 }
@@ -193,24 +226,18 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                                 .ifEmpty { if (type == "checkbox") "checkbox" else "radio" }
                             val aria = token.attrs["aria-label"]?.trim().orEmpty()
                             val value = token.attrs["value"]?.trim().orEmpty()
+                            val id = token.attrs["id"]?.trim().orEmpty()
+                            val pending = PendingRadio(name, value, aria, checked, type == "checkbox", id)
                             if (labelDepth > 0) {
-                                labelRadios += PendingRadio(name, value, aria, checked, type == "checkbox")
+                                labelRadios += pending
                             } else {
-                                radioCount++
-                                val effectiveValue = value.ifEmpty {
-                                    aria.ifEmpty { "option$radioCount" }
-                                }
                                 flushText()
-                                items += MarkdownInteractiveItem.Radio(
-                                    group = if (type == "checkbox") "$name:$effectiveValue" else name,
-                                    value = effectiveValue,
-                                    label = aria.ifEmpty { effectiveValue },
-                                    checked = checked,
-                                )
+                                pendingRadios += pending
                             }
                         }
                         "text", "search", "email", "url", "tel", "number", "password", "" -> {
                             hasControl = true
+                            flushPendingRadios()
                             flushText()
                             textCount++
                             val key = token.attrs["id"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -228,12 +255,14 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                 }
                 "textarea" -> {
                     hasControl = true
+                    flushPendingRadios()
                     flushText()
                     textareaAttrs = token.attrs
                     textareaText.clear()
                 }
                 "button" -> {
                     hasControl = true
+                    flushPendingRadios()
                     flushText()
                     if (buttonDepth == 0) {
                         buttonAttrs = token.attrs
@@ -241,7 +270,7 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                     }
                     buttonDepth++
                 }
-                else -> Unit
+                else -> flushPendingRadios()
             }
             is HtmlToken.End -> when (token.name) {
                 "label" -> if (labelDepth > 0) {
@@ -253,13 +282,14 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
                     if (buttonDepth == 0) finishButton()
                 }
                 "textarea" -> if (textareaAttrs != null) finishTextarea()
-                else -> Unit
+                else -> flushPendingRadios()
             }
             is HtmlToken.Text -> {
                 when {
                     buttonDepth > 0 -> buttonText.append(token.text)
                     textareaAttrs != null -> textareaText.append(token.text)
                     labelDepth > 0 -> labelText.append(token.text)
+                    pendingRadios.isNotEmpty() -> consumeStandaloneLabel(token.text)
                     else -> pendingText.append(token.text)
                 }
             }
@@ -268,9 +298,55 @@ fun parseMarkdownInteractive(raw: String): List<MarkdownInteractiveItem>? {
     if (labelDepth > 0) finishLabel()
     if (buttonDepth > 0) finishButton()
     if (textareaAttrs != null) finishTextarea()
+    flushPendingRadios()
     flushText()
     if (!hasControl) return null
     return items.ifEmpty { null }
+}
+
+/**
+ * Builds the chat text for a button press inside an interactive Markdown block from the
+ * message's control state: the selected radio labels, the non-blank text box values and
+ * finally the button label. Used when the host has no control event handler of its own.
+ */
+fun markdownControlPrompt(
+    markdown: String,
+    state: MarkdownControlState,
+    buttonLabel: String,
+): String {
+    val items = mutableListOf<MarkdownInteractiveItem>()
+    fun collect(blocks: List<MarkdownBlock>) {
+        for (block in blocks) {
+            when (block) {
+                is MarkdownBlock.Interactive -> items += block.items
+                is MarkdownBlock.ListBlock -> block.items.forEach(::collect)
+                is MarkdownBlock.Quote -> collect(block.blocks)
+                else -> Unit
+            }
+        }
+    }
+    collect(parseMarkdown(markdown))
+
+    val lines = mutableListOf<String>()
+    for (item in items) {
+        when (item) {
+            is MarkdownInteractiveItem.Radio -> {
+                if (state.isRadioSelected(item.group, item.value, item.checked)) {
+                    lines += item.label
+                }
+            }
+            is MarkdownInteractiveItem.TextBox -> {
+                val value = state.textValue(item.key, item.initial).trim()
+                if (value.isNotEmpty()) {
+                    val key = item.placeholder.takeIf { it.isNotBlank() } ?: item.key
+                    lines += "$key: $value"
+                }
+            }
+            else -> Unit
+        }
+    }
+    lines += buttonLabel
+    return lines.joinToString("\n")
 }
 
 private fun collapseHtmlText(raw: String): String =

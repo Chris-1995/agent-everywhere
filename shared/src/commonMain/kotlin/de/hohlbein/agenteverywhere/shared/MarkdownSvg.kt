@@ -7,16 +7,40 @@ data class SvgViewBox(
     val height: Float,
 )
 
+/**
+ * Affine SVG transform in source order, stored as the matrix
+ * [a c e; b d f; 0 0 1]. Keeping the full matrix preserves transform order and
+ * rotation centres instead of collapsing them into a translate/scale/rotate triple.
+ */
 data class SvgTransform(
-    val translateX: Float = 0f,
-    val translateY: Float = 0f,
-    val scaleX: Float = 1f,
-    val scaleY: Float = 1f,
-    val rotate: Float = 0f,
+    val a: Float = 1f,
+    val b: Float = 0f,
+    val c: Float = 0f,
+    val d: Float = 1f,
+    val e: Float = 0f,
+    val f: Float = 0f,
 ) {
+    val translateX: Float get() = e
+    val translateY: Float get() = f
+    val scaleX: Float get() = kotlin.math.sqrt(a * a + b * b)
+    val scaleY: Float get() = kotlin.math.sqrt(c * c + d * d)
+    val rotate: Float get() = kotlin.math.atan2(b, a) * 180f / kotlin.math.PI.toFloat()
+
     val isIdentity: Boolean
-        get() = translateX == 0f && translateY == 0f &&
-            scaleX == 1f && scaleY == 1f && rotate == 0f
+        get() = a == 1f && b == 0f && c == 0f && d == 1f && e == 0f && f == 0f
+
+    fun multiply(other: SvgTransform): SvgTransform = SvgTransform(
+        a = a * other.a + c * other.b,
+        b = b * other.a + d * other.b,
+        c = a * other.c + c * other.d,
+        d = b * other.c + d * other.d,
+        e = a * other.e + c * other.f + e,
+        f = b * other.e + d * other.f + f,
+    )
+
+    fun mapX(x: Float, y: Float): Float = a * x + c * y + e
+
+    fun mapY(x: Float, y: Float): Float = b * x + d * y + f
 }
 
 enum class SvgLineCap { BUTT, ROUND, SQUARE }
@@ -25,7 +49,7 @@ enum class SvgFillRule { NON_ZERO, EVEN_ODD }
 enum class SvgTextAnchor { START, MIDDLE, END }
 
 data class SvgStyle(
-    val fill: String? = "#000000",
+    val fill: String? = "currentColor",
     val fillOpacity: Float = 1f,
     val stroke: String? = null,
     val strokeOpacity: Float = 1f,
@@ -511,41 +535,50 @@ private fun parseSvgTransform(raw: String?): SvgTransform {
         val nums = svgNumberRegex.findAll(match.groupValues[2])
             .mapNotNull { it.value.toFloatOrNull() }
             .toList()
-        when (name) {
-            "translate" -> {
-                val tx = nums.getOrNull(0) ?: 0f
-                val ty = nums.getOrNull(1) ?: 0f
-                result = result.copy(
-                    translateX = result.translateX + tx,
-                    translateY = result.translateY + ty,
-                )
-            }
+        val op = when (name) {
+            "translate" -> SvgTransform(
+                e = nums.getOrNull(0) ?: 0f,
+                f = nums.getOrNull(1) ?: 0f,
+            )
             "scale" -> {
                 val sx = nums.getOrNull(0) ?: 1f
                 val sy = nums.getOrNull(1) ?: sx
-                result = result.copy(
-                    scaleX = result.scaleX * sx,
-                    scaleY = result.scaleY * sy,
-                )
+                SvgTransform(a = sx, d = sy)
             }
             "rotate" -> {
-                val angle = nums.getOrNull(0) ?: 0f
-                result = result.copy(rotate = result.rotate + angle)
+                val radians = (nums.getOrNull(0) ?: 0f) * kotlin.math.PI.toFloat() / 180f
+                val cos = kotlin.math.cos(radians)
+                val sin = kotlin.math.sin(radians)
+                val rotation = SvgTransform(a = cos, b = sin, c = -sin, d = cos)
+                val cx = nums.getOrNull(1)
+                val cy = nums.getOrNull(2)
+                if (cx != null && cy != null) {
+                    SvgTransform(e = cx, f = cy)
+                        .multiply(rotation)
+                        .multiply(SvgTransform(e = -cx, f = -cy))
+                } else {
+                    rotation
+                }
             }
-            "matrix" -> {
-                val a = nums.getOrNull(0) ?: 1f
-                val d = nums.getOrNull(3) ?: 1f
-                val e = nums.getOrNull(4) ?: 0f
-                val f = nums.getOrNull(5) ?: 0f
-                val sx = kotlin.math.sqrt(((a * a + 1f) / 2f).coerceAtLeast(0f))
-                result = result.copy(
-                    translateX = result.translateX + e,
-                    translateY = result.translateY + f,
-                    scaleX = result.scaleX * sx,
-                    scaleY = result.scaleY * kotlin.math.sqrt(((d * d + 1f) / 2f).coerceAtLeast(0f)),
-                )
+            "skewx" -> {
+                val radians = (nums.getOrNull(0) ?: 0f) * kotlin.math.PI.toFloat() / 180f
+                SvgTransform(c = kotlin.math.tan(radians))
             }
+            "skewy" -> {
+                val radians = (nums.getOrNull(0) ?: 0f) * kotlin.math.PI.toFloat() / 180f
+                SvgTransform(b = kotlin.math.tan(radians))
+            }
+            "matrix" -> SvgTransform(
+                a = nums.getOrNull(0) ?: 1f,
+                b = nums.getOrNull(1) ?: 0f,
+                c = nums.getOrNull(2) ?: 0f,
+                d = nums.getOrNull(3) ?: 1f,
+                e = nums.getOrNull(4) ?: 0f,
+                f = nums.getOrNull(5) ?: 0f,
+            )
+            else -> SvgTransform()
         }
+        result = result.multiply(op)
     }
     return result
 }

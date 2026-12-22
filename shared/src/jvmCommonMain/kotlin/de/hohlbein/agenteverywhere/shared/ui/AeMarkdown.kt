@@ -23,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,10 +72,13 @@ fun AeMarkdown(
     onLinkClick: ((String) -> Unit)? = null,
     controlState: MarkdownControlState? = null,
     onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
+    imageCache: AeMarkdownImageCache? = null,
 ) {
     val blocks = remember(markdown) { parseMarkdown(markdown) }
     var localControlState by remember(markdown) { mutableStateOf(MarkdownControlState()) }
     val currentOnControlEvent by rememberUpdatedState(onControlEvent)
+    val fallbackImageCache = remember { AeMarkdownImageCache() }
+    val cache = imageCache ?: LocalAeMarkdownImageCache.current ?: fallbackImageCache
     val interaction = AeMarkdownInteraction(
         state = controlState ?: localControlState,
         onEvent = { event ->
@@ -84,13 +88,15 @@ fun AeMarkdown(
             currentOnControlEvent?.invoke(event)
         },
     )
-    AeMarkdownBlocks(
-        blocks = blocks,
-        modifier = modifier,
-        contentColor = contentColor,
-        onLinkClick = onLinkClick,
-        interaction = interaction,
-    )
+    CompositionLocalProvider(LocalAeMarkdownImageCache provides cache) {
+        AeMarkdownBlocks(
+            blocks = blocks,
+            modifier = modifier,
+            contentColor = contentColor,
+            onLinkClick = onLinkClick,
+            interaction = interaction,
+        )
+    }
 }
 
 @Composable

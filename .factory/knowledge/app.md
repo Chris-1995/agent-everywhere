@@ -436,6 +436,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`messageControlStateKey` = index, role, time, text hash) so scrolling keeps field values;
   a pressed button sends its label as a chat message when no host `onControlEvent` is set,
   which gives phone and desktop a bridge path without extra wiring.
+  Follow-up hardening (round 3): `markdownControlPrompt` builds that button message from
+  the message's control state (selected radio labels, non-blank text box values and the
+  button label). Standalone radios pair with a following text or a `<label for=...>`
+  matching their `id`. SVG transforms are kept as an affine matrix in source order
+  (`SvgTransform(a,b,c,d,e,f)`, rotate centre and matrix supported) and applied in
+  `AeSvgGraphic`, default fill is `currentColor`, the common CSS named colours resolve,
+  and the Canvas clips to its bounds. Data URIs load on `ioDispatcher` with the same
+  4 MiB cap as network images; `AeMarkdownImageCache` (screen-level, including failed
+  loads, 32 entries) keeps images instant when LazyColumn rows remount.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions, chat and
   decision) and once in a direct `DecisionPage`; updates arrive from the network callback
