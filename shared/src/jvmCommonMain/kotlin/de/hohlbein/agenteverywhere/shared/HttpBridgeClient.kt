@@ -112,6 +112,13 @@ class HttpBridgeClient(
         )
     }
 
+    override fun pendingTurn(sessionId: String): PendingTurn? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/turn") ?: return null
+        val response = parseObject(raw)
+        if (!response.optBoolean("pending", false)) return null
+        return PendingTurn(parseToolActivity(response.optJSONObject("activity")))
+    }
+
     override fun say(sessionId: String, text: String): Reply =
         say(sessionId, text) {}
 

@@ -64,7 +64,18 @@ class ChatScreen(
     private fun reply(text: String) {
         scope.launch {
             val handled = state.send(text, ::invalidate)
-            if (handled && state.error == null) {
+            if (!handled) {
+                if (state.waiting && text.isNotBlank()) {
+                    postReplyFailureNotification(
+                        carContext,
+                        session.id,
+                        sessionTitle(session.title),
+                        "A turn is already running",
+                        text,
+                        session.kind,
+                    )
+                }
+            } else if (state.error == null) {
                 state.messages?.lastOrNull()
                     ?.takeIf { it.role == "assistant" }
                     ?.let {

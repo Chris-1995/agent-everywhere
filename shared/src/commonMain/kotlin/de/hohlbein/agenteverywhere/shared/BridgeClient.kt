@@ -25,6 +25,9 @@ interface BridgeClient {
 
     fun historyUpdate(sessionId: String, after: String?, limit: Int = 5): HistoryUpdate? = null
 
+    /** The turn still pending for this session, or null when no turn runs. */
+    fun pendingTurn(sessionId: String): PendingTurn? = null
+
     fun say(sessionId: String, text: String): Reply
 
     /** Same as [say], reporting growing answer text while the bridge turn is pending. */

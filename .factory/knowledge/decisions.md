@@ -61,9 +61,10 @@ recognition, no cached answers.
   `app` and `car`.
 - Car chat uses `ConversationItem` in a `ListTemplate` (not `MessageTemplate`, which is a
   single message); category `androidx.car.app.category.MESSAGING`, `minCarApiLevel` 7.
-  Waiting: `setLoading(true)` (chat turns show the activity row since #139), then
-  `invalidate()` when the answer arrives; `onGetTemplate`
-  builds from cached state only, network runs in coroutines.
+  Waiting: session and decision lists use `setLoading(true)`; since #139 a running chat
+  turn keeps the loaded template and shows the one-line activity row, then `invalidate()`
+  when the answer or activity arrives; `onGetTemplate` builds from cached state only,
+  network runs in coroutines.
 - Voice: the host's reply affordance calls `ConversationCallback.onTextReply(text)`;
   `MessagingStyle` notifications with reply `Action` and `RemoteInput` are required by the
   category. Both call one shared send, text unchanged, no second confirmation.
@@ -305,7 +306,8 @@ recognition, no cached answers.
   through a `say` callback, clears it on a transport retry, and `ChatState.partialAnswer`
   holds it outside `messages`; the final reply replaces the preview with the complete
   answer and timestamp, and failure clears it. The car templates keep the waiting template
-  (phone-only preview).
+  (phone-only preview). Superseded by #139: a running car turn keeps the loaded chat
+  template with the one-line activity row instead of the waiting template.
 - Phone chat history window (#105, 2026-12-20): opening a chat loads the last ten visible
   user/assistant messages (`CHAT_TURNS = 10`), not the last ten raw opencode entries. The
   bridge's `/history?limit=N` asks opencode for a bounded overfetched raw window
@@ -433,5 +435,10 @@ recognition, no cached answers.
   grey box under the newest message with the latest tool's readable label and short
   input (up to 3 lines, no reasoning or tool output); without a tool it shows a spinner
   and `Denkt nach…`, and outside a turn (also after the final answer or a failure) it is
-  hidden. Activity comes from the pending turn response and from history messages; phone
-  and desktop share the Compose box, Android Auto shows a one-line activity row.
+  hidden. Activity comes from the pending turn response, the pending-turn endpoint on
+  load and the latest history activity; phone and desktop share the Compose box, Android
+  Auto shows a one-line activity row. The bridge `pendingTurn(sessionId)` reads
+  `GET /sessions/<id>/turn` and returns a `PendingTurn(activity)` only while the turn is
+  pending, so a chat opened during a turn started elsewhere still shows the box. A car
+  conversation reply while a turn runs is rejected by `ChatState.send` and posts a
+  `postReplyFailureNotification` instead of dropping the text.

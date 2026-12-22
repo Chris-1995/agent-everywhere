@@ -280,6 +280,36 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun pendingTurnReportsActivityOnlyWhilePending() = withStub(
+        body = """{"accepted":true,"pending":true,"turn":"t1","partial":"",
+            "activity":{"tool":"shell","label":"Shell","status":"running",
+            "input":"ls","output":"secret output"}}""",
+    ) { stub ->
+        val turn = HttpBridgeClient(stub.url).pendingTurn("ses_one")
+
+        val expected: PendingTurn? = PendingTurn(
+            ToolActivity("shell", "Shell", "running", "ls"),
+        )
+        assertEquals(expected, turn)
+        assertFalse(turn.toString().contains("secret"))
+        assertEquals("GET", stub.requests.single().method)
+        assertEquals("/sessions/ses_one/turn", stub.requests.single().path)
+    }
+
+    @Test
+    fun pendingTurnIgnoresDoneOrMissingTurns() {
+        withStub(
+            body = """{"accepted":true,"answer":"Done","time":2,
+                "user":{"text":"hello","time":1}}""",
+        ) { stub ->
+            assertNull(HttpBridgeClient(stub.url).pendingTurn("ses_one"))
+        }
+        withStub(status = 404, body = """{"error":"no turn for session"}""") { stub ->
+            assertNull(HttpBridgeClient(stub.url).pendingTurn("ses_one"))
+        }
+    }
+
+    @Test
     fun historyParsesTheAssistantAgent() = withStub(
         body = """{"messages":[
             {"role":"user","text":"Hi","time":1},
@@ -413,13 +443,11 @@ class HttpBridgeClientTest {
             val reply = HttpBridgeClient("http://127.0.0.1:${server.address.port}")
                 .say("ses_one", "hello", { }, { activities += it })
 
-            assertEquals(
-                listOf(
-                    ToolActivity("shell", "Shell", "running", "pytest -q"),
-                    ToolActivity("grep", "Search", "running", "activity"),
-                ),
-                activities,
+            val expected: List<ToolActivity?> = listOf(
+                ToolActivity("shell", "Shell", "running", "pytest -q"),
+                ToolActivity("grep", "Search", "running", "activity"),
             )
+            assertEquals(expected, activities)
             assertFalse(activities.toString().contains("secret"))
             assertEquals("Long done", reply.answer)
         } finally {

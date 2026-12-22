@@ -22,6 +22,11 @@ data class Reply(
     val time: Long = 0,
 )
 
+/** A turn the bridge still runs for a session, outside a local send. */
+data class PendingTurn(
+    val activity: ToolActivity? = null,
+)
+
 
 data class ModelInfo(
     val id: String,

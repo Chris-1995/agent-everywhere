@@ -833,17 +833,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
   three lines and 80 characters per line), `ActivityState` (`None`, `Thinking`, `Running`)
   and the one-line `activityLine` used by the car.
 - `HttpBridgeClient` parses `activity` from history messages (only the four bridge fields;
-  reasoning and tool output are never read) and reports pending-turn `activity` through
+  reasoning and tool output are never read), reports pending-turn `activity` through
   the four-argument `say(sessionId, text, onPartial, onActivity)`; the three-argument
   overload delegates with an empty callback. Activity clears on a transport retry.
-  `Message.activity` round-trips through `FileChatCacheStore`.
+  `pendingTurn(sessionId)` reads `GET /sessions/<id>/turn` and returns
+  `PendingTurn(activity)` only while the response says `pending`. `Message.activity`
+  round-trips through `FileChatCacheStore`.
 - `ChatState.activity`/`activityState` is `None` outside a turn, `Thinking` while waiting
   without a tool, and `Running` for the latest tool; it clears on success and failure.
-  `PhoneChatUi.activity` feeds `AeChatScreen`: a `surfaceSunken` box under the newest
-  message shows the readable label plus up to three input lines, or a spinner with
-  `Denkt nach…`; nothing is rendered when hidden. Car `buildChatTemplate(activity = ...)`
-  adds one `Row` with `activityLine`, and `ChatScreen` no longer treats a running turn as
-  full-template loading so the line stays visible.
-- Tests: `commonTest/ActivityTest.kt`, `ChatStateTest` transitions, `HttpBridgeClientTest`
-  pending/history activity and transport clear, `FileChatCacheStoreTest` roundtrip and
-  `car/ChatTemplateTest` activity row; phone E2E waits for `Denkt nach…` and its absence.
+  `load()` checks `pendingTurn` (unless a local send is waiting) so a chat opened during
+  a turn started elsewhere shows that turn's activity, falling back to the latest
+  assistant message's history activity when the pending turn has none yet; `send()`
+  clears the remote pending flag. `PhoneChatUi.activity` feeds `AeChatScreen`: a
+  `surfaceSunken` box under the newest message shows the readable label plus up to three
+  input lines, or a spinner with `Denkt nach…`; nothing is rendered when hidden. Car
+  `buildChatTemplate(activity = ...)` adds one `Row` with `activityLine`, `ChatScreen` no
+  longer treats a running turn as full-template loading so the line stays visible, and a
+  conversation reply rejected while `state.waiting` posts a reply-failure notification.
+- Tests: `commonTest/ActivityTest.kt`, `ChatStateTest` transitions including pending-turn
+  load activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
+  and transport clear, `FileChatCacheStoreTest` roundtrip and `car/ChatTemplateTest`
+  activity row; phone E2E waits for `Denkt nach…` and its absence.

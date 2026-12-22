@@ -40,8 +40,9 @@ class ChatState(
         private set
     var activity: ToolActivity? = null
         private set
+    private var pendingElsewhere = false
 
-    val activityState: ActivityState get() = activityStateFor(waiting, activity)
+    val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
 
     val loading: Boolean get() = messages == null || waiting || reloading
 
@@ -82,7 +83,23 @@ class ChatState(
         }
         reloading = false
         if (result.isSuccess) {
+            if (!waiting) {
+                val pending = withContext(ioDispatcher) {
+                    runCatching { client.pendingTurn(sessionId) }.getOrNull()
+                }
+                pendingElsewhere = pending != null
+                activity = if (pending != null) {
+                    pending.activity ?: messages.orEmpty().lastOrNull()
+                        ?.takeIf { it.role == "assistant" }
+                        ?.activity
+                } else {
+                    null
+                }
+            }
             withContext(ioDispatcher) { saveCache() }
+        } else if (!waiting) {
+            pendingElsewhere = false
+            activity = null
         }
     }
 
@@ -119,6 +136,7 @@ class ChatState(
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
         waiting = true
+        pendingElsewhere = false
         partialAnswer = ""
         activity = null
         error = null
