@@ -937,3 +937,57 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator` and
   `swipeRevealsDelete_andConfirmsOnlyLocalRemoval`; FakeBridgeServer honours
   limit/offset and emits `updated`/`pages`.
+
+- Lavish page buttons (#142, decisions #119/#120/#122, round 5 Q4, 2026-12-22):
+  `Message` and `Reply` carry the bridge `page` URL (`HttpBridgeClient` parses it
+  from history, turn and reply-user JSON; `FileChatCacheStore` round-trips it;
+  `ChatState.send` keeps it on the assistant turn). `commonMain/LavishPages.kt`
+  extracts `:4387/session/<key>` URLs from agent message text with the bridge's
+  Markdown/punctuation rules (`extractLavishUrls`, `isLavishUrl`), attaches all of
+  them per message in order, uses the bridge `page` field as an extra URL and falls
+  back to the next agent message at or after a stored page's `updated` time when a
+  page has no URL in any message (`messagePageButtons`). Titles come from
+  `Session.lavishPages` (the `pages` list, or a synthetic entry from `page`), so a
+  stored page title update changes the label; URLs keep coming from the message
+  text and use `LAVISH_PAGE_FALLBACK_TITLE` (`Lavish page`) when no session entry
+  names them. `AeChatScreen`
+  replaces the header `Open page` row with per-message icon+title `OutlinedButton`s
+  using `AeIcons.Page`: stacked below the message on narrow layouts and beside it
+  from `LAVISH_BUTTONS_BESIDE_MIN_WIDTH_DP = 600f` (pure `lavishButtonPlacement`),
+  disabled while VPN or bridge is offline (`lavishButtonsEnabled`, tested in
+  `LavishPagesTest`). `PhoneChatScreen` opens the existing fullscreen WebView
+  dialog from a button; `PageOverlayState` in `PhoneChat.kt` now tracks
+  `title`/`status` (`Loading`, `Loaded`, `Failed`)/`error` with
+  `loaded`/`failed`/`retry`/`close`, and the dialog shows a loading spinner, error
+  text with Retry (reloads the Tailnet review URL) and Close, with test tags
+  `message_page_<url>`, `page_overlay`, `page_loading`, `page_error`, `page_retry`,
+  `page_close`. Session-list indicator stays based on `hasLavishPage`.
+  Tests: `commonTest/LavishPagesTest.kt` (extraction, multiple buttons + titles,
+  message `page` field, next-message fallback, placement threshold, offline
+  disabled), `PhoneChatUiTest` overlay transitions, `HttpBridgeClientTest`
+  history/reply `page` parsing, `FileChatCacheStoreTest` page roundtrip,
+  `ChatStateTest.sendKeepsLavishPageOnTurnMessages` and phone E2E
+  `lavishMessageButtons_openPopupAndDisableOffline`.
+- Lavish page metadata persistence (round 2): `ChatListEntry` carries
+  `pages: List<SessionPage>` (url, title, updated) and `FileChatListStore` writes/reads
+  it, so a cold/offline start keeps titles and older pages; `updatedFrom` keeps cached
+  pages when a server update omits them, and `toSessions` falls back to cached pages and
+  page URL. `PhoneApp` and `DesktopApp` prefer the refreshed list state
+  (`cached.pages.ifEmpty { active.pages }`, `cached.lavishPageUrl() ?: active...`) so
+  page title/url updates reach an open chat. `LavishPages.kt` accepts an uppercase HTTP
+  scheme (`[hH][tT][tT][pP][sS]?://`) in both extraction and validation to match the
+  bridge's `urlparse` rules.
+  `ChatListTest` fixtures for `messagePageButtons` must use real Lavish URLs
+  (`http(s)://host:4387/session/<key>`); plain `https://example.test/one` links are
+  ignored by design.
+
+- Car E2E driver hardening (round 4, 2026-12-22): `enable_developer_mode` matched
+  dialog buttons with the substring `Ui.find("Allow")`, which hit the
+  "Allow Android Auto to send your notifications..." row description, toggled that
+  setting off and broke out before Version was tapped 10 times, so developer mode was
+  never enabled and the overflow had no `Developer settings` entry. Dialog buttons now
+  use exact matching (`Ui.find_button`), an unexpected `Turn off notifications?` dialog
+  is cancelled, and the overflow menu is retried (`find_overflow_item`). `Dhu.screenshot`
+  stops early on the DHU log line `Don't have video focus`, and `connect_dhu` taps a
+  visible onboarding button before the first screenshot because the onboarding dialog
+  withholds video focus.

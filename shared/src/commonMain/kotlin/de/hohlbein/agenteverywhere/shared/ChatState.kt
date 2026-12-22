@@ -292,7 +292,7 @@ class ChatState(
             // the bridge reuses timestamps for several turns.
             messages = (messages.orEmpty() + listOf(
                 reply.user,
-                Message("assistant", reply.answer, reply.time),
+                Message("assistant", reply.answer, reply.time, page = reply.page),
             )).filter { it.text.isNotBlank() }
             unreachable = false
         } else {

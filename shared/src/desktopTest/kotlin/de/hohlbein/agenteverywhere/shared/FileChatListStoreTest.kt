@@ -29,6 +29,10 @@ class FileChatListStoreTest {
                 time = 1_700_000_000_000L,
                 kind = SessionKind.WORK,
                 page = "https://example.test/page",
+                pages = listOf(
+                    SessionPage("https://example.test/page", "Review", 1_700_000_000_000L),
+                    SessionPage("https://example.test/second", "Second", 1_700_000_001_000L),
+                ),
             )
             FileChatListStore(dir.resolve("local-chats.json")).save(listOf(entry))
 

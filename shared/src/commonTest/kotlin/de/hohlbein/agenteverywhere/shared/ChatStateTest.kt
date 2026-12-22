@@ -1419,4 +1419,25 @@ class ChatStateTest {
         val reopened = ChatState(client, "ses_one", store, historyLimit = 1)
         assertTrue(reopened.hasMoreOlder)
     }
+
+    @Test
+    fun sendKeepsLavishPageOnTurnMessages() = runBlocking {
+        val url = "https://opencode-server.tail310833.ts.net:4387/session/abc"
+        val client = ChatFakeBridgeClient(
+            sayResult = { text ->
+                Reply(
+                    answer = "Review ready",
+                    user = Message("user", text, 2, page = url),
+                    time = 3,
+                    page = url,
+                )
+            },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Show it")
+
+        assertEquals(listOf(url, url), state.messages!!.map { it.page })
+    }
 }

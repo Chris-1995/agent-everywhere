@@ -11,6 +11,7 @@ data class ChatListEntry(
     val time: Long = 0,
     val kind: SessionKind = SessionKind.GENERAL,
     val page: String? = null,
+    val pages: List<SessionPage> = emptyList(),
 )
 
 interface ChatListStore {
@@ -38,6 +39,7 @@ fun Session.toChatListEntry(): ChatListEntry {
         time = latest?.time ?: 0L,
         kind = kind,
         page = lavishPageUrl(),
+        pages = pages,
     )
 }
 
@@ -51,6 +53,7 @@ fun ChatListEntry.toSession(): Session = Session(
     },
     kind = kind,
     page = page,
+    pages = pages,
 )
 
 fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
@@ -59,6 +62,7 @@ fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
         title = session.title.ifBlank { title },
         kind = session.kind,
         page = session.lavishPageUrl() ?: page,
+        pages = session.pages.ifEmpty { pages },
         preview = latest?.text ?: preview,
         time = latest?.time ?: time,
     )
@@ -100,7 +104,7 @@ fun List<ChatListEntry>.toSessions(
         cached.copy(
             messages = messages,
             updated = if (server != null && server.updated > 0) server.updated else cached.updated,
-            pages = server?.pages ?: cached.pages,
+            pages = server?.pages?.ifEmpty { cached.pages } ?: cached.pages,
         )
     }
 }

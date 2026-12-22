@@ -25,7 +25,9 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `add_existing_row_<id>`, `add_existing_loading`, `add_existing_loading_more`,
   `add_existing_empty`, `add_existing_error`,
   `status_bridge`, `status_vpn`,
-  `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `markdown_code`, `markdown_table`,
+  `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `message_page_<url>`,
+  `page_overlay`, `page_close`, `page_loading`, `page_error`, `page_retry`,
+  `markdown_code`, `markdown_table`,
   `link_chooser`, `link_chooser_browser`, `link_chooser_in_app`, `decision_back`,
   `model_chip`, `model_picker`, `model_search`, `model_list`, `model_picker_close`,
   `decision_option_<question>_<option>`, `decision_send`, `decision_send_end`.
@@ -71,6 +73,7 @@ Cases in `PhoneE2ETest`:
 | `reload_usesContentIndicator_andKeepsStatusPillDistinct` | A held list reload shows the in-content `Reloading sessions` row below the header and above `+ New Session`; exactly one progress indicator sits between them and intersects neither, alongside the amber `Bridge checking` pill |
 | `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge with an empty local list shows the `Bridge offline` pill, the empty list with disabled `+ New Session` and `Add Existing` and Retry without any reload indicator |
 | `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator` | Add Existing lists server sessions newest first with preview and time, filters by title, adds and opens a chat, and a session with a Lavish page shows the list indicator |
+| `lavishMessageButtons_openPopupAndDisableOffline` | An agent message with two Lavish URLs shows stacked page buttons, tapping one opens the fullscreen page overlay and Close returns to the chat; with the VPN offline the buttons are disabled |
 | `swipeRevealsDelete_andConfirmsOnlyLocalRemoval` | Swiping a row left reveals the red Delete action; tapping it opens the Remove from list dialog and confirming removes only the local entry without a DELETE request |
 | `statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision` | Connected session list, chat and decision screens show both status icons without state labels and capture screenshots |
 | `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
