@@ -17,7 +17,7 @@ class PhoneSessionsStateTest {
         assertTrue(state.loaded)
         assertFalse(state.loading)
         assertNull(state.createError)
-        assertTrue(state.loadFailed("Bridge down", unreachable = true).sessions == null)
+        assertEquals(emptyList<Session>(), state.loadFailed("Bridge down", unreachable = true).sessions)
     }
 
     @Test

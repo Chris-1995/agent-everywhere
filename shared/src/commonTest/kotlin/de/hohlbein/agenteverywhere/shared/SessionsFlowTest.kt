@@ -277,8 +277,8 @@ class SessionsFlowTest {
 
     @Test
     fun deleteRemovesTheSessionChatCache() = runBlocking {
-        val store = MemoryChatCacheStore()
-        store.save("ses_one", ChatCache("h1", listOf(Message("user", "Hello", 1))))
+        val cacheStore = MemoryChatCacheStore()
+        cacheStore.save("ses_one", ChatCache("h1", listOf(Message("user", "Hello", 1))))
         val localList = store("ses_one")
         val fake = SessionsFlowFakeClient(sessionsResult = { listOf(existing) })
         lateinit var flow: SessionsFlow
@@ -286,7 +286,7 @@ class SessionsFlowTest {
             fake,
             channel = "phone",
             scope = this,
-            cache = store,
+            cache = cacheStore,
             localList = localList,
         )
 
@@ -295,10 +295,10 @@ class SessionsFlowTest {
 
         flow.requestDelete("ses_one")
         flow.confirmDelete()
-        awaitUntil { flow.state.pendingDeleteId == null && store.removed == listOf("ses_one") }
+        awaitUntil { flow.state.pendingDeleteId == null && cacheStore.removed == listOf("ses_one") }
 
-        assertEquals(listOf("ses_one"), store.removed)
-        assertFalse(store.contains("ses_one"))
+        assertEquals(listOf("ses_one"), cacheStore.removed)
+        assertFalse(cacheStore.contains("ses_one"))
         assertTrue(fake.deleted.isEmpty())
     }
 

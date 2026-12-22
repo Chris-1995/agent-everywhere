@@ -731,7 +731,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (tag `session_remove_<id>`) with a local-removal confirmation dialog (`Remove from
   list?`, button `Remove`); the old server-delete dialog text and server-delete path are
   gone. Car uses the same store and shared helpers, keeps local deletion (no server
-  delete) and shows a New session row on an empty loaded list. Phone E2E seeds
+  delete) and shows a New session row on an empty loaded list. Car reload invalidates an
+  in-flight fetch with a list generation bumped by create and remove, and serializes list
+  read-modify-save through a `Mutex`, so a fetch cannot overwrite a local change made
+  while it ran. A legacy `session_id`-only deep link (no `session_kind`) opens through
+  `PhoneApp` as a decision session instead of bypassing `SessionsFlow`, so it also adds
+  the session to the local list. Phone E2E seeds
   `local-chats.json` from the fake server for list tests (`seedLocalListFromServer`) and
   covers remove-from-list leaving the server session alive.
 - Tests: `commonTest/ChatListTest.kt`, `commonTest/SessionsFlowTest.kt` (fresh install,

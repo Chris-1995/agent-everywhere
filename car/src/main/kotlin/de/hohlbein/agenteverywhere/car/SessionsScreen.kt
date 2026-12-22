@@ -30,6 +30,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val FALLBACK_ERROR = "Could not load sessions"
@@ -43,7 +45,11 @@ class SessionsScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var state = CarSessionsState()
+    @Volatile
     private var pendingReload = false
+    @Volatile
+    private var listGeneration = 0
+    private val listMutex = Mutex()
     private val chatCache by lazy {
         FileChatCacheStore(File(carContext.filesDir, "chat-cache").toPath())
     }
@@ -84,34 +90,41 @@ class SessionsScreen(
         state = state.loadStarted()
         scope.launch {
             while (true) {
-                val local = entries ?: runCatching { localList.load() }
-                    .getOrDefault(emptyList())
-                    .also { entries = it }
+                val startGeneration = listGeneration
                 val result = runCatching {
-                    val sessions = client.sessionsWithMessages(limit = 10, historyLimit = 5)
-                    val refreshed = local.refreshFrom(sessions)
-                    entries = refreshed
-                    runCatching { localList.save(refreshed) }
-                    refreshed.toSessions(serverSessions = sessions)
+                    client.sessionsWithMessages(limit = 10, historyLimit = 5)
                 }
-                val cachedOffline = local.toSessions()
+                // A create or remove that lands during the fetch bumps the generation;
+                // this response is stale and the list is fetched again.
+                val refresh = listMutex.withLock {
+                    if (pendingReload || startGeneration != listGeneration) {
+                        null
+                    } else {
+                        val current = entries ?: runCatching { localList.load() }
+                            .getOrDefault(emptyList())
+                        val refreshed = result.getOrNull()?.refreshFrom(current) ?: current
+                        if (result.isSuccess) {
+                            entries = refreshed
+                            runCatching { localList.save(refreshed) }
+                        }
+                        refreshed
+                    }
+                }
                 val reloadAgain = withContext(Dispatchers.Main) {
-                    // A reload queued during this fetch (for example after a remove) makes
-                    // this response stale, so discard it and fetch the list again.
-                    if (pendingReload) {
+                    if (refresh == null || pendingReload || startGeneration != listGeneration) {
                         pendingReload = false
                         state = state.loadStarted()
                         true
                     } else {
                         result.onSuccess { sessions ->
-                            state = state.loaded(sessions)
+                            state = state.loaded(refresh.toSessions(serverSessions = sessions))
                             invalidate()
                         }.onFailure {
                             val unreachable = it.isBridgeUnreachable()
                             state = state.loadFailed(
                                 it.message ?: FALLBACK_ERROR,
                                 unreachable,
-                                cachedOffline,
+                                refresh.toSessions(),
                             )
                             invalidate()
                         }
@@ -131,11 +144,14 @@ class SessionsScreen(
             val result = runCatching {
                 val id = createCarSession(client)
                 val session = BridgeSession(id = id, title = "")
-                val current = entries ?: runCatching { localList.load() }
-                    .getOrDefault(emptyList())
-                val next = current.withSession(session)
-                entries = next
-                runCatching { localList.save(next) }
+                listMutex.withLock {
+                    val current = entries ?: runCatching { localList.load() }
+                        .getOrDefault(emptyList())
+                    val next = current.withSession(session)
+                    entries = next
+                    listGeneration++
+                    runCatching { localList.save(next) }
+                }
                 session
             }
             withContext(Dispatchers.Main) {
@@ -171,11 +187,14 @@ class SessionsScreen(
         invalidate()
         scope.launch {
             withContext(Dispatchers.IO) {
-                val current = entries ?: runCatching { localList.load() }
-                    .getOrDefault(emptyList())
-                val next = current.withoutSession(target.id)
-                entries = next
-                runCatching { localList.save(next) }
+                listMutex.withLock {
+                    val current = entries ?: runCatching { localList.load() }
+                        .getOrDefault(emptyList())
+                    val next = current.withoutSession(target.id)
+                    entries = next
+                    listGeneration++
+                    runCatching { localList.save(next) }
+                }
                 runCatching { chatCache.remove(target.id) }
             }
         }
