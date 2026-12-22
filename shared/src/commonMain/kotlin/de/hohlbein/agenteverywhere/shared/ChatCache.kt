@@ -5,7 +5,6 @@ data class ChatCache(
     val hash: String? = null,
     val messages: List<Message> = emptyList(),
     val olderNext: String? = null,
-    val olderCursorKnown: Boolean = false,
     val olderExhausted: Boolean = false,
 )
 
@@ -78,7 +77,6 @@ fun splitOlderMessages(existing: List<Message>, window: List<Message>): OlderSpl
 fun mergeOlderMessages(existing: List<Message>, older: List<Message>): List<Message> {
     if (older.isEmpty()) return existing
     val existingCounts = existing.groupingBy { messageKey(it) }.eachCount().toMutableMap()
-    val seenOlder = mutableSetOf<String>()
     val prefix = buildList {
         for (message in older) {
             if (message.text.isBlank()) continue
@@ -86,9 +84,9 @@ fun mergeOlderMessages(existing: List<Message>, older: List<Message>): List<Mess
             val count = existingCounts[key] ?: 0
             if (count > 0) {
                 existingCounts[key] = count - 1
-                continue
+            } else {
+                add(message)
             }
-            if (seenOlder.add(key)) add(message)
         }
     }
     return prefix + existing

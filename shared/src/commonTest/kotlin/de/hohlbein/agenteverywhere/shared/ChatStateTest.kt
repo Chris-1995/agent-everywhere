@@ -1258,6 +1258,34 @@ class ChatStateTest {
     }
 
     @Test
+    fun loadOlderDropsBoundaryMessagesRepeatedAcrossRawPages() = runBlocking {
+        fun page(from: Int, to: Int) = (from..to).map {
+            Message(if (it % 2 == 0) "user" else "assistant", "m$it", it.toLong())
+        }
+        val loaded = page(151, 250)
+        val client = ChatFakeBridgeClient(
+            historyResult = { loaded },
+            historyPageResult = { before ->
+                when (before) {
+                    null -> HistoryPage(page(231, 250), next = "c1", hasMore = true)
+                    "c1" -> HistoryPage(page(211, 231), next = "c2", hasMore = true)
+                    "c2" -> HistoryPage(page(191, 211), next = "c3", hasMore = true)
+                    "c3" -> HistoryPage(page(171, 191), next = "c4", hasMore = true)
+                    "c4" -> HistoryPage(page(151, 172), next = "c5", hasMore = true)
+                    else -> HistoryPage(page(131, 152), next = null, hasMore = false)
+                }
+            },
+        )
+        val state = ChatState(client, "ses_one", historyLimit = 100)
+        state.load()
+        assertTrue(state.hasMoreOlder)
+
+        assertTrue(state.loadOlder())
+
+        assertEquals(page(131, 250), state.messages)
+    }
+
+    @Test
     fun reloadKeepsTheOlderCursorAndReopenUsesIt() = runBlocking {
         val one = Message("user", "One", 1)
         val two = Message("assistant", "Two", 2)
@@ -1283,7 +1311,6 @@ class ChatStateTest {
 
         val persisted = store.load("ses_one")!!
         assertEquals("cursor-2", persisted.olderNext)
-        assertTrue(persisted.olderCursorKnown)
         assertFalse(persisted.olderExhausted)
 
         val reopened = ChatState(client, "ses_one", store, historyLimit = 2)

@@ -357,11 +357,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   and parses `messages`/`next`/`has_more`; a legacy response yields no next page).
   When the cursor is unknown it walks from the newest page through `next` until
   messages older than the loaded window appear; raw pages can overlap across calls, so
+  boundary messages repeated by an older page are dropped before accumulation,
   `splitOlderMessages` separates the older prefix from newer tail messages (the newest
   page can carry messages newer than the loaded window), `mergeOlderMessages` prepends
   the older prefix oldest-first into the latest list (a send or reload finishing in
-  flight is kept) and drops duplicates by the role|time key with existing entries
-  authoritative and blanks filtered, and newer tail messages merge at the end. `ChatCache` also persists the older cursor
+  flight is kept) and drops duplicates by role|time occurrence counts with existing
+  entries authoritative and blanks filtered, and newer tail messages merge at the end. `ChatCache` also persists the older cursor
   and exhausted flag, so a reload keeps the cursor and a reopened fully loaded chat stays
   exhausted without walking again. `hasMoreOlder` starts true only when the loaded window
   reaches `historyLimit` and the start-of-session hint appears once no older page remains.

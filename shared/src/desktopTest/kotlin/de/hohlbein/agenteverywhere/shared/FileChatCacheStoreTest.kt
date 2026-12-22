@@ -60,7 +60,6 @@ class FileChatCacheStoreTest {
                 hash = "abc123",
                 messages = listOf(Message("user", "Hello", 1)),
                 olderNext = "cursor-2",
-                olderCursorKnown = true,
                 olderExhausted = true,
             )
             FileChatCacheStore(dir).save("ses_one", cache)

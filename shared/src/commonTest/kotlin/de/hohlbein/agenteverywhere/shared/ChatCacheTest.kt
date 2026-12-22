@@ -202,6 +202,20 @@ class ChatCacheTest {
     }
 
     @Test
+    fun mergeOlderKeepsDistinctOlderTurnsSharingRoleAndTime() {
+        val firstOlder = Message("user", "First", 10)
+        val secondOlder = Message("user", "Second", 10)
+        val existing = listOf(Message("assistant", "Answer", 20))
+
+        val merged = mergeOlderMessages(
+            existing = existing,
+            older = listOf(firstOlder, secondOlder),
+        )
+
+        assertEquals(listOf(firstOlder, secondOlder, existing.single()), merged)
+    }
+
+    @Test
     fun storeRemovesASessionCache() {
         val store = MemoryChatCacheStore()
         store.save("ses_one", ChatCache("h1", listOf(Message("user", "Hi", 1))))

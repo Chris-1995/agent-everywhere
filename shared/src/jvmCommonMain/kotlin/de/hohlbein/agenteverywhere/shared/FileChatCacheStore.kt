@@ -36,7 +36,6 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
                 hash = if (obj.isNull("hash")) null else obj.optString("hash").takeIf { it.isNotBlank() },
                 messages = messages,
                 olderNext = if (obj.isNull("olderNext")) null else obj.optString("olderNext").takeIf { it.isNotBlank() },
-                olderCursorKnown = obj.optBoolean("olderCursorKnown", false),
                 olderExhausted = obj.optBoolean("olderExhausted", false),
             )
         }.getOrNull()
@@ -67,7 +66,6 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
             .put("hash", cache.hash ?: JSONObject.NULL)
             .put("messages", messages)
             .put("olderNext", cache.olderNext ?: JSONObject.NULL)
-            .put("olderCursorKnown", cache.olderCursorKnown)
             .put("olderExhausted", cache.olderExhausted)
             .toString()
         val target = fileFor(sessionId)
