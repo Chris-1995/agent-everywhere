@@ -44,6 +44,8 @@ internal data class FakeSession(
     var title: String,
     val kind: String = "general",
     val messages: MutableList<FakeMessage> = mutableListOf(),
+    val updated: Long = 1_700_000_000_000L,
+    val pages: List<String> = emptyList(),
 )
 
 internal data class FakeTurn(
@@ -168,6 +170,11 @@ internal class FakeBridgeServer {
                 SharedMessage(it.role, it.text, it.time)
             },
             kind = kind,
+            page = session.pages.lastOrNull(),
+            updated = session.updated,
+            pages = session.pages.map {
+                de.hohlbein.agenteverywhere.shared.SessionPage(it)
+            },
         )
     }
 
@@ -236,11 +243,21 @@ internal class FakeBridgeServer {
                 .firstOrNull { it.startsWith("history=") }
                 ?.removePrefix("history=")
                 ?.toIntOrNull() ?: 0
+            val limit = request.query
+                .split("&")
+                .firstOrNull { it.startsWith("limit=") }
+                ?.removePrefix("limit=")
+                ?.toIntOrNull() ?: 20
+            val offset = request.query
+                .split("&")
+                .firstOrNull { it.startsWith("offset=") }
+                ?.removePrefix("offset=")
+                ?.toIntOrNull() ?: 0
             if (historyLimit > 0) {
                 historyGate?.await(15, TimeUnit.SECONDS)
                 delayPreviewLoad()
             }
-            return 200 to sessionsJson(historyLimit)
+            return 200 to sessionsJson(historyLimit, limit, offset)
         }
         if (method == "POST" && path == "/sessions") {
             val body = JSONObject(request.body)
@@ -513,10 +530,14 @@ internal class FakeBridgeServer {
             .put("user", JSONObject().put("text", turn.text).put("time", turn.time))
             .toString()
 
-    private fun sessionsJson(historyLimit: Int): String {
+    private fun sessionsJson(historyLimit: Int, limit: Int = 20, offset: Int = 0): String {
         val array = JSONArray()
         synchronized(this) {
-            sessions.forEach { session ->
+            sessions
+                .sortedByDescending { it.updated }
+                .drop(offset.coerceAtLeast(0))
+                .take(limit.coerceAtLeast(0))
+                .forEach { session ->
                 val card = cards[session.id]
                 val kind = when {
                     session.kind == "decision" && card != null && !card.closed -> "decision"
@@ -527,6 +548,20 @@ internal class FakeBridgeServer {
                     .put("id", session.id)
                     .put("title", session.title)
                     .put("kind", kind)
+                    .put("updated", session.updated)
+                if (session.pages.isNotEmpty()) {
+                    val pages = JSONArray()
+                    session.pages.forEach { url ->
+                        pages.put(
+                            JSONObject()
+                                .put("url", url)
+                                .put("title", "")
+                                .put("updated", session.updated),
+                        )
+                    }
+                    item.put("page", session.pages.last())
+                    item.put("pages", pages)
+                }
                 if (historyLimit > 0) {
                     val messages = JSONArray()
                     session.messages.takeLast(historyLimit).forEach { message ->

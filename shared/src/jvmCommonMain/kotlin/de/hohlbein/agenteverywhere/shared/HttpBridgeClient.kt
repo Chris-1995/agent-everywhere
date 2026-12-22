@@ -43,13 +43,35 @@ class HttpBridgeClient(
             if (id.isEmpty()) {
                 null
             } else {
+                val pages = parseSessionPages(item.optJSONArray("pages"))
                 Session(
                     id = id,
                     title = item.optString("title", ""),
                     messages = parseMessages(item.optJSONArray("messages")),
                     kind = SessionKind.fromWire(optionalString(item, "kind")),
-                    page = optionalString(item, "page"),
+                    page = optionalString(item, "page") ?: pages.lastOrNull()?.url,
+                    updated = item.optLong("updated", 0L),
+                    pages = pages,
                 )
+            }
+        }
+
+    private fun parseSessionPages(array: JSONArray?): List<SessionPage> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val url = optionalString(item, "url")
+                if (url.isNullOrBlank()) {
+                    null
+                } else {
+                    SessionPage(
+                        url = url,
+                        title = optionalString(item, "title") ?: "",
+                        updated = item.optLong("updated", 0L),
+                    )
+                }
             }
         }
 

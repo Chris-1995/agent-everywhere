@@ -125,6 +125,23 @@ class ChatListTest {
     }
 
     @Test
+    fun cachedEntryKeepsTheLatestLavishPageFromPages() {
+        val session = Session(
+            id = "ses_pages",
+            title = "Plan",
+            pages = listOf(SessionPage("https://example.test/old", updated = 1), SessionPage("https://example.test/new", updated = 2)),
+        )
+
+        val entry = session.toChatListEntry()
+        assertEquals("https://example.test/new", entry.page)
+
+        val refreshed = listOf(entry).refreshFrom(
+            listOf(Session("ses_pages", "Plan", pages = listOf(SessionPage("https://example.test/latest")))),
+        ).single()
+        assertEquals("https://example.test/latest", refreshed.page)
+    }
+
+    @Test
     fun toSessionsFallsBackToTheCachedPreview() {
         val entries = listOf(ChatListEntry("ses_one", "Nightly run", "Cached preview", 5))
 
@@ -134,5 +151,20 @@ class ChatListTest {
         assertEquals("Nightly run", sessions.single().title)
         assertEquals("Cached preview", sessions.single().messages.single().text)
         assertEquals(5, sessions.single().messages.single().time)
+    }
+
+    @Test
+    fun toSessionsCarriesServerPagesAndUpdated() {
+        val entries = listOf(ChatListEntry("ses_one", "Plan"))
+        val page = SessionPage("https://example.test/page", "Review", 10)
+
+        val sessions = entries.toSessions(
+            serverSessions = listOf(Session("ses_one", "Plan", updated = 20, pages = listOf(page))),
+        )
+
+        assertEquals(20L, sessions.single().updated)
+        assertEquals(listOf(page), sessions.single().pages)
+        assertEquals("https://example.test/page", sessions.single().page)
+        assertTrue(sessions.single().hasLavishPage)
     }
 }

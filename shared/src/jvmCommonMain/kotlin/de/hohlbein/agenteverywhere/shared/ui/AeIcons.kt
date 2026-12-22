@@ -80,6 +80,15 @@ object AeIcons {
         }
     }
 
+    val Page: ImageVector by lazy {
+        icon("Page") {
+            stroke("M7 3h7l4 4v14H7z")
+            stroke("M14 3v4h4")
+            stroke("M10 12h5")
+            stroke("M10 16h5")
+        }
+    }
+
     val Overflow: ImageVector by lazy {
         icon("Overflow") {
             fill("M10.5 6a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z")

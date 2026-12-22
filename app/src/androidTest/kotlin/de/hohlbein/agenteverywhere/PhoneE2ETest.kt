@@ -45,6 +45,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -693,7 +694,7 @@ class PhoneE2ETest {
 
     @Test
     fun emptyList_createsPhoneSession_andOpensChat() {
-        launchActivity(seedLocalList = false)
+        launchActivity(seedLocalList = false, vpnConnected = true)
         waitForTag("new_session")
         onNodeWithTag("new_session").assertIsDisplayed()
         assertFalse(hasTag("chat_input"))
@@ -861,7 +862,85 @@ class PhoneE2ETest {
         assertStatusIconsVisible()
         assertFalse(hasTag("sessions_reloading"))
         onNodeWithText("Retry").assertIsDisplayed()
+        waitForTag("new_session")
+        onNodeWithTag("new_session").assertIsNotEnabled()
+        onNodeWithTag("add_existing").assertIsNotEnabled()
         screenshot("19-bridge-offline")
+    }
+
+    @Test
+    fun addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator() {
+        server.addSession(
+            FakeSession(
+                id = "old-1",
+                title = "Garden plan",
+                kind = "work",
+                updated = 100,
+                messages = mutableListOf(FakeMessage("assistant", "Old preview")),
+            ),
+        )
+        server.addSession(
+            FakeSession(
+                id = "new-1",
+                title = "Latest session",
+                updated = 300,
+                pages = listOf("https://opencode-server.tail310833.ts.net:4387/session/abc123"),
+                messages = mutableListOf(FakeMessage("assistant", "New preview")),
+            ),
+        )
+        server.addSession(FakeSession(id = "mid-1", title = "Middle chat", updated = 200))
+
+        launchActivity(vpnConnected = true, seedLocalList = false)
+        waitForTag("add_existing")
+        onNodeWithTag("add_existing").performClick()
+        waitForTag("add_existing_dialog")
+        waitForTag("add_existing_row_new-1")
+        waitForTag("add_existing_row_mid-1")
+        val newBounds = compose.onNodeWithTag("add_existing_row_new-1")
+            .fetchSemanticsNode().boundsInRoot
+        val midBounds = compose.onNodeWithTag("add_existing_row_mid-1")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("newest server session is listed first", newBounds.bottom <= midBounds.top)
+        onNodeWithText("New preview").assertIsDisplayed()
+        screenshot("24-add-existing")
+
+        onNodeWithTag("add_existing_search").performTextInput("garden")
+        waitUntil { !hasTag("add_existing_row_new-1") }
+        waitForTag("add_existing_row_old-1")
+        screenshot("25-add-existing-search")
+        onNodeWithTag("add_existing_row_old-1").performClick()
+
+        waitForTag("chat_input")
+        assertFalse(hasTag("add_existing_dialog"))
+        waitForText("Old preview")
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_old-1")
+
+        onNodeWithTag("add_existing").performClick()
+        waitForTag("add_existing_row_new-1")
+        onNodeWithTag("add_existing_row_new-1").performClick()
+        waitForTag("chat_input")
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_new-1")
+        waitForTag("session_page_new-1")
+        screenshot("26-lavish-page-indicator")
+    }
+
+    @Test
+    fun swipeRevealsDelete_andConfirmsOnlyLocalRemoval() {
+        server.addSession(FakeSession(id = "swipe-1", title = "Swipe session"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_swipe-1")
+        assertFalse(hasTag("session_swipe_delete_swipe-1"))
+        onNodeWithTag("session_row_swipe-1").performTouchInput { swipeLeft() }
+        waitForTag("session_swipe_delete_swipe-1")
+        onNodeWithTag("session_swipe_delete_swipe-1").performClick()
+        waitForTag("delete_dialog")
+        onNodeWithText("Remove from list?").assertIsDisplayed()
+        onNodeWithTag("delete_confirm").performClick()
+        waitUntil { !hasTag("session_row_swipe-1") }
+        assertTrue(server.hasSession("swipe-1"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
     }
 
     @Test
