@@ -95,6 +95,36 @@ milliseconds, matching opencode message times); `GET /sessions` exposes
 drops its page file; a history fetch, a `say` prompt or its turn monitor that was still
 in flight at that moment discards what it would have remembered. See `architecture.md`.
 
+## Latest activity in assistant content
+
+A tool part of an assistant message carries:
+
+- `name` (for example `shell`, `execute`, `read`, `edit`)
+- `state.status` (`streaming`, `running`, `completed`, `error`)
+- `state.input` (for example `{"command": "..."}` for `shell`, `{"code": "..."}`
+  for `execute`, `{"path": "..."}` for `read`/`edit`)
+- `state.content` or `state.error` on done/error states; tool output and errors never
+  go into the bridge activity.
+
+The bridge extracts the latest valid tool part of a turn into `activity`:
+
+```json
+{"tool": "shell", "label": "Shell", "status": "running", "input": "sleep 5"}
+```
+
+`label` is a readable name for all tools (`Shell`, `Execute`, `Read`, `Edit`, `Search`,
+`Fetch`, `List`, `Task`, `Skill`, `Todo`, or a title-cased fallback). `input` is a short
+summary from the tool input (`command`, `code`, `path`, `query`, falling back to the
+first string field), truncated to at most 3 lines and 80 characters per line. Reasoning
+parts, tool content and errors are ignored.
+
+While a turn runs, `GET /sessions/<id>/turn` (and `POST .../say` when it returns 202)
+carries the latest `activity` next to `partial` whenever one exists. The turn monitor
+refreshes it from the same history poll as `partial`; done and failed turns drop it.
+`GET /sessions/<id>/history` (and the `messages` of `GET /sessions?history=K` and older
+history pages) attaches the last `activity` of a completed assistant turn to that
+message; messages without tool activity keep their old shape.
+
 ## A call from Python
 
 ```python

@@ -110,6 +110,131 @@ class ApiStatusTest(unittest.TestCase):
         self.assertEqual(body["data"]["id"], "ses_x")
 
 
+class ActivityExtractionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _turn(self, part):
+        raw = [
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+             "content": [part]},
+        ]
+        return self.bridge.turn_activity(raw, None, "msg_u")
+
+    def test_shell_activity_summarizes_command(self):
+        activity = self._turn({
+            "type": "tool", "name": "shell",
+            "state": {"status": "running",
+                      "input": {"command": "pytest -q tests/"}},
+        })
+        self.assertEqual(activity, {
+            "tool": "shell",
+            "label": "Shell",
+            "status": "running",
+            "input": "pytest -q tests/",
+        })
+
+    def test_execute_activity_summarizes_code(self):
+        activity = self._turn({
+            "type": "tool", "name": "execute",
+            "state": {"status": "completed",
+                      "input": {"code": "print('hi')"}},
+        })
+        self.assertEqual(activity["tool"], "execute")
+        self.assertEqual(activity["label"], "Execute")
+        self.assertEqual(activity["status"], "completed")
+        self.assertEqual(activity["input"], "print('hi')")
+
+    def test_read_edit_and_search_activity_summaries(self):
+        cases = [
+            ("read", {"path": "docs/README.md"}, "Read", "docs/README.md"),
+            ("edit", {"path": "bridge.py"}, "Edit", "bridge.py"),
+            ("grep", {"query": "activity"}, "Search", "activity"),
+        ]
+        for name, tool_input, label, summary in cases:
+            with self.subTest(name=name):
+                activity = self._turn({
+                    "type": "tool", "name": name,
+                    "state": {"status": "running", "input": tool_input},
+                })
+                self.assertEqual(activity["label"], label)
+                self.assertEqual(activity["input"], summary)
+
+    def test_error_state_keeps_status_without_error_or_output(self):
+        activity = self._turn({
+            "type": "tool", "name": "shell",
+            "state": {
+                "status": "error",
+                "input": {"command": "rm missing"},
+                "error": {"message": "secret failure"},
+                "content": [{"type": "text", "text": "secret tool output"}],
+            },
+        })
+        self.assertEqual(activity["status"], "error")
+        self.assertEqual(activity["input"], "rm missing")
+        self.assertNotIn("secret", json.dumps(activity))
+        self.assertNotIn("failure", json.dumps(activity))
+
+    def test_reasoning_and_plain_tool_text_never_become_activity(self):
+        raw = [
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "reasoning", "text": "secret reasoning"},
+                 {"type": "tool", "text": "secret tool output"},
+                 {"type": "text", "text": "answer"},
+             ]},
+        ]
+        self.assertIsNone(self.bridge.turn_activity(raw, None, "msg_u"))
+        turns = self.bridge.chat_turns(raw)
+        self.assertNotIn("activity", turns[1])
+        self.assertNotIn("secret", json.dumps(turns))
+
+    def test_activity_input_is_truncated_to_three_lines(self):
+        command = "\n".join(f"line {n} " + "x" * 200 for n in range(1, 6))
+        activity = self._turn({
+            "type": "tool", "name": "shell",
+            "state": {"status": "running", "input": {"command": command}},
+        })
+        self.assertEqual(len(activity["input"].split("\n")), 3)
+        self.assertIn("…", activity["input"])
+        self.assertLessEqual(len(activity["input"]), 3 * 80 + 2)
+
+    def test_history_uses_last_tool_activity_across_assistant_steps(self):
+        raw = [
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+            {"id": "msg_a1", "type": "assistant", "time": {"created": 1500},
+             "content": [{"type": "tool", "name": "shell",
+                          "state": {"status": "completed",
+                                    "input": {"command": "ls"}}}]},
+            {"id": "msg_a2", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "tool", "name": "read",
+                  "state": {"status": "error",
+                            "input": {"path": "bridge.py"},
+                            "content": [{"type": "text", "text": "output"}]}},
+                 {"type": "text", "text": "done"},
+             ]},
+        ]
+        turns = self.bridge.chat_turns(raw)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["activity"], {
+            "tool": "read",
+            "label": "Read",
+            "status": "error",
+            "input": "bridge.py",
+        })
+        self.assertNotIn("output", json.dumps(turns[1]["activity"]))
+
+
 class BridgeHttpTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -451,6 +576,127 @@ class BridgeHttpTest(unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(code, 200)
         self.assertEqual(done["answer"], "Recovered")
+
+    def test_pending_turn_response_carries_latest_activity(self):
+        self.bridge.TURN_GRACE = 0.05
+        self.bridge.PARTIAL_POLL = 0.02
+        self.bridge.WAIT_RETRY = 0.01
+        release = threading.Event()
+        stage = {"part": {
+            "type": "tool", "name": "shell",
+            "state": {"status": "running", "input": {"command": "sleep 5"},
+                      "content": [{"type": "text", "text": "secret tool output"}]},
+        }}
+        user = {"id": "msg_u", "type": "user", "time": {"created": 1000},
+                "text": "hello"}
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                release.wait(5)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            assistant = {
+                "id": "msg_a", "type": "assistant",
+                "time": {"created": 2000},
+                "content": [
+                    {"type": "reasoning", "text": "secret reasoning"},
+                    stage["part"],
+                    {"type": "text", "text": "Done"},
+                ],
+            }
+            data = [assistant, user] if "order=desc" in path else [user, assistant]
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": data}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
+            self.assertEqual(code, 202)
+            turn_id = body["turn"]
+
+            pending = {}
+            for _ in range(100):
+                code, pending = self._get(
+                    f"/sessions/ses_x/turn?turn={turn_id}")
+                self.assertEqual(code, 202)
+                if pending.get("activity"):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(pending["activity"], {
+                "tool": "shell",
+                "label": "Shell",
+                "status": "running",
+                "input": "sleep 5",
+            })
+            self.assertNotIn("secret", json.dumps(pending))
+
+            stage["part"] = {
+                "type": "tool", "name": "execute",
+                "state": {"status": "error", "input": {"code": "1/0"},
+                          "error": {"message": "secret error"}},
+            }
+            for _ in range(100):
+                code, pending = self._get(
+                    f"/sessions/ses_x/turn?turn={turn_id}")
+                if pending.get("activity", {}).get("tool") == "execute":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(pending["activity"]["label"], "Execute")
+            self.assertEqual(pending["activity"]["status"], "error")
+            self.assertNotIn("secret", json.dumps(pending))
+
+            release.set()
+            for _ in range(100):
+                code, done = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+                if code == 200:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(code, 200)
+            self.assertNotIn("activity", done)
+
+    def test_history_message_carries_last_activity_without_output(self):
+        history = {"data": [
+            {"id": "msg_idle", "type": "idle", "outcome": "succeeded",
+             "time": {"created": 3000}},
+            {"id": "msg_a2", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "tool", "name": "read",
+                  "state": {"status": "completed", "input": {"path": "bridge.py"},
+                            "content": [{"type": "text",
+                                         "text": "secret file output"}]}},
+                 {"type": "text", "text": "Done"},
+             ]},
+            {"id": "msg_a1", "type": "assistant", "time": {"created": 1500},
+             "content": [
+                 {"type": "reasoning", "text": "secret thinking"},
+                 {"type": "tool", "name": "shell",
+                  "state": {"status": "completed",
+                            "input": {"command": "ls"}}},
+             ]},
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+        ]}
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["messages"][1], {
+            "role": "assistant", "text": "Done", "time": 2000,
+            "activity": {
+                "tool": "read",
+                "label": "Read",
+                "status": "completed",
+                "input": "bridge.py",
+            },
+        })
+        self.assertNotIn("secret", json.dumps(body))
 
     def test_broken_pipe_is_quiet(self):
         handler = object.__new__(self.bridge.Handler)

@@ -729,13 +729,8 @@ def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dic
     return messages[-limit:]
 
 
-def turn_answer(raw: list, since: int | None = None,
-                user_id: str | None = None) -> tuple[str, str | None, int | None]:
-    """Answer text, failure message and assistant time for one turn.
-
-    Anchored on the returned user message id when present, otherwise on the start
-    time, and never on the whole history.
-    """
+def _anchored_messages(raw: list, since: int | None = None,
+                       user_id: str | None = None) -> list[dict]:
     messages = [msg for msg in raw if isinstance(msg, dict)]
     start = None
     if user_id:
@@ -744,15 +739,24 @@ def turn_answer(raw: list, since: int | None = None,
                 start = index
                 break
     if start is not None:
-        messages = messages[start:]
-    elif since is not None:
-        messages = [msg for msg in messages if (_message_time(msg) or 0) >= since]
-    else:
-        last_user = None
-        for index, msg in enumerate(messages):
-            if msg.get("type") == "user":
-                last_user = index
-        messages = messages[last_user:] if last_user is not None else []
+        return messages[start:]
+    if since is not None:
+        return [msg for msg in messages if (_message_time(msg) or 0) >= since]
+    last_user = None
+    for index, msg in enumerate(messages):
+        if msg.get("type") == "user":
+            last_user = index
+    return messages[last_user:] if last_user is not None else []
+
+
+def turn_answer(raw: list, since: int | None = None,
+                user_id: str | None = None) -> tuple[str, str | None, int | None]:
+    """Answer text, failure message and assistant time for one turn.
+
+    Anchored on the returned user message id when present, otherwise on the start
+    time, and never on the whole history.
+    """
+    messages = _anchored_messages(raw, since, user_id)
     for msg in messages:
         if msg.get("type") == "idle" and msg.get("outcome") not in (None, "succeeded"):
             err = msg.get("error")
@@ -790,6 +794,144 @@ def _assistant_text(msg: dict) -> str:
     )
 
 
+_TOOL_LABELS = {
+    "shell": "Shell",
+    "bash": "Shell",
+    "execute": "Execute",
+    "read": "Read",
+    "edit": "Edit",
+    "write": "Write",
+    "patch": "Patch",
+    "apply_patch": "Patch",
+    "grep": "Search",
+    "glob": "Search",
+    "search": "Search",
+    "websearch": "Search",
+    "webfetch": "Fetch",
+    "list": "List",
+    "task": "Task",
+    "skill": "Skill",
+    "todowrite": "Todo",
+    "todoread": "Todo",
+}
+_TOOL_INPUT_KEYS = {
+    "shell": ("command",),
+    "bash": ("command",),
+    "execute": ("code",),
+    "read": ("path", "filePath", "file_path"),
+    "edit": ("path", "filePath", "file_path"),
+    "write": ("path", "filePath", "file_path"),
+    "patch": ("path", "filePath", "file_path"),
+    "apply_patch": ("path", "filePath", "file_path"),
+    "grep": ("query", "pattern"),
+    "glob": ("query", "pattern"),
+    "search": ("query", "pattern"),
+    "websearch": ("query",),
+    "webfetch": ("url",),
+    "list": ("path",),
+    "task": ("description", "prompt"),
+}
+_ACTIVITY_MAX_LINES = 3
+_ACTIVITY_MAX_LINE = 80
+
+
+def _tool_label(name: str) -> str:
+    label = _TOOL_LABELS.get(name.lower())
+    if label:
+        return label
+    words = name.replace("_", " ").replace("-", " ").strip()
+    return words.title() if words else name
+
+
+def _short_activity_input(value) -> str:
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, dict):
+        text = ""
+        for key in ("command", "code", "path", "filePath", "file_path",
+                    "query", "pattern", "url", "description", "prompt"):
+            found = value.get(key)
+            if isinstance(found, str) and found.strip():
+                text = found
+                break
+        if not text:
+            for found in value.values():
+                if isinstance(found, str) and found.strip():
+                    text = found
+                    break
+    else:
+        return ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    raw_lines = text.split("\n")
+    lines = []
+    for line in raw_lines[:_ACTIVITY_MAX_LINES]:
+        line = line.rstrip()
+        if len(line) > _ACTIVITY_MAX_LINE:
+            line = line[:_ACTIVITY_MAX_LINE - 1].rstrip() + "…"
+        lines.append(line)
+    if len(raw_lines) > _ACTIVITY_MAX_LINES and lines:
+        last = lines[-1]
+        lines[-1] = (last[:_ACTIVITY_MAX_LINE - 1].rstrip() + "…"
+                     if len(last) >= _ACTIVITY_MAX_LINE else last + "…")
+    return "\n".join(lines)
+
+
+def _activity_from_part(part) -> dict | None:
+    if not isinstance(part, dict) or part.get("type") != "tool":
+        return None
+    name = part.get("name")
+    state = part.get("state")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    if not isinstance(state, dict):
+        return None
+    status = state.get("status")
+    if not isinstance(status, str) or not status.strip():
+        return None
+    name = name.strip()
+    value = state.get("input")
+    keys = _TOOL_INPUT_KEYS.get(name.lower(), ())
+    if isinstance(value, dict) and keys:
+        choice = None
+        for key in keys:
+            found = value.get(key)
+            if isinstance(found, str) and found.strip():
+                choice = found
+                break
+        if choice is not None:
+            value = choice
+    return {
+        "tool": name,
+        "label": _tool_label(name),
+        "status": status.strip(),
+        "input": _short_activity_input(value),
+    }
+
+
+def _last_activity(content) -> dict | None:
+    activity = None
+    if isinstance(content, list):
+        for part in content:
+            found = _activity_from_part(part)
+            if found is not None:
+                activity = found
+    return activity
+
+
+def turn_activity(raw: list, since: int | None = None,
+                  user_id: str | None = None) -> dict | None:
+    activity = None
+    for msg in _anchored_messages(raw, since, user_id):
+        if msg.get("type") != "assistant":
+            continue
+        found = _last_activity(msg.get("content"))
+        if found is not None:
+            activity = found
+    return activity
+
+
 def chat_turns(raw: list) -> list[dict]:
     """User and assistant turns oldest first: role, text, time, assistant agent.
 
@@ -798,12 +940,14 @@ def chat_turns(raw: list) -> list[dict]:
     """
     turns = []
     previous_assistant = False
+    pending_activity = None
     for msg in raw:
         if not isinstance(msg, dict):
             continue
         kind = msg.get("type")
         if kind == "user":
             previous_assistant = False
+            pending_activity = None
             text = msg.get("text")
             if text is None:
                 text = (msg.get("payload") or {}).get("text") or ""
@@ -818,6 +962,9 @@ def chat_turns(raw: list) -> list[dict]:
                 turn["page"] = page
             turns.append(turn)
         elif kind == "assistant":
+            activity = _last_activity(msg.get("content"))
+            if activity is not None:
+                pending_activity = activity
             text = _assistant_text(msg)
             turn_time = _message_time(msg)
             agent = msg.get("agent")
@@ -829,6 +976,8 @@ def chat_turns(raw: list) -> list[dict]:
                     turns[-1]["time"] = turn_time
                 if agent:
                     turns[-1]["agent"] = agent
+                if pending_activity is not None:
+                    turns[-1]["activity"] = pending_activity
                 page = message_page(turns[-1]["text"])
                 if page:
                     turns[-1]["page"] = page
@@ -836,6 +985,8 @@ def chat_turns(raw: list) -> list[dict]:
                 turn = {"role": "assistant", "text": text, "time": turn_time}
                 if agent:
                     turn["agent"] = agent
+                if pending_activity is not None:
+                    turn["activity"] = pending_activity
                 page = message_page(text)
                 if page:
                     turn["page"] = page
@@ -843,6 +994,7 @@ def chat_turns(raw: list) -> list[dict]:
             previous_assistant = True
         else:
             previous_assistant = False
+            pending_activity = None
     return turns
 
 
@@ -1224,10 +1376,16 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
             if status != 200 or not isinstance(response, dict):
                 continue
             raw = response.get("data")
-            partial, _, _ = turn_answer(
-                raw if isinstance(raw, list) else [], user_time, user_id)
+            raw = raw if isinstance(raw, list) else []
+            partial, _, _ = turn_answer(raw, user_time, user_id)
+            activity = turn_activity(raw, user_time, user_id)
+            fields = {}
             if partial and partial != turn.get("partial"):
-                _update_turn(sid, turn_id, only_state="pending", partial=partial)
+                fields["partial"] = partial
+            if activity is not None and activity != turn.get("activity"):
+                fields["activity"] = activity
+            if fields:
+                _update_turn(sid, turn_id, only_state="pending", **fields)
 
     poller = threading.Thread(target=poll_partial, daemon=True)
     poller.start()
@@ -1245,28 +1403,31 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
             stop_partial.set()
             _update_turn(sid, turn_id, state="failed",
                          error=_error_text(response, "turn timed out or failed"),
-                         partial="")
+                         partial="", activity=None)
             return
         stop_partial.set()
         status, response = session_history(sid)
         if status != 200:
             _update_turn(sid, turn_id, state="failed",
-                         error=_error_text(response, "history failed"), partial="")
+                         error=_error_text(response, "history failed"),
+                         partial="", activity=None)
             return
         raw = response.get("data") if isinstance(response, dict) else []
         answer, failure, answer_time = turn_answer(raw or [], user_time, user_id)
         if failure:
-            _update_turn(sid, turn_id, state="failed", error=failure, partial="")
+            _update_turn(sid, turn_id, state="failed", error=failure,
+                         partial="", activity=None)
             return
         if _update_turn(sid, turn_id, state="done", answer=answer,
-                        time=answer_time or 0, error=None, partial=""):
+                        time=answer_time or 0, error=None, partial="",
+                        activity=None):
             # Only record pages while the turn (and its session file) still exists.
             remember_pages(sid, extract_lavish_urls(answer), answer_time,
                            generation)
     except Exception as exc:
         stop_partial.set()
         _update_turn(sid, turn_id, state="failed",
-                     error=str(exc) or "turn failed", partial="")
+                     error=str(exc) or "turn failed", partial="", activity=None)
     finally:
         stop_partial.set()
         poller.join(timeout=1.0)
@@ -1361,6 +1522,9 @@ class Handler(BaseHTTPRequestHandler):
             "partial": partial,
             "user": user_body,
         }
+        activity = turn.get("activity")
+        if activity:
+            body["activity"] = activity
         page = message_page(partial)
         if page:
             body["page"] = page
