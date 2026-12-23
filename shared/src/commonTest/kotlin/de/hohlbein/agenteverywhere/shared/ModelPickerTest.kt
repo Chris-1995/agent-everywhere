@@ -167,7 +167,7 @@ class ModelPickerTest {
     fun variantLabelAndUniqueSearchMatch() {
         assertEquals("Default", modelVariantLabel("default"))
         assertEquals("High", modelVariantLabel("high"))
-        assertEquals("glm-5.3-fast", uniqueModelMatch(catalog, "savant")?.id)
+        assertEquals("savant-free", uniqueModelMatch(catalog, "savant")?.id)
         assertNull(uniqueModelMatch(catalog, "opencode"))
         assertNull(uniqueModelMatch(catalog, "  "))
     }
