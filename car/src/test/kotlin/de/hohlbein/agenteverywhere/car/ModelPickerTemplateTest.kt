@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.car
 
+import androidx.car.app.OnDoneCallback
 import androidx.car.app.model.Row
 import androidx.car.app.model.SearchTemplate
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
@@ -53,6 +54,8 @@ private fun loadedState(): ModelPickerState = ModelPickerState(
 private fun rows(template: SearchTemplate): List<Row> =
     template.itemList!!.items.map { it as Row }
 
+private val doneCallback = object : OnDoneCallback {}
+
 class ModelPickerTemplateTest {
     @Test
     fun buildsVoiceSearchTemplateWithRecentsProviderGroupAndSearchRow() {
@@ -89,7 +92,7 @@ class ModelPickerTemplateTest {
         )
 
         val recentRow = rows(template).first { it.title.toString() == "Claude Sonnet · High" }
-        recentRow.onClickDelegate!!.onClick()
+        recentRow.onClickDelegate!!.sendClick(doneCallback)
 
         assertEquals("claude-sonnet" to "high", picked)
     }
@@ -135,11 +138,11 @@ class ModelPickerTemplateTest {
         )
         val callback = template.searchCallbackDelegate!!
 
-        callback.onSearchTextChanged("savant")
+        callback.sendSearchTextChanged("savant", doneCallback)
         assertEquals("savant", changed)
         assertNull(picked)
 
-        callback.onSearchSubmitted("savant")
+        callback.sendSearchSubmitted("savant", doneCallback)
         assertEquals("savant", changed)
         assertEquals("savant-free" to null, picked)
     }
@@ -152,7 +155,7 @@ class ModelPickerTemplateTest {
             onSelect = { model, variant -> picked = model.id to variant },
         )
 
-        template.searchCallbackDelegate!!.onSearchSubmitted("opencode")
+        template.searchCallbackDelegate!!.sendSearchSubmitted("opencode", doneCallback)
 
         assertNull(picked)
     }
@@ -165,7 +168,7 @@ class ModelPickerTemplateTest {
             onSelect = { model, variant -> picked = model.id to variant },
         )
 
-        template.searchCallbackDelegate!!.onSearchSubmitted("glm-5.3-fast")
+        template.searchCallbackDelegate!!.sendSearchSubmitted("glm-5.3-fast", doneCallback)
 
         assertNull(picked)
     }

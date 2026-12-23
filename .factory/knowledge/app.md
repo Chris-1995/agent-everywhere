@@ -1064,3 +1064,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Tests: `car/ModelPickerTemplateTest.kt` (template rows, search, states, limits),
   `car/ModelPickerBridgeTest.kt` (switch session call and recents),
   `ChatTemplateTest` model row, shared `ModelPickerTest`.
+- Car template unit tests drive host callbacks through the real delegates:
+  `Row.onClickDelegate` is `OnClickDelegate` (`sendClick(OnDoneCallback)`), and
+  `SearchTemplate.searchCallbackDelegate` is `SearchCallbackDelegate`
+  (`sendSearchTextChanged(text, OnDoneCallback)`, `sendSearchSubmitted(text, OnDoneCallback)`),
+  with `object : OnDoneCallback {}`. In JVM tests the library's `ThreadUtils.runOnMain`
+  runs synchronously because the stubbed `Looper` getters both return null.
