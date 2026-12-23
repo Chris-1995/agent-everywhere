@@ -21,6 +21,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -922,7 +923,7 @@ class PhoneE2ETest {
         waitForTag("session_row_old-1")
 
         onNodeWithTag("add_existing").performClick()
-        waitForTag("add_existing_row_new-1")
+        waitForAddExistingRow("add_existing_row_new-1")
         onNodeWithTag("add_existing_row_new-1").performClick()
         waitForTag("chat_input")
         onNodeWithTag("chat_back").performClick()
@@ -1520,6 +1521,63 @@ class PhoneE2ETest {
 
     private fun waitForTag(tag: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
+    }
+
+    // The Add Existing list loads from the bridge on every open, and the emulator can
+    // stop delivering frames for many seconds while the dialog opens (run 51347602803:
+    // no app frame for 15 s, the IME inset animations were force-finished 8-10 s after
+    // the open). One bounded wait, one reopen and a second bounded wait ride out such a
+    // stall; a rendered dialog without the row is a real failure and is not retried.
+    private fun waitForAddExistingRow(tag: String) {
+        if (waitForAddExistingRowOnce(tag)) return
+        Log.i("E2E", "Add Existing did not show $tag, reopening once: ${addExistingState()}")
+        runCatching {
+            onNodeWithTag("add_existing_close").performClick()
+            waitUntil { !hasTag("add_existing_dialog") }
+        }
+        onNodeWithTag("add_existing").performClick()
+        if (waitForAddExistingRowOnce(tag)) return
+        val state = addExistingState()
+        Log.i("E2E", "wait for $tag failed after reopening Add Existing: $state")
+        throw AssertionError("Add Existing did not show $tag after a reopen: $state")
+    }
+
+    // True when the row showed. False only when the dialog rendered no load state at
+    // all, which a reopen can recover; a dialog that rendered without the row throws.
+    private fun waitForAddExistingRowOnce(tag: String): Boolean {
+        val rendered = try {
+            compose.waitUntil(timeoutMillis = 15_000) {
+                hasTag(tag) || hasTag("add_existing_error") || hasTag("add_existing_empty") ||
+                    (hasTag("add_existing_list") && !hasTag("add_existing_loading"))
+            }
+            true
+        } catch (_: ComposeTimeoutException) {
+            false
+        }
+        if (hasTag(tag)) return true
+        if (rendered) {
+            val state = addExistingState()
+            Log.i("E2E", "Add Existing rendered without $tag: $state")
+            throw AssertionError("Add Existing did not show $tag: $state")
+        }
+        return false
+    }
+
+    private fun addExistingState(): String {
+        val search = runCatching {
+            compose.onAllNodesWithTag("add_existing_search").fetchSemanticsNodes()
+                .firstOrNull()?.config
+        }.getOrNull()
+        val query = if (search != null && SemanticsProperties.EditableText in search) {
+            search[SemanticsProperties.EditableText].text
+        } else {
+            null
+        }
+        return "dialog=${hasTag("add_existing_dialog")} " +
+            "loading=${hasTag("add_existing_loading")} " +
+            "list=${hasTag("add_existing_list")} " +
+            "empty=${hasTag("add_existing_empty")} " +
+            "error=${hasTag("add_existing_error")} search='$query'"
     }
 
     private fun waitForText(text: String) {
