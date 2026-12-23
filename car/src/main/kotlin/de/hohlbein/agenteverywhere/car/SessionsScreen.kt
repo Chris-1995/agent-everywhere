@@ -170,6 +170,52 @@ class SessionsScreen(
         }
     }
 
+    private fun openSession(session: BridgeSession) {
+        if (session.kind == SessionKind.DECISION) {
+            screenManager.push(
+                DecisionScreen(carContext, session, onClosed = ::reload),
+            )
+        } else {
+            screenManager.push(ChatScreen(carContext, session))
+        }
+    }
+
+    private fun openAddExisting() {
+        screenManager.push(
+            AddExistingScreen(
+                carContext = carContext,
+                client = client,
+                onSelected = ::addExisting,
+            ),
+        )
+    }
+
+    private fun addExisting(session: BridgeSession) {
+        listGeneration++
+        state = state.withSession(session)
+        invalidate()
+        scope.launch(Dispatchers.Main, start = CoroutineStart.UNDISPATCHED) {
+            mutateLocalList { it.withSession(session) }
+        }
+        // The picker closes so back from the opened session returns to the session list.
+        screenManager.pop()
+        openSession(session)
+    }
+
+    // The lock is taken on the main thread in call order; file IO switches to Dispatchers.IO.
+    private suspend fun mutateLocalList(
+        transform: (List<ChatListEntry>) -> List<ChatListEntry>,
+    ) {
+        listMutex.withLock {
+            val current = withContext(Dispatchers.IO) {
+                entries ?: runCatching { localList.load() }.getOrDefault(emptyList())
+            }
+            val next = transform(current)
+            entries = next
+            withContext(Dispatchers.IO) { runCatching { localList.save(next) } }
+        }
+    }
+
     private fun requestDelete(session: BridgeSession) {
         state = state.requestDelete(session)
         invalidate()
@@ -185,16 +231,8 @@ class SessionsScreen(
         listGeneration++
         state = state.deleted(target.id)
         invalidate()
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            listMutex.withLock {
-                withContext(Dispatchers.IO) {
-                    val current = entries ?: runCatching { localList.load() }
-                        .getOrDefault(emptyList())
-                    val next = current.withoutSession(target.id)
-                    entries = next
-                    runCatching { localList.save(next) }
-                }
-            }
+        scope.launch(Dispatchers.Main, start = CoroutineStart.UNDISPATCHED) {
+            mutateLocalList { it.withoutSession(target.id) }
             withContext(Dispatchers.IO) {
                 runCatching { chatCache.remove(target.id) }
             }
@@ -228,15 +266,8 @@ class SessionsScreen(
             creating = state.creating,
             createError = state.createError,
             onCreate = ::create,
-            onSelected = { session ->
-                if (session.kind == SessionKind.DECISION) {
-                    screenManager.push(
-                        DecisionScreen(carContext, session, onClosed = ::reload),
-                    )
-                } else {
-                    screenManager.push(ChatScreen(carContext, session))
-                }
-            },
+            onAddExisting = ::openAddExisting,
+            onSelected = ::openSession,
             onDelete = ::requestDelete,
             context = carContext,
         )

@@ -494,3 +494,11 @@ recognition, no cached answers.
   model selects it unless it is already current. Switching goes through the shared
   `ModelPickerFlow` for the current session only and keeps recents in the car's
   `model-recents.json`, matching the phone picker; no global default change.
+
+- Car Add Existing (#145, 2026-12-23): the Android Auto session list gets an `Add Existing`
+  row (disabled while offline) that opens a `SearchTemplate` over server sessions newest
+  first, using the shared `AddExistingFlow` paging/search. Picking a row adds the session
+  to the same device-local list store as the phone, closes the picker and opens the chat
+  or decision screen; local removal still never deletes server sessions. Rows stay within
+  the host's six-item and text limits, with a search-to-narrow hint when the list is
+  truncated.

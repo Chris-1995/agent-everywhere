@@ -77,6 +77,24 @@ fun List<ChatListEntry>.withSession(session: Session): List<ChatListEntry> =
         this + session.toChatListEntry()
     }
 
+private fun Session.updatedFrom(session: Session): Session = copy(
+    title = session.title.ifBlank { title },
+    kind = session.kind,
+    page = session.lavishPageUrl() ?: page,
+    pages = session.pages.ifEmpty { pages },
+    updated = if (session.updated > 0) session.updated else updated,
+    messages = session.messages.ifEmpty { messages },
+)
+
+fun List<Session>.updatedWithSession(session: Session): List<Session> =
+    if (any { it.id == session.id }) {
+        map { existing ->
+            if (existing.id == session.id) existing.updatedFrom(session) else existing
+        }
+    } else {
+        this + session
+    }
+
 fun List<ChatListEntry>.withoutSession(sessionId: String): List<ChatListEntry> =
     filterNot { it.sessionId == sessionId }
 

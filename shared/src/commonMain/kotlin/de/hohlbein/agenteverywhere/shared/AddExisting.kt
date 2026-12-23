@@ -17,6 +17,7 @@ data class AddExistingState(
     val error: String? = null,
     val hasMore: Boolean = true,
     val query: String = "",
+    val unreachable: Boolean = false,
 ) {
     val visibleSessions: List<Session>
         get() = filterSessionsByTitle(sessions, query)
@@ -75,6 +76,7 @@ class AddExistingFlow(
                             loaded = true,
                             error = null,
                             hasMore = page.size >= pageSize,
+                            unreachable = false,
                         ),
                     )
                     maybeLoadMoreForQuery()
@@ -87,6 +89,7 @@ class AddExistingFlow(
                             loaded = true,
                             error = error.message?.takeIf { it.isNotBlank() }
                                 ?: ADD_EXISTING_ERROR,
+                            unreachable = error.isBridgeUnreachable(),
                         ),
                     )
                 },
@@ -98,7 +101,7 @@ class AddExistingFlow(
         if (state.loading || state.loadingMore || !state.hasMore) return
         val token = generation
         val offset = state.sessions.size
-        update(state.copy(loadingMore = true, error = null))
+        update(state.copy(loadingMore = true, error = null, unreachable = false))
         scope.launch {
             val result = withContext(ioDispatcher) {
                 runCatching {
@@ -117,6 +120,7 @@ class AddExistingFlow(
                             loadingMore = false,
                             error = null,
                             hasMore = page.size >= pageSize,
+                            unreachable = false,
                         ),
                     )
                     maybeLoadMoreForQuery()
@@ -127,6 +131,7 @@ class AddExistingFlow(
                             loadingMore = false,
                             error = error.message?.takeIf { it.isNotBlank() }
                                 ?: ADD_EXISTING_ERROR,
+                            unreachable = error.isBridgeUnreachable(),
                         ),
                     )
                 },

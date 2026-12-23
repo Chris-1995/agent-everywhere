@@ -126,9 +126,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `HostValidator` lives in `androidx.car.app.validation`; `createHostValidator()` returns
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
-- Session list: `ListTemplate` with one `ConversationItem` per session in the device-local
-  chat list (`filesDir/local-chats.json` via `FileChatListStore`), preceded by a selectable
-  `New session` `Row`. A fresh install starts empty and shows only the `New session` row;
+- Session list: `ListTemplate` with `ConversationItem`s for the sessions in the device-local
+  chat list (`filesDir/local-chats.json` via `FileChatListStore`), capped to the host's
+  six-row budget (`SESSION_LIST_MAX_ITEMS = 6`; extra sessions end in a
+  `More sessions — remove one to see the rest` row), preceded by selectable
+  `New session` and `Add Existing` `Row`s. A fresh install starts empty and shows the `New session` and `Add Existing` rows;
   nothing is created automatically. Selecting a session pushes `ChatScreen` (or
   `DecisionScreen` for a decision kind). The row creates a session through
   `createCarSession(client)`, which calls the shared `createSession(title = "", channel =
@@ -172,9 +174,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`).
   `buildSessionListTemplate` takes sessions, `loading`, an optional error text, `status`,
-  `creating`, `createError`, `onCreate` and `onSelected`: it shows the loading template
-  while loading or creating, offline status rows, an error row for a failed load, a
-  creation-error row, the `New session` row, then one `ConversationItem` per session.
+  `creating`, `createError`, `onCreate`, `onAddExisting` and `onSelected`: it shows the
+  loading template while loading or creating, offline status rows, an error row for a
+  failed load, a creation-error row, the `New session` row, the `Add Existing` row
+  (disabled while offline), then `ConversationItem`s for the sessions that fit in the
+  six-row budget (a `More sessions — remove one to see the rest` row when truncated).
   A blank title stays empty (also in the chat header and notifications, no `(untitled)`
   placeholder); previews take up to five non-blank messages, otherwise one `No messages
   yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
@@ -769,6 +773,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   can drop the DHU connection; the driver checks the DHU process after onboarding and
   reconnects (restarting the head unit server if needed). DHU writes and screenshots
   raise a clear `DHU connection lost` / `DHU exited` error instead of a broken pipe.
+  The emulator action runs with `disable-animations: false`: its animation setup calls
+  `adb shell settings put` right after boot and an `error: closed` there failed the job
+  while the emulator was still alive (`adb emu kill` succeeded); `android_auto_e2e.py`
+  `wait_boot` already sets the three animation scales to 0 and tolerates an adb hiccup.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB
@@ -1070,3 +1078,30 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`sendSearchTextChanged(text, OnDoneCallback)`, `sendSearchSubmitted(text, OnDoneCallback)`),
   with `object : OnDoneCallback {}`. In JVM tests the library's `ThreadUtils.runOnMain`
   runs synchronously because the stubbed `Looper` getters both return null.
+
+## Car Add Existing (#145, 2026-12-23)
+
+- The car session list has an `Add Existing` row below `New session` (disabled while
+  `ConnectionStatus.offline`); selecting it pushes `AddExistingScreen`. The screen uses
+  the shared `AddExistingFlow`/`AddExistingState` in a voice-friendly `SearchTemplate`
+  (keyboard off by default, title search, newest-first server sessions from
+  `serverSessions(limit=20, offset, historyLimit=1)`). `AddExistingState` now carries
+  `unreachable` (transport failures only) so the car derives its status and retries on
+  VPN reconnect. Rows show title and plain-text preview truncated with `carRowText`
+  (`CAR_PAGE_ROW_TITLE_MAX`/`CAR_PAGE_ROW_TEXT_MAX`), blank titles use
+  `Untitled session` and empty previews `No messages yet`; loading, empty
+  (`No server sessions`/`No sessions found`), reachable error/retry and offline status
+  rows stay within `ADD_EXISTING_MAX_ITEMS = 6`, and a truncated list ends with
+  `More sessions — search to narrow`. A failed load-more error suppresses the loading and
+  more-hint rows (empty search result shows `No sessions found` beside the error).
+  The session list likewise stays within `SESSION_LIST_MAX_ITEMS = 6`.
+- Picking a session calls back into `SessionsScreen.addExisting`: it adds the session to
+  the device-local list under `listMutex` (bumping `listGeneration` and updating
+  `CarSessionsState.withSession`), pops the picker so back from the opened session
+  returns to the session list, and opens `ChatScreen` or `DecisionScreen` by kind.
+  Car removal remains local only (no server DELETE).
+- Tests: `car/src/test/.../AddExistingTemplateTest.kt` covers row budget/truncation,
+  selection, loading/empty/error/offline states and search callbacks;
+  `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
+  `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
+  `unreachable`.

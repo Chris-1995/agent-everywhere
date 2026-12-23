@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import android.content.ContextWrapper
 import android.content.res.Resources
+import androidx.car.app.OnDoneCallback
 import androidx.car.app.messaging.model.ConversationItem
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
@@ -81,17 +82,82 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun existingListStartsWithTheNewSessionRow() {
+    fun existingListStartsWithNewSessionAndAddExistingRows() {
         val template = buildSessionListTemplate(
             sessions = listOf(Session("ses_one", "Nightly run")),
             onCreate = {},
         )
         val items = template.singleList!!.items
 
-        val row = items.first() as Row
-        assertEquals("New session", row.title.toString())
+        assertEquals("New session", (items[0] as Row).title.toString())
+        assertEquals("Add Existing", (items[1] as Row).title.toString())
         assertNotNull(template.singleList!!.onSelectedDelegate)
-        assertTrue(items[1] is ConversationItem)
+        assertTrue(items[2] is ConversationItem)
+    }
+
+    @Test
+    fun manySessionsStayWithinTheHostSixRowLimit() {
+        val template = buildSessionListTemplate((1..5).map { Session("ses_$it", "Session $it") })
+        val items = template.singleList!!.items
+        val rows = items.filterIsInstance<Row>().map { it.title.toString() }
+        val conversations = items.filterIsInstance<ConversationItem>()
+
+        assertEquals(SESSION_LIST_MAX_ITEMS, items.size)
+        assertEquals(listOf("New session", "Add Existing"), rows.take(2))
+        assertEquals(listOf("ses_1", "ses_2", "ses_3"), conversations.map { it.id })
+        assertEquals(SESSION_LIST_MORE, (items.last() as Row).title.toString())
+    }
+
+    @Test
+    fun tappingTheMoreSessionsHintDoesNotOpenAHiddenSession() {
+        var opened: String? = null
+        val template = buildSessionListTemplate(
+            sessions = (1..5).map { Session("ses_$it", "Session $it") },
+            onSelected = { opened = it.id },
+        )
+        val list = template.singleList!!
+        val hintIndex = list.items.indexOfLast {
+            it is Row && it.title.toString() == SESSION_LIST_MORE
+        }
+        assertEquals(5, hintIndex)
+
+        list.onSelectedDelegate!!.sendSelected(
+            hintIndex,
+            object : OnDoneCallback {},
+        )
+
+        assertEquals(null, opened)
+    }
+
+    @Test
+    fun selectionIgnoresIndicesPastTheVisibleSessions() {
+        assertEquals(
+            SessionSelection.Ignore,
+            sessionSelection(5, offlineRowCount = 0, hasErrorRow = false, visibleSessions = 3),
+        )
+        assertEquals(
+            SessionSelection.Open(2),
+            sessionSelection(4, offlineRowCount = 0, hasErrorRow = false, visibleSessions = 3),
+        )
+    }
+
+    @Test
+    fun statusRowsLeaveRoomForSessionsWithinTheLimit() {
+        val status = ConnectionStatus.of(BridgeStatus.CONNECTED, vpnConnected = false)
+        val template = buildSessionListTemplate(
+            sessions = (1..3).map { Session("ses_$it", "Session $it") },
+            status = status,
+        )
+        val items = template.singleList!!.items
+        val conversations = items.filterIsInstance<ConversationItem>()
+
+        assertEquals(
+            listOf("Bridge offline", "VPN offline"),
+            items.take(2).map { (it as Row).title.toString() },
+        )
+        assertEquals(SESSION_LIST_MAX_ITEMS, items.size)
+        assertEquals(listOf("ses_1"), conversations.map { it.id })
+        assertEquals(SESSION_LIST_MORE, (items.last() as Row).title.toString())
     }
 
     @Test
@@ -103,14 +169,11 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun emptyListOffersTheNewSessionRow() {
+    fun emptyListOffersNewSessionAndAddExistingRows() {
         val empty = buildSessionListTemplate(emptyList())
-        assertEquals(
-            "New session",
-            (empty.singleList!!.items.single() as Row).title.toString(),
-        )
-        val selection = empty.singleList!!.onSelectedDelegate!!
-        assertNotNull(selection)
+        val titles = empty.singleList!!.items.map { (it as Row).title.toString() }
+        assertEquals(listOf("New session", "Add Existing"), titles)
+        assertNotNull(empty.singleList!!.onSelectedDelegate)
     }
 
     @Test
@@ -123,7 +186,7 @@ class SessionListTemplateTest {
         val rows = items.filterIsInstance<Row>()
 
         assertEquals(
-            listOf("model unavailable", "New session"),
+            listOf("model unavailable", "New session", "Add Existing"),
             rows.map { it.title.toString() },
         )
         assertEquals(1, items.count { it is ConversationItem })
@@ -138,28 +201,34 @@ class SessionListTemplateTest {
         val rows = template.singleList!!.items.map { it as Row }
 
         assertEquals(
-            listOf("model unavailable", "New session"),
+            listOf("model unavailable", "New session", "Add Existing"),
             rows.map { it.title.toString() },
         )
     }
 
     @Test
-    fun selectionIndexMapsStatusErrorNewSessionAndSessions() {
+    fun selectionIndexMapsStatusErrorNewSessionAddExistingAndSessions() {
         assertEquals(SessionSelection.Create, sessionSelection(0, offlineRowCount = 0, hasErrorRow = false))
-        assertEquals(SessionSelection.Open(0), sessionSelection(1, offlineRowCount = 0, hasErrorRow = false))
+        assertEquals(SessionSelection.AddExisting, sessionSelection(1, offlineRowCount = 0, hasErrorRow = false))
+        assertEquals(SessionSelection.Open(0), sessionSelection(2, offlineRowCount = 0, hasErrorRow = false))
+        assertEquals(SessionSelection.Open(1), sessionSelection(3, offlineRowCount = 0, hasErrorRow = false))
 
         assertEquals(SessionSelection.Ignore, sessionSelection(0, offlineRowCount = 1, hasErrorRow = false))
         assertEquals(SessionSelection.Create, sessionSelection(1, offlineRowCount = 1, hasErrorRow = false))
-        assertEquals(SessionSelection.Open(0), sessionSelection(2, offlineRowCount = 1, hasErrorRow = false))
+        assertEquals(SessionSelection.AddExisting, sessionSelection(2, offlineRowCount = 1, hasErrorRow = false))
+        assertEquals(SessionSelection.Open(0), sessionSelection(3, offlineRowCount = 1, hasErrorRow = false))
 
         assertEquals(SessionSelection.Ignore, sessionSelection(0, offlineRowCount = 1, hasErrorRow = true))
         assertEquals(SessionSelection.Ignore, sessionSelection(1, offlineRowCount = 1, hasErrorRow = true))
         assertEquals(SessionSelection.Create, sessionSelection(2, offlineRowCount = 1, hasErrorRow = true))
-        assertEquals(SessionSelection.Open(0), sessionSelection(3, offlineRowCount = 1, hasErrorRow = true))
-        assertEquals(SessionSelection.Open(1), sessionSelection(4, offlineRowCount = 1, hasErrorRow = true))
+        assertEquals(SessionSelection.AddExisting, sessionSelection(3, offlineRowCount = 1, hasErrorRow = true))
+        assertEquals(SessionSelection.Open(0), sessionSelection(4, offlineRowCount = 1, hasErrorRow = true))
+        assertEquals(SessionSelection.Open(1), sessionSelection(5, offlineRowCount = 1, hasErrorRow = true))
 
         assertEquals(SessionSelection.Ignore, sessionSelection(0, offlineRowCount = 0, hasErrorRow = true))
         assertEquals(SessionSelection.Create, sessionSelection(1, offlineRowCount = 0, hasErrorRow = true))
+        assertEquals(SessionSelection.AddExisting, sessionSelection(2, offlineRowCount = 0, hasErrorRow = true))
+        assertEquals(SessionSelection.Open(0), sessionSelection(3, offlineRowCount = 0, hasErrorRow = true))
         assertEquals(SessionSelection.Ignore, sessionSelection(-1, offlineRowCount = 0, hasErrorRow = false))
 
         assertEquals(
@@ -175,8 +244,12 @@ class SessionListTemplateTest {
             sessionSelection(2, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
         )
         assertEquals(
-            SessionSelection.Open(0),
+            SessionSelection.AddExisting,
             sessionSelection(3, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
+        )
+        assertEquals(
+            SessionSelection.Open(0),
+            sessionSelection(4, offlineRowCount = 0, hasErrorRow = false, hasLoadErrorRow = true),
         )
     }
 
@@ -189,7 +262,10 @@ class SessionListTemplateTest {
         )
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
 
-        assertEquals(listOf("Bridge offline", "model unavailable", "New session"), titles)
+        assertEquals(
+            listOf("Bridge offline", "model unavailable", "New session", "Add Existing"),
+            titles,
+        )
     }
 
     @Test
@@ -235,8 +311,25 @@ class SessionListTemplateTest {
         val items = template.singleList!!.items
         val rowTitles = items.filterIsInstance<Row>().map { it.title.toString() }
 
-        assertEquals(listOf("model unavailable", "Retry", "New session"), rowTitles)
+        assertEquals(
+            listOf("model unavailable", "Retry", "New session", "Add Existing"),
+            rowTitles,
+        )
         assertEquals(1, items.count { it is ConversationItem })
+    }
+
+    @Test
+    fun offlineBridgeDisablesAddExistingButKeepsNewSessionUsable() {
+        val status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true)
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            status = status,
+        )
+        val rows = template.singleList!!.items.filterIsInstance<Row>()
+        val byTitle = rows.associateBy { it.title.toString() }
+
+        assertTrue(byTitle.getValue("New session").isEnabled)
+        assertFalse(byTitle.getValue("Add Existing").isEnabled)
     }
 
     @Test
