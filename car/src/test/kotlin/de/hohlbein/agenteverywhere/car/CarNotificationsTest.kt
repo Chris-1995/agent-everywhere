@@ -2,7 +2,9 @@ package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.Message
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CarNotificationsTest {
@@ -54,5 +56,20 @@ class CarNotificationsTest {
     fun notificationIdIsStablePerSession() {
         assertEquals(notificationId("ses_one"), notificationId("ses_one"))
         assertNotEquals(notificationId("ses_one"), notificationId("ses_two"))
+    }
+
+    @Test
+    fun closingOneSurfaceKeepsTheOtherChatOpen() {
+        VisibleChat.carSessionId = "ses_car"
+        VisibleChat.phoneSessionId = "ses_phone"
+        try {
+            assertTrue(VisibleChat.isOpen("ses_car"))
+            VisibleChat.phoneSessionId = null
+            assertTrue(VisibleChat.isOpen("ses_car"))
+            assertFalse(VisibleChat.isOpen("ses_phone"))
+        } finally {
+            VisibleChat.carSessionId = null
+            VisibleChat.phoneSessionId = null
+        }
     }
 }

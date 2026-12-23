@@ -188,15 +188,6 @@ fun buildAnswerNotification(
     return builder.build()
 }
 
-fun buildAnswerNotification(
-    context: Context,
-    sessionId: String,
-    title: String,
-    answer: Message,
-    kind: SessionKind? = null,
-): Notification =
-    buildAnswerNotification(context, sessionId, title, listOf(answer), kind)
-
 fun postAnswerNotification(
     context: Context,
     sessionId: String,
@@ -238,7 +229,9 @@ fun postAnswerNotification(
     title: String,
     answer: Message,
     kind: SessionKind? = null,
-): Boolean = postAnswerNotification(context, sessionId, title, listOf(answer), kind)
+    fingerprint: String? = null,
+): Boolean =
+    postAnswerNotification(context, sessionId, title, listOf(answer), kind, fingerprint = fingerprint)
 
 fun buildReplyFailureNotification(
     context: Context,

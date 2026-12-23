@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.shared
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 private class MemorySeenStore(var seen: AnswerSeen = AnswerSeen()) : AnswerSeenStore {
@@ -159,5 +160,19 @@ class AnswerWatcherTest {
 
         assertEquals(answerFingerprint(handled), store.seen.answers["ses_one"])
         assertTrue(watcher.poll(listOf(session("ses_one", handled))).isEmpty())
+    }
+
+    @Test
+    fun theSeenMapForgetsTheOldestSessionsBeyondItsCap() {
+        val all = (1..250).associate { i ->
+            "ses_$i" to answerFingerprint(answer("Answer $i", i.toLong()))
+        }
+        val store = MemorySeenStore(AnswerSeen(all))
+
+        AnswerWatcher(store).poll(emptyList())
+
+        assertEquals(200, store.seen.answers.size)
+        assertTrue(store.seen.answers.containsKey("ses_250"))
+        assertFalse(store.seen.answers.containsKey("ses_1"))
     }
 }

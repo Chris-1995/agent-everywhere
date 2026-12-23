@@ -1274,7 +1274,7 @@ class PhoneE2ETest {
     fun backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         File(context.filesDir, "answer-watch.json").delete()
-        VisibleChat.sessionId = null
+        VisibleChat.phoneSessionId = null
         server.addSession(
             FakeSession(
                 id = "watch-1",
@@ -1318,12 +1318,12 @@ class PhoneE2ETest {
             ),
         )
         assertTrue(pollAnswerWatch(context, client = client).isEmpty())
-        VisibleChat.sessionId = "watch-2"
+        VisibleChat.phoneSessionId = "watch-2"
         server.answer("watch-2", "Quiet answer", 5_000L)
         assertEquals(listOf("watch-2"), pollAnswerWatch(context, client = client))
         val quiet = manager.activeNotifications.single { it.id == notificationId("watch-2") }
         assertEquals(messageChannelId(quiet = true), quiet.notification.channelId)
-        VisibleChat.sessionId = null
+        VisibleChat.phoneSessionId = null
 
         NotificationManagerCompat.from(context).cancel(notificationId("watch-1"))
         NotificationManagerCompat.from(context).cancel(notificationId("watch-2"))

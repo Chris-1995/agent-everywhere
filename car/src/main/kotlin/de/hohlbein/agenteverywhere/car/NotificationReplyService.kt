@@ -73,7 +73,7 @@ class NotificationReplyService : Service() {
                         withContext(Dispatchers.IO) { sendReply(client, id, replyText) }
                     },
                     onReply = { id, reply ->
-                        postAnswerNotification(
+                        postAnswerAndRemember(
                             this@NotificationReplyService,
                             id,
                             title,

@@ -20,6 +20,10 @@ fun answerFingerprint(message: Message): String =
 private fun fingerprintTime(fingerprint: String): Long =
     fingerprint.substringBefore(':').toLongOrNull() ?: 0L
 
+// The file would otherwise grow with every session ever seen. Dropping the oldest
+// fingerprints only costs a missed alert for a session silent for that long.
+private const val MAX_SEEN_ANSWERS = 200
+
 /**
  * Finds the agent answers that finished since the last poll.
  *
@@ -40,6 +44,14 @@ class AnswerWatcher(private val store: AnswerSeenStore) {
             val previous = seen.answers[session.id]
             if (previous != null && previous != fingerprint) fresh += session
             next[session.id] = fingerprint
+        }
+        if (next.size > MAX_SEEN_ANSWERS) {
+            val kept = next.entries
+                .sortedByDescending { fingerprintTime(it.value) }
+                .take(MAX_SEEN_ANSWERS)
+                .associate { it.key to it.value }
+            next.clear()
+            next.putAll(kept)
         }
         runCatching { store.save(AnswerSeen(next)) }
         return fresh

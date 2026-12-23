@@ -670,16 +670,66 @@ def force_answer_watch() -> None:
     log(f"forced answer watch ({cp.returncode}): {(cp.stdout + cp.stderr).strip()}")
 
 
+def answer_watch_state() -> str:
+    cp = adb("shell", "run-as de.hohlbein.agenteverywhere cat files/answer-watch.json")
+    return cp.stdout.strip() if cp.returncode == 0 else ""
+
+
+def wait_for_answer_watch_seed(timeout: float = 30) -> bool:
+    """The first poll only remembers the answers already there; wait until it wrote them."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if answer_watch_state():
+            return True
+        force_answer_watch()
+        time.sleep(1)
+    return False
+
+
+def wait_for_answer_watch_update(previous: str, timeout: float = 30) -> bool:
+    """Forces the watch until its store changed, i.e. a poll ran after the answer.
+
+    `cmd jobscheduler run -f` returns at once and is ignored while the previous run is
+    still going, so one force is not enough."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        force_answer_watch()
+        state = answer_watch_state()
+        if state and state != previous:
+            return True
+        time.sleep(1)
+    return False
+
+
 def notification_dump() -> str:
     return shell("dumpsys notification --noredact", timeout=60)
 
 
-def wait_for_answer_notification(text: str, timeout: float = 60) -> str:
+def wait_for_answer_notification(
+    text: str,
+    dhu: Dhu | None = None,
+    shot: Path | None = None,
+    timeout: float = 60,
+) -> str:
+    """Polls the notification shade, screenshotting the DHU on every iteration.
+
+    A heads-up is gone after a few seconds while the shade entry stays, so a shot taken
+    only after this returns can miss it. Every iteration keeps its numbered shot; the
+    earliest one (closest to the post) is also copied to `shot`."""
     deadline = time.time() + timeout
     dump = ""
+    iteration = 0
+    candidates: list[Path] = []
     while time.time() < deadline:
+        iteration += 1
+        if dhu is not None and shot is not None:
+            candidate = shot.with_name(f"{shot.stem}-{iteration:02d}{shot.suffix}")
+            if dhu.screenshot(candidate):
+                candidates.append(candidate)
         dump = notification_dump()
         if "de.hohlbein.agenteverywhere" in dump and text in dump:
+            if candidates:
+                shutil.copyfile(candidates[0], shot)
             return dump
         time.sleep(1)
     return dump
@@ -694,12 +744,18 @@ def check_answer_notification(dhu: Dhu, ui: Ui) -> Dhu:
     dhu = ensure_dhu(dhu, ui)
     dhu.send("focus video")
     # The first poll only remembers the answers already there; the next one is new.
-    force_answer_watch()
-    time.sleep(3)
+    if not wait_for_answer_watch_seed():
+        raise RuntimeError("the answer watch did not write its first fingerprints")
+    seeded = answer_watch_state()
     answer = bridge_post("/sessions/ses_car_1/say", {"text": "Is the car ready?"})
     log(f"fake bridge answered: {answer}")
-    force_answer_watch()
-    dump = wait_for_answer_notification(ANSWER_TEXT)
+    if not wait_for_answer_watch_update(seeded):
+        raise RuntimeError("the answer watch did not poll after the answer")
+    dump = wait_for_answer_notification(
+        ANSWER_TEXT,
+        dhu=dhu,
+        shot=OUT / "16-dhu-notification.png",
+    )
     (OUT / "dumpsys-notification.txt").write_text(dump, encoding="utf-8")
     checks = {
         "messaging style extras": "android.messages" in dump,
@@ -710,9 +766,6 @@ def check_answer_notification(dhu: Dhu, ui: Ui) -> Dhu:
     # the reply action on the real Notification object.
     log(f"reply action visible in dumpsys: {'reply_text' in dump}")
     log(f"notification checks: {checks}")
-    dhu.screenshot(OUT / "16-dhu-notification.png")
-    time.sleep(1)
-    dhu.screenshot(OUT / "16b-dhu-notification.png")
     if not all(checks.values()):
         raise RuntimeError(f"answer notification missing or incomplete: {checks}")
     return dhu

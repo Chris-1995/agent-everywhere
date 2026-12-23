@@ -13,10 +13,16 @@ import de.hohlbein.agenteverywhere.shared.AnswerWatcher
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.FileAnswerSeenStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.answerFingerprint
 import de.hohlbein.agenteverywhere.shared.debugBridgeUrl
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /** Job id of the periodic answer watch; the E2E forces a run with it. */
 const val ANSWER_WATCH_JOB_ID = 165
@@ -27,15 +33,23 @@ private const val ANSWER_WATCH_LIMIT = 10
 private const val ANSWER_WATCH_HISTORY = 5
 private const val ANSWER_WATCH_FILE = "answer-watch.json"
 
-/** The chat on screen right now; its answer cards stay on the low-importance channel. */
+/** The chats on screen right now, one per surface; their answer cards stay on the low channel. */
 object VisibleChat {
     @Volatile
-    var sessionId: String? = null
+    var carSessionId: String? = null
+
+    @Volatile
+    var phoneSessionId: String? = null
+
+    fun isOpen(sessionId: String): Boolean =
+        carSessionId == sessionId || phoneSessionId == sessionId
 }
 
 /** Schedules the periodic answer watch; the system keeps it across reboots. */
 fun scheduleAnswerWatch(context: Context) {
     val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+    // Scheduling again restarts the period, so an often-opened app would postpone it forever.
+    if (scheduler.getPendingJob(ANSWER_WATCH_JOB_ID) != null) return
     val job = JobInfo.Builder(
         ANSWER_WATCH_JOB_ID,
         ComponentName(context, AnswerWatchJobService::class.java),
@@ -90,9 +104,35 @@ private fun postBackgroundAnswer(context: Context, session: Session): Boolean {
         messages = messages,
         kind = session.kind,
         onlyAlertOnce = true,
-        quiet = VisibleChat.sessionId == session.id,
+        quiet = VisibleChat.isOpen(session.id),
         fingerprint = answerFingerprint(answer),
     )
+}
+
+private val answerStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/** Records a handled answer without blocking the caller; the watch store is a file. */
+private fun rememberHandledAnswer(context: Context, sessionId: String, fingerprint: String) {
+    answerStoreScope.launch {
+        runCatching { AnswerWatcher(answerWatchStore(context)).markHandled(sessionId, fingerprint) }
+    }
+}
+
+/**
+ * Posts the card for an answer the app already saw and records it, so the next background
+ * poll neither repeats the card nor leaves mark-as-read without a fingerprint.
+ */
+fun postAnswerAndRemember(
+    context: Context,
+    sessionId: String,
+    title: String,
+    answer: Message,
+    kind: SessionKind? = null,
+) {
+    val fingerprint = answerFingerprint(answer)
+    if (postAnswerNotification(context, sessionId, title, answer, kind, fingerprint)) {
+        rememberHandledAnswer(context, sessionId, fingerprint)
+    }
 }
 
 /** Runs one poll off the main thread and releases the job when it is done. */

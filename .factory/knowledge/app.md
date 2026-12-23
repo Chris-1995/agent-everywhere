@@ -1123,20 +1123,31 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `sessionsWithMessages(limit=10, historyLimit=5)` and posts one `MessagingStyle` card
   per session through `postAnswerNotification`, with `setOnlyAlertOnce(true)` and the
   session's recent messages. `scheduleAnswerWatch` runs from `MainActivity.onCreate` and
-  `AgentEverywhereCarAppService.onCreate`, so car-only installs schedule it too;
-  `ANSWER_WATCH_JOB_ID = 165` is what the car E2E forces with `cmd jobscheduler run -f`.
+  `AgentEverywhereCarAppService.onCreate`, so car-only installs schedule it too, and it
+  returns early while the job is already pending so opening the app cannot restart the
+  15-minute period; `ANSWER_WATCH_JOB_ID = 165` is what the car E2E forces with
+  `cmd jobscheduler run -f`.
+- The seen map is capped at 200 sessions (oldest fingerprints by answer time dropped),
+  so `answer-watch.json` does not grow with every session ever seen.
 - Channel `messages` stays HIGH; `messages_open` (LOW) is used while
-  `VisibleChat.sessionId` (set by the phone and car chat screens) is that session, so an
-  answer that arrives while its chat is open makes no heads-up. In the car the host
-  provides play-aloud for a `MessagingStyle` notification; the app supplies reply and
-  mark-as-read.
+  `VisibleChat.isOpen(sessionId)` is true. `VisibleChat` keeps one id per surface
+  (`carSessionId`, `phoneSessionId`): the car `ChatScreen` clears it on `ON_STOP`, the
+  phone `PhoneChatScreen` observes `LocalLifecycleOwner` (`ON_START`/`ON_STOP`) because
+  its composition survives Home or a locked screen. An answer that arrives while its
+  chat is open makes no heads-up. In the car the host provides play-aloud for a
+  `MessagingStyle` notification; the app supplies reply and mark-as-read.
 - Mark-as-read cancels the card and records its `EXTRA_ANSWER_FINGERPRINT` through
-  `AnswerWatcher.markHandled`, so the watch cannot post it again. A post that cannot be
-  shown (permission or channel off) is logged instead of dropped silently, and the car
-  session list shows `NOTIFICATION_HINT` when notifications are disabled.
+  `AnswerWatcher.markHandled`, so the watch cannot post it again. In-app answer posts go
+  through `postAnswerAndRemember`, which passes that fingerprint to the card and records
+  it on `Dispatchers.IO`, so a later poll does not repeat the card and mark-as-read works
+  there too. A post that cannot be shown (permission or channel off) is logged instead of
+  dropped silently, and the car session list shows `NOTIFICATION_HINT` when
+  notifications are disabled.
 - `POST_NOTIFICATIONS` is requested by `MainActivity` at first start and declared in the
   app manifest; `RECEIVE_BOOT_COMPLETED` keeps the persisted job alive across reboots.
-- Tests: shared `AnswerWatcherTest` and desktop `FileAnswerSeenStoreTest`; car
-  `CarNotificationsTest` (plain-text lines, quiet channel, stable id); phone E2E
-  `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt`; car E2E writes
-  `dumpsys-notification.txt` and DHU HUN screenshots.
+- Tests: shared `AnswerWatcherTest` (detection, mark-handled, cap) and desktop
+  `FileAnswerSeenStoreTest`; car `CarNotificationsTest` (plain-text lines, quiet channel,
+  stable id); phone E2E `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt`;
+  car E2E waits for `answer-watch.json` to be seeded and to change instead of sleeping,
+  writes `dumpsys-notification.txt` and screenshots the DHU on every poll iteration so
+  the short-lived HUN is kept.
