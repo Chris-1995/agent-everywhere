@@ -972,7 +972,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `HttpBridgeClientTest.sessionsParsesPagesAndUpdated`, `ChatListTest`, plus phone E2E
   `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator` and
   `swipeRevealsDelete_andConfirmsOnlyLocalRemoval`; FakeBridgeServer honours
-  limit/offset and emits `updated`/`pages`.
+  limit/offset and emits `updated`/`pages`. The Add Existing E2E waits for a rendered
+  load state (row, error, empty or loaded list), reopens the dialog once when the
+  emulator rendered no frame for 15 s, and fails at once when the dialog rendered
+  without the row; it never just raises the timeout.
 
 - Lavish page buttons (#142, decisions #119/#120/#122, round 5 Q4, 2026-12-22):
   `Message` and `Reply` carry the bridge `page` URL (`HttpBridgeClient` parses it
