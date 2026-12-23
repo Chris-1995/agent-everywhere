@@ -91,7 +91,7 @@ data class PhoneSessionsState(
 
     /** Add a session that was opened, created or picked via Add Existing, or refresh it. */
     fun withSession(session: Session): PhoneSessionsState = copy(
-        sessions = sessions.orEmpty().withSession(session),
+        sessions = sessions.orEmpty().updatedWithSession(session),
         loading = false,
         loadError = null,
         createError = null,

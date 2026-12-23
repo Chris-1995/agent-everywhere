@@ -2,7 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
-import de.hohlbein.agenteverywhere.shared.withSession
+import de.hohlbein.agenteverywhere.shared.updatedWithSession
 
 // A car session starts on the car channel and the Android Auto head unit; the title stays
 // empty so opencode names it from the conversation.
@@ -72,7 +72,7 @@ data class CarSessionsState(
 
     /** Adds a session picked via Add Existing or refreshes one already in the local list. */
     fun withSession(session: Session): CarSessionsState = copy(
-        sessions = sessions.orEmpty().withSession(session),
+        sessions = sessions.orEmpty().updatedWithSession(session),
         loading = false,
         loaded = true,
         unreachable = false,

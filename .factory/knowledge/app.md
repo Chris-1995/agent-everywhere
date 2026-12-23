@@ -130,7 +130,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   chat list (`filesDir/local-chats.json` via `FileChatListStore`), capped to the host's
   six-row budget (`SESSION_LIST_MAX_ITEMS = 6`; extra sessions end in a
   `More sessions — remove one to see the rest` row), preceded by selectable
-  `New session` and `Add Existing` `Row`s. A fresh install starts empty and shows only the `New session` row;
+  `New session` and `Add Existing` `Row`s. A fresh install starts empty and shows the `New session` and `Add Existing` rows;
   nothing is created automatically. Selecting a session pushes `ChatScreen` (or
   `DecisionScreen` for a decision kind). The row creates a session through
   `createCarSession(client)`, which calls the shared `createSession(title = "", channel =

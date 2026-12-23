@@ -86,7 +86,7 @@ private fun Session.updatedFrom(session: Session): Session = copy(
     messages = session.messages.ifEmpty { messages },
 )
 
-fun List<Session>.withSession(session: Session): List<Session> =
+fun List<Session>.updatedWithSession(session: Session): List<Session> =
     if (any { it.id == session.id }) {
         map { existing ->
             if (existing.id == session.id) existing.updatedFrom(session) else existing

@@ -105,13 +105,13 @@ class ChatListTest {
     }
 
     @Test
-    fun sessionWithSessionAddsNewSessionsAndMergesKnownOnes() {
+    fun updatedWithSessionAddsNewSessionsAndMergesKnownOnes() {
         val existing = listOf(Session("ses_one", "One", messages = listOf(Message("assistant", "Hi", 5)), updated = 5))
 
-        val added = existing.withSession(Session("ses_two", "Two"))
+        val added = existing.updatedWithSession(Session("ses_two", "Two"))
         assertEquals(listOf("ses_one", "ses_two"), added.map { it.id })
 
-        val updated = added.withSession(
+        val updated = added.updatedWithSession(
             Session(
                 id = "ses_one",
                 title = "",
