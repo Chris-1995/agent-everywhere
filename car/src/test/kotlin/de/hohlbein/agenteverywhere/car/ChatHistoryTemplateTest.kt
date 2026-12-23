@@ -177,8 +177,7 @@ class ChatHistoryTemplateTest {
         // A turn arrives at the newest end before Load older is tapped (the rendered
         // template may even be stale). The boundary stays the oldest shown message.
         val grown = firstTen + Message("assistant", "message 11", 11_000L)
-        val step = paging.nextOlderStep(grown, slots)
-        assertNotNull(step)
+        val step = paging.nextOlderStep(grown, slots)!!
         assertTrue(step.hasOlderLoaded)
         assertEquals(
             historyMessageKeys(historyVisibleMessages(firstTen))[5],
@@ -200,8 +199,7 @@ class ChatHistoryTemplateTest {
             listOf("message 5", "message 4", "message 3", "message 2", "message 1"),
             stillOlder.messages.map { it.text },
         )
-        val lastStep = paging.nextOlderStep(grownAgain, slots)
-        assertNotNull(lastStep)
+        val lastStep = paging.nextOlderStep(grownAgain, slots)!!
         assertFalse(lastStep.hasOlderLoaded)
         assertEquals(
             historyMessageKeys(historyVisibleMessages(grownAgain))[0],
