@@ -24,6 +24,8 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `add_existing_dialog`, `add_existing_close`, `add_existing_search`, `add_existing_list`,
   `add_existing_row_<id>`, `add_existing_loading`, `add_existing_loading_more`,
   `add_existing_empty`, `add_existing_error`,
+  `battery_banner`, `battery_dialog`, `battery_title`, `battery_body`,
+  `battery_later`, `battery_open_settings`,
   `status_bridge`, `status_vpn`,
   `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `message_page_<url>`,
   `page_overlay`, `page_close`, `page_loading`, `page_error`, `page_retry`,
@@ -78,6 +80,7 @@ Cases in `PhoneE2ETest`:
 | `statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision` | Connected session list, chat and decision screens show both status icons without state labels and capture screenshots |
 | `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
+| `watchService_showsStandingNotification_withStopAction` | Launching the app shows the standing watch notification with its Stop action; sending Stop removes it |
 | `sessionLoadTiming_comparesLegacySerialWithAggregate` | Compares legacy serial list/history with the aggregate load and records emulator/phone timings to `session-load-timings.txt` |
 | `chatReopensFromCache_andFetchesOnlyNewTailAfterHashCheck` | Reopen a cached chat: cached messages show immediately, a matching hash makes no history call, and a new answer fetches only the tail without duplicates |
 | `cachedLongChat_reopensAtNewestMessage_andShowsNewTail` | A long cached chat (more messages than fit on screen) reopens scrolled to the newest message and appends a new tail visibly without duplicates |

@@ -15,8 +15,6 @@ data class WatchSession(
     val id: String,
     val title: String = "",
     val kind: SessionKind = SessionKind.GENERAL,
-    val preview: String = "",
-    val time: Long = 0,
 )
 
 data class WatchState(
@@ -110,8 +108,9 @@ class PhoneWatcher(
             return true
         }
 
+        // Runs on every poll without a pending turn: a turn can start and end between two
+        // idle polls, so the pending flag alone misses it. The answer key catches it.
         fun finishTurn(session: WatchSession) {
-            if (session.id !in pendingSince) return
             val history = try {
                 client.history(session.id, limit = WATCH_HISTORY_LIMIT)
             } catch (cancelled: CancellationException) {

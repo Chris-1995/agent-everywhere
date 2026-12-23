@@ -12,7 +12,6 @@ import androidx.core.app.RemoteInput
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.markdownToPlainText
-import java.security.MessageDigest
 
 const val REPLY_RESULT_KEY = "reply_text"
 const val EXTRA_SESSION_ID = "session_id"
@@ -23,52 +22,38 @@ const val ACTION_MARK_READ = "de.hohlbein.agenteverywhere.action.MARK_READ"
 private const val MESSAGES_CHANNEL_ID = "messages"
 private const val ANSWER_LOG_PREFS = "answer-notifications"
 private const val ANSWER_LOG_KEY = "keys"
-private const val ANSWER_LOG_MAX = 64
 private val answerLogLock = Any()
-private val answerLogFallback = LinkedHashSet<String>()
+private val answerLogFallback = AnswerLedger(object : AnswerLedgerStore {
+    private var keys: String? = null
+
+    override fun read(): String? = keys
+
+    override fun write(keys: String) {
+        this.keys = keys
+    }
+})
 
 fun notificationId(sessionId: String): Int = sessionId.hashCode()
 
-private fun answerNotificationKey(sessionId: String, answer: Message): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(
-        "$sessionId\n${answer.role}\n${answer.time}\n${answer.text}".toByteArray(Charsets.UTF_8),
-    )
-    return digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+private fun prefsAnswerLedger(context: Context): AnswerLedger? {
+    val prefs = runCatching {
+        val app = context.applicationContext ?: context
+        app.getSharedPreferences(ANSWER_LOG_PREFS, Context.MODE_PRIVATE)
+    }.getOrNull() ?: return null
+    return AnswerLedger(object : AnswerLedgerStore {
+        override fun read(): String? = prefs.getString(ANSWER_LOG_KEY, "")
+
+        override fun write(keys: String) {
+            prefs.edit().putString(ANSWER_LOG_KEY, keys).apply()
+        }
+    })
 }
 
 /** Returns false when this exact answer was already posted on this device. */
-private fun rememberAnswerNotification(context: Context, key: String): Boolean {
-    return synchronized(answerLogLock) {
-        val prefs = runCatching {
-            val app = context.applicationContext ?: context
-            app.getSharedPreferences(ANSWER_LOG_PREFS, Context.MODE_PRIVATE)
-        }.getOrNull()
-        if (prefs == null) {
-            if (key in answerLogFallback) {
-                false
-            } else {
-                answerLogFallback.add(key)
-                while (answerLogFallback.size > ANSWER_LOG_MAX) {
-                    answerLogFallback.remove(answerLogFallback.first())
-                }
-                true
-            }
-        } else {
-            val keys = (prefs.getString(ANSWER_LOG_KEY, "") ?: "")
-                .split('\n')
-                .filter { it.isNotEmpty() }
-                .toMutableList()
-            if (key in keys) {
-                false
-            } else {
-                keys.add(key)
-                while (keys.size > ANSWER_LOG_MAX) keys.removeAt(0)
-                prefs.edit().putString(ANSWER_LOG_KEY, keys.joinToString("\n")).apply()
-                true
-            }
-        }
+private fun rememberAnswerNotification(context: Context, key: String): Boolean =
+    synchronized(answerLogLock) {
+        (prefsAnswerLedger(context) ?: answerLogFallback).remember(key)
     }
-}
 
 fun replyRemoteInput(): RemoteInput =
     RemoteInput.Builder(REPLY_RESULT_KEY)

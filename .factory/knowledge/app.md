@@ -1114,7 +1114,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `agent-everywhere-watch` and the standing notification `Agent Everywhere läuft` with a
   `Stop` action; `onTaskRemoved` keeps it running. The loop polls all sessions at
   `WATCH_IDLE_POLL_MS = 10 s` when no turn is pending, switches to `WATCH_POLL_MS = 1 s`
-  and holds the partial wake lock only while a turn is pending; with no local sessions it
+  and holds the partial wake lock only while a turn is pending, not timed out, and the
+  connection is `WATCHING`; a timed-out turn or an offline bridge releases the lock and
+  falls back to the idle interval (a late answer is still found), and the standing
+  notification is only re-posted when its text changes. With no local sessions it
   re-reads `local-chats.json` without network calls or a wake lock. The bridge URL and
   debug override persist in `phone-watch` prefs so a sticky restart resumes without the
   activity.
@@ -1122,19 +1125,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
   device-local sessions from `local-chats.json`, holds the loop outside Compose, seeds its
   answer baseline from the last assistant message in `history(limit = 5)` when a session
   is first seen (not from the local list preview, which is often the user's message),
-  calls `history` again when an observed pending turn ends, and reports only a changed
-  assistant answer. A transient 5xx history response keeps the pending turn for the next
-  poll; only a successful fetch or a definite 4xx clears it. The default clock is
+  calls `history` on every poll without a pending turn (not only when an observed pending
+  turn ends), so a turn that starts and ends between two idle polls is still reported,
+  and reports only a changed assistant answer. `WatchSession` carries only id, title and
+  kind. A transient 5xx history response keeps the pending turn for the next poll; only
+  a successful fetch or a definite 4xx clears it. The default clock is
   `currentTimeMillis()` (commonMain expect / jvmCommonMain actual, like `ioDispatcher`).
   `WATCH_ANSWER_TIMEOUT_MS = 5 min` reports a pending turn once through the standing
   notification and a timeout notification; `VPN offline`, `Bridge unreachable`,
   `Waiting for an answer`, `No answer after 5 minutes` are the visible states. The
   `seen`/`pendingSince`/`timedOut` snapshot is persisted in `phone-watch` prefs and
-  `PhoneWatchTest` covers answer dedupe, restart, timeout, failed turns, transient
-  history errors and offline states.
+  `PhoneWatchTest` covers answer dedupe, a turn finishing between two idle polls,
+  restart, timeout, failed turns, transient history errors and offline states.
 - `postAnswerNotification` keeps a durable last-64 SHA-256 answer ledger in
-  `answer-notifications` prefs, so phone chat, car chat, notification replies and the
-  background service never post the same session/time/text answer twice.
+  `answer-notifications` prefs through `AnswerLedger` (`car/AnswerLedger.kt`, with
+  `answerNotificationKey` and a small `AnswerLedgerStore` interface), so phone chat, car
+  chat, notification replies and the background service never post the same
+  session/time/text answer twice. `AnswerLedgerTest` covers duplicate, persistence and
+  64-key eviction; the instrumented `watchService_showsStandingNotification_withStopAction`
+  checks the standing notification and its Stop action.
 - Battery exemption: `PhoneBackground.kt` exposes `isBatteryOptimizationIgnored`,
   `openBatteryOptimizationSettings` (request intent with settings fallback),
   `BatteryExemptionBanner` and `BatteryExemptionDialog`. While the app is not exempt the

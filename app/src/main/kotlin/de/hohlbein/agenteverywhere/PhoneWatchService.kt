@@ -23,6 +23,7 @@ import de.hohlbein.agenteverywhere.shared.PhoneWatcher
 import de.hohlbein.agenteverywhere.shared.WATCH_ANSWER_TIMEOUT_MS
 import de.hohlbein.agenteverywhere.shared.WATCH_IDLE_POLL_MS
 import de.hohlbein.agenteverywhere.shared.WATCH_POLL_MS
+import de.hohlbein.agenteverywhere.shared.WatchConnection
 import de.hohlbein.agenteverywhere.shared.WatchSession
 import de.hohlbein.agenteverywhere.shared.WatchSnapshot
 import de.hohlbein.agenteverywhere.shared.WatchState
@@ -54,7 +55,7 @@ class PhoneWatchService : Service() {
 
         private const val WATCH_CHANNEL_ID = "agent-everywhere-watch"
         private const val MESSAGES_CHANNEL_ID = "messages"
-        private const val NOTIFICATION_ID = 19_901
+        const val NOTIFICATION_ID = 19_901
         private const val TIMEOUT_TAG = "watch-timeout"
         private const val PREFS = "phone-watch"
         private const val PREF_BRIDGE_URL = "bridge_url"
@@ -90,6 +91,7 @@ class PhoneWatchService : Service() {
     private var vpnOverride: Boolean? = null
     private lateinit var watcher: PhoneWatcher
     private var wakeLock: PowerManager.WakeLock? = null
+    private var foregroundText: String? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -178,7 +180,11 @@ class PhoneWatchService : Service() {
                         if (!isActive) break
                         if (activeWatcher.snapshot != before) saveSnapshot(activeWatcher.snapshot)
                         showForeground(watchStatusText(state))
-                        if (state.pending.isNotEmpty()) {
+                        // A hung turn or a dead connection must not hold the CPU awake:
+                        // a late answer is still found on the next idle poll.
+                        val running = state.connection == WatchConnection.WATCHING &&
+                            (state.pending - state.timedOut).isNotEmpty()
+                        if (running) {
                             acquireWakeLock()
                             nextDelay = WATCH_POLL_MS
                         } else {
@@ -188,7 +194,7 @@ class PhoneWatchService : Service() {
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
-                    showForeground("Bridge unreachable")
+                    showForeground(watchStatusText(WatchState(connection = WatchConnection.BRIDGE_OFFLINE)))
                     releaseWakeLock()
                 }
                 delay(nextDelay)
@@ -203,8 +209,6 @@ class PhoneWatchService : Service() {
                     id = entry.sessionId,
                     title = entry.title,
                     kind = entry.kind,
-                    preview = entry.preview,
-                    time = entry.time,
                 )
             }
         }.getOrDefault(emptyList())
@@ -221,6 +225,10 @@ class PhoneWatchService : Service() {
     }
 
     private fun showForeground(text: String) {
+        // The watch loop calls this every second while a turn runs; re-posting an
+        // unchanged notification is wasted work.
+        if (text == foregroundText) return
+        foregroundText = text
         val notification = buildStandingNotification(text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -352,6 +360,7 @@ class PhoneWatchService : Service() {
         watchJob?.cancel()
         watchJob = null
         activeConfig = null
+        foregroundText = null
         releaseWakeLock()
         stopForeground(Service.STOP_FOREGROUND_REMOVE)
         stopSelf()

@@ -51,17 +51,12 @@ class PhoneWatchTest {
     @Test
     fun finishedAnswerIsReportedOnce() {
         val client = WatchFakeClient()
-        val session = WatchSession(
-            id = "s1",
-            title = "One",
-            preview = "Old answer",
-            time = 100L,
-        )
+        val session = WatchSession(id = "s1", title = "One")
         client.pending["s1"] = PendingTurn()
         client.histories["s1"] = listOf(Message("assistant", "Old answer", 100L))
         var now = 1_000L
         val watcher = PhoneWatcher(client, timeoutMs = 5_000L) { now }
-        val answers = mutableListOf<Pair<String, String>>()
+        val answers = mutableListOf<String>()
 
         val pendingState = watcher.step(
             listOf(session),
@@ -94,9 +89,31 @@ class PhoneWatchTest {
     }
 
     @Test
+    fun turnFinishingBetweenTwoIdlePollsIsReportedOnce() {
+        val client = WatchFakeClient()
+        val session = WatchSession(id = "s1", title = "One")
+        client.histories["s1"] = listOf(Message("assistant", "Old answer", 100L))
+        val watcher = PhoneWatcher(client)
+        val answers = mutableListOf<String>()
+        val onAnswer = { _: WatchSession, answer: Message -> answers += answer.text }
+
+        // No pending turn is ever observed: the turn starts and ends between polls.
+        watcher.step(listOf(session), vpnConnected = true, onAnswer = onAnswer)
+        client.histories["s1"] = listOf(
+            Message("assistant", "Old answer", 100L),
+            Message("assistant", "Short answer", 150L),
+        )
+        watcher.step(listOf(session), vpnConnected = true, onAnswer = onAnswer)
+        assertEquals(listOf("Short answer"), answers)
+
+        watcher.step(listOf(session), vpnConnected = true, onAnswer = onAnswer)
+        assertEquals(listOf("Short answer"), answers)
+    }
+
+    @Test
     fun restoredPendingTurnStillReportsAfterRestart() {
         val client = WatchFakeClient()
-        val session = WatchSession(id = "s1", title = "One", preview = "Old", time = 100L)
+        val session = WatchSession(id = "s1", title = "One")
         client.pending["s1"] = PendingTurn()
         var now = 1_000L
         val watcher = PhoneWatcher(client, timeoutMs = 5_000L) { now }
@@ -127,7 +144,7 @@ class PhoneWatchTest {
     @Test
     fun failedTurnKeepsPreviousAnswerUnnotified() {
         val client = WatchFakeClient()
-        val session = WatchSession(id = "s1", preview = "Old answer", time = 100L)
+        val session = WatchSession(id = "s1")
         client.pending["s1"] = PendingTurn()
         client.histories["s1"] = listOf(Message("assistant", "Old answer", 100L))
         val watcher = PhoneWatcher(client)
@@ -146,7 +163,7 @@ class PhoneWatchTest {
     fun failedTurnWithUserPreviewKeepsPreviousAnswerUnnotified() {
         val client = WatchFakeClient()
         // The local list preview is the user's message while a turn has no answer yet.
-        val session = WatchSession(id = "s1", preview = "User question", time = 150L)
+        val session = WatchSession(id = "s1")
         client.pending["s1"] = PendingTurn()
         client.histories["s1"] = listOf(Message("assistant", "Old answer", 100L))
         val watcher = PhoneWatcher(client)
@@ -164,7 +181,7 @@ class PhoneWatchTest {
     @Test
     fun transientHistoryFailureKeepsPendingTurnForNextPoll() {
         val client = WatchFakeClient()
-        val session = WatchSession(id = "s1", preview = "User question", time = 150L)
+        val session = WatchSession(id = "s1")
         client.pending["s1"] = PendingTurn()
         client.histories["s1"] = listOf(Message("assistant", "Old answer", 100L))
         var now = 1_000L
