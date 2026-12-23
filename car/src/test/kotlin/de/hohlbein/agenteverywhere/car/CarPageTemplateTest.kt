@@ -136,6 +136,52 @@ class CarPageTemplateTest {
     }
 
     @Test
+    fun shortPanePageWithLongTextKeepsRemainderAndPhoneHint() {
+        val body = "A".repeat(300)
+        val longText = CarPage(
+            title = "Status",
+            blocks = listOf(
+                CarPageBlock.Text("text-1", "Status", heading = 1),
+                CarPageBlock.Text("text-2", body),
+            ),
+            phoneHint = "Full page on the phone",
+        )
+
+        val template = buildCarPageTemplate("Status", longText)
+
+        assertTrue(template is PaneTemplate)
+        val rows = (template as PaneTemplate).pane.rows
+        assertEquals(3, rows.size)
+        assertEquals(CAR_PAGE_ROW_TITLE_MAX, rows[1].title.toString().length)
+        assertTrue(rows[1].texts.single().toString().isNotEmpty())
+        assertEquals(CAR_PAGE_MORE_TITLE, rows[2].title.toString())
+        assertTrue(rows[2].texts.single().toString().contains("Full page on the phone"))
+    }
+
+    @Test
+    fun longConsecutiveTextIsSplitAcrossRowsWithoutDroppingContent() {
+        val paragraphs = (1..5).map { index ->
+            CarPageBlock.Text("text-$index", "Paragraph $index " + "x".repeat(120))
+        }
+        val longText = CarPage(
+            title = "Report",
+            blocks = listOf(CarPageBlock.Text("text-0", "Report", heading = 1)) + paragraphs,
+            phoneHint = "Full page on the phone",
+        )
+
+        val template = buildCarPageTemplate("Report", longText) as ListTemplate
+        val rows = template.singleList!!.items.map { it as Row }
+
+        assertTrue(rows.size <= CAR_PAGE_MAX_ROWS)
+        assertTrue(rows.size > 1)
+        val allText = rows.joinToString(" ") { row ->
+            (listOf(row.title.toString()) + row.texts.map { it.toString() }).joinToString(" ")
+        }
+        assertTrue(allText.contains("Paragraph 1"))
+        assertTrue(allText.contains("x".repeat(60)))
+    }
+
+    @Test
     fun shortTextOnlyPageUsesPaneTemplate() {
         val short = CarPage(
             title = "Status",

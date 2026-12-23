@@ -13,8 +13,6 @@ import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
-import de.hohlbein.agenteverywhere.shared.lavishPageUrl
-import de.hohlbein.agenteverywhere.shared.lavishPages
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
@@ -87,7 +85,7 @@ class ChatScreen(
     }
 
     private fun openPage() {
-        val url = session.lavishPageUrl() ?: return
+        val url = latestPageButton(session, state.messages.orEmpty())?.url ?: return
         screenManager.push(CarPageScreen(carContext, session, client, pageUrl = url))
     }
 
@@ -138,6 +136,7 @@ class ChatScreen(
             bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
             vpn.connected,
         )
+        val page = latestPageButton(session, state.messages.orEmpty())
         return buildChatTemplate(
             sessionId = session.id,
             title = session.title,
@@ -153,11 +152,7 @@ class ChatScreen(
             loadingOlder = state.loadingOlder,
             onLoadOlder = ::loadOlder,
             onOpenHistory = ::openHistory,
-            pageTitle = session.lavishPageUrl()?.let { url ->
-                session.lavishPages.firstOrNull { it.url == url }?.title
-                    ?: session.lavishPages.lastOrNull()?.title
-                    ?: ""
-            },
+            pageTitle = page?.title,
             onOpenPage = ::openPage,
         )
     }

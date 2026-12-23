@@ -184,11 +184,20 @@ fun buildCarPagePaneTemplate(
 
 private fun paneRows(page: CarPage): List<Row> {
     val rows = mutableListOf<Row>()
+    var clipped = false
     page.blocks.forEach { block ->
         when (block) {
             is CarPageBlock.Text -> {
-                val text = carRowText(block.text, CAR_PAGE_ROW_TITLE_MAX)
-                if (text.isNotEmpty()) rows += Row.Builder().setTitle(text).build()
+                val clean = carRowText(block.text, Int.MAX_VALUE)
+                if (clean.isEmpty()) return@forEach
+                val title = carRowText(clean, CAR_PAGE_ROW_TITLE_MAX)
+                val row = Row.Builder().setTitle(title)
+                if (clean.length > CAR_PAGE_ROW_TITLE_MAX) {
+                    val rest = carRowText(clean.drop(CAR_PAGE_ROW_TITLE_MAX), CAR_PAGE_ROW_TEXT_MAX)
+                    if (rest.isNotEmpty()) row.addText(rest)
+                }
+                if (clean.length > CAR_PAGE_ROW_TITLE_MAX + CAR_PAGE_ROW_TEXT_MAX) clipped = true
+                rows += row.build()
             }
             is CarPageBlock.Rows -> {
                 block.items.forEach { item ->
@@ -211,6 +220,11 @@ private fun paneRows(page: CarPage): List<Row> {
     if (page.fallback.isNotBlank()) {
         val row = Row.Builder()
             .setTitle(carRowText(page.fallback, CAR_PAGE_ROW_TITLE_MAX))
+        val hint = carRowText(page.phoneHint.ifBlank { CAR_PAGE_PHONE_HINT }, CAR_PAGE_ROW_TEXT_MAX)
+        if (hint.isNotEmpty()) row.addText(hint)
+        rows += row.build()
+    } else if (clipped) {
+        val row = Row.Builder().setTitle(CAR_PAGE_MORE_TITLE)
         val hint = carRowText(page.phoneHint.ifBlank { CAR_PAGE_PHONE_HINT }, CAR_PAGE_ROW_TEXT_MAX)
         if (hint.isNotEmpty()) row.addText(hint)
         rows += row.build()
@@ -267,17 +281,23 @@ internal fun carPageRows(
     val textRun = StringBuilder()
 
     fun flushTextRun() {
-        val combined = textRun.toString().trim()
+        val combined = textRun.toString().trim().replace(Regex("\\s+"), " ")
         textRun.clear()
         if (combined.isEmpty()) return
-        val title = carRowText(combined, CAR_PAGE_ROW_TITLE_MAX)
-        if (title.isEmpty()) return
-        val row = Row.Builder().setTitle(title)
-        if (combined.length > CAR_PAGE_ROW_TITLE_MAX) {
-            val rest = carRowText(combined.drop(CAR_PAGE_ROW_TITLE_MAX), CAR_PAGE_ROW_TEXT_MAX)
-            if (rest.isNotEmpty()) row.addText(rest)
+        var remaining = combined
+        val rowMax = CAR_PAGE_ROW_TITLE_MAX + CAR_PAGE_ROW_TEXT_MAX
+        while (remaining.isNotEmpty()) {
+            val title = carRowText(remaining, CAR_PAGE_ROW_TITLE_MAX)
+            if (title.isEmpty()) break
+            val row = Row.Builder().setTitle(title)
+            if (remaining.length > CAR_PAGE_ROW_TITLE_MAX) {
+                val rest = carRowText(remaining.drop(CAR_PAGE_ROW_TITLE_MAX), CAR_PAGE_ROW_TEXT_MAX)
+                if (rest.isNotEmpty()) row.addText(rest)
+            }
+            candidates += row.build()
+            if (remaining.length <= rowMax) break
+            remaining = remaining.drop(rowMax).trimStart()
         }
-        candidates += row.build()
     }
 
     page.blocks.forEach { block ->

@@ -3,8 +3,14 @@ package de.hohlbein.agenteverywhere.car
 import androidx.car.app.messaging.model.ConversationItem
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.ActivityState
+import de.hohlbein.agenteverywhere.shared.BridgeStatus
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.LAVISH_PAGE_FALLBACK_TITLE
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionPage
 import de.hohlbein.agenteverywhere.shared.ToolActivity
+import de.hohlbein.agenteverywhere.shared.VpnStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -245,4 +251,52 @@ class ChatTemplateTest {
         assertFalse(opened)
     }
 
+    @Test
+    fun keepsErrorAndActivityRowsWithinSixItemLimit() {
+        val messages = (1..12).map { index -> Message("user", "turn $index", index * 1000L) }
+        val template = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = messages,
+            error = "Bridge down",
+            status = ConnectionStatus(BridgeStatus.OFFLINE, VpnStatus.OFFLINE),
+            activity = ActivityState.Running(ToolActivity("shell", "Shell", "running", "pytest -q\ntests/")),
+            hasMoreOlder = true,
+            pageTitle = "Plan",
+        )
+
+        val items = template.singleList!!.items
+        assertTrue(items.size <= CHAT_MAX_ITEMS)
+        assertTrue(items.any { it is ConversationItem })
+        val rows = items.filterIsInstance<Row>()
+        assertEquals("Bridge down", rows.last().title.toString())
+        assertTrue(rows.any { it.title.toString() == OPEN_PAGE_TITLE })
+        assertTrue(rows.any { it.title.toString() == "Shell: pytest -q tests/" })
+    }
+
+    @Test
+    fun latestPageButtonPrefersNewMessagePageOverSessionSnapshot() {
+        val old = "https://example.test:4387/session/old"
+        val new = "https://example.test:4387/session/new"
+        val session = Session(
+            id = "ses_one",
+            title = "Nightly run",
+            page = old,
+            pages = listOf(SessionPage(old, "Old page")),
+        )
+        val messages = listOf(
+            Message("user", "Hi", 1),
+            Message("assistant", "New page: $new", 2),
+        )
+
+        val fromMessage = latestPageButton(session, messages)
+        assertNotNull(fromMessage)
+        assertEquals(new, fromMessage!!.url)
+        assertEquals(LAVISH_PAGE_FALLBACK_TITLE, fromMessage.title)
+
+        val fromSession = latestPageButton(session, emptyList())
+        assertNotNull(fromSession)
+        assertEquals(old, fromSession!!.url)
+        assertEquals("Old page", fromSession.title)
+    }
 }

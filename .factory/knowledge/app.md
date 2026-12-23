@@ -1004,7 +1004,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Templates keep at most `CAR_PAGE_MAX_ROWS = 6` rows (host default list limit),
   truncate titles/secondary text to 80/120 chars, never set loading spinners for page
   states, and append the fallback summary + phone hint when elements are unsupported
-  or pruned. When inputs outnumber the room on a page with content, the input area is
+  or pruned. Pane text rows carry a second line and add the phone hint when text is
+  still clipped; long text runs split into 200-character rows instead of dropping the
+  remainder. The chat template caps its item list at six (`CHAT_MAX_ITEMS`), keeping
+  the conversation, activity and error rows and filling remaining slots with page,
+  load-older and history rows, and `ChatScreen` derives the open page URL/title from
+  newer chat messages (`latestPageButton`) before falling back to the session snapshot.
+  When inputs outnumber the room on a page with content, the input area is
   capped to two rows (one visible input plus `CAR_PAGE_MORE_INPUTS_TITLE`) so at least
   three content rows and the phone hint stay visible; inputs render bottom-most within
   the same row budget, a single input is one bottom `Speak answer` row (microphone
