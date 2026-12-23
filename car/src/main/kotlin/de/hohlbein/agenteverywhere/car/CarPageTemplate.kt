@@ -24,6 +24,7 @@ internal const val CAR_PAGE_ROW_TITLE_MAX = 80
 internal const val CAR_PAGE_ROW_TEXT_MAX = 120
 internal const val CAR_PAGE_SPEAK_TITLE = "Speak answer"
 internal const val CAR_PAGE_MORE_TITLE = "More on the phone"
+internal const val CAR_PAGE_MORE_INPUTS_TITLE = "More fields on the phone"
 internal const val CAR_PAGE_NO_CONTENT = "No supported content on this page"
 internal const val CAR_PAGE_LOADING = "Loading page…"
 internal const val CAR_PAGE_INPUT_TITLE = "Answer"
@@ -321,47 +322,75 @@ internal fun carPageRows(
     }
     flushTextRun()
 
-    val inputRows = when {
-        page.inputs.isEmpty() -> emptyList()
-        page.inputs.size == 1 -> {
-            val input = page.inputs.single()
-            val title = carRowText(input.label.ifBlank { input.id }, CAR_PAGE_ROW_TITLE_MAX)
-            val value = if (input.value.isNotBlank()) input.value else input.placeholder
-            val row = Row.Builder().setTitle(CAR_PAGE_SPEAK_TITLE)
-            val detail = listOfNotNull(
-                title.takeIf { it.isNotBlank() },
-                value.takeIf { it.isNotBlank() },
-            ).joinToString(": ")
-            if (detail.isNotBlank()) row.addText(carRowText(detail, CAR_PAGE_ROW_TEXT_MAX))
-            if (context != null) {
-                row.setImage(CarTheme.icon(context, R.drawable.ic_car_mic, CarTheme.inkMuted))
-            }
-            row.setOnClickListener { onSpeak() }
-            listOf(row.build())
+    val budget = (CAR_PAGE_MAX_ROWS - statusRows.size).coerceAtLeast(1)
+    val fallback = page.fallback.trim()
+    val hasContent = candidates.isNotEmpty() || fallback.isNotEmpty()
+    // The input list never eats the whole budget: one row stays for page text
+    // or the phone hint when the page has content of its own.
+    val inputBudget = if (hasContent) (budget - 1).coerceAtLeast(1) else budget
+    val inputs = page.inputs
+    val inputRows = mutableListOf<Row>()
+    var inputSummary: Row? = null
+
+    if (inputs.size == 1) {
+        val input = inputs.single()
+        val title = carRowText(input.label.ifBlank { input.id }, CAR_PAGE_ROW_TITLE_MAX)
+        val value = if (input.value.isNotBlank()) input.value else input.placeholder
+        val row = Row.Builder().setTitle(CAR_PAGE_SPEAK_TITLE)
+        val detail = listOfNotNull(
+            title.takeIf { it.isNotBlank() },
+            value.takeIf { it.isNotBlank() },
+        ).joinToString(": ")
+        if (detail.isNotBlank()) row.addText(carRowText(detail, CAR_PAGE_ROW_TEXT_MAX))
+        if (context != null) {
+            row.setImage(CarTheme.icon(context, R.drawable.ic_car_mic, CarTheme.inkMuted))
         }
-        else -> page.inputs.mapIndexed { index, input ->
+        row.setOnClickListener { onSpeak() }
+        inputRows += row.build()
+    } else if (inputs.size > 1) {
+        val shown = when {
+            inputs.size <= inputBudget -> inputs.size
+            inputBudget <= 1 -> 1
+            else -> inputBudget - 1
+        }
+        val omitted = inputs.size - shown
+        inputs.take(shown).forEachIndexed { index, input ->
             val row = Row.Builder()
                 .setTitle(carRowText(input.label.ifBlank { input.id }, CAR_PAGE_ROW_TITLE_MAX))
             val value = if (input.value.isNotBlank()) input.value else input.placeholder
-            if (value.isNotBlank()) row.addText(carRowText(value, CAR_PAGE_ROW_TEXT_MAX))
-            if (context != null && index == page.inputs.lastIndex) {
+            val detail = listOfNotNull(
+                value.takeIf { it.isNotBlank() },
+                "$omitted more fields".takeIf { omitted > 0 && shown == 1 },
+            ).joinToString(" · ")
+            if (detail.isNotBlank()) row.addText(carRowText(detail, CAR_PAGE_ROW_TEXT_MAX))
+            if (context != null && index == shown - 1) {
                 row.setImage(CarTheme.icon(context, R.drawable.ic_car_mic, CarTheme.inkMuted))
             }
             row.setOnClickListener { onInput(input.id) }
-            row.build()
+            inputRows += row.build()
+        }
+        if (omitted > 0 && shown > 1) {
+            val hint = carRowText(
+                page.phoneHint.ifBlank { CAR_PAGE_PHONE_HINT },
+                CAR_PAGE_ROW_TEXT_MAX,
+            )
+            inputSummary = Row.Builder()
+                .setTitle(CAR_PAGE_MORE_INPUTS_TITLE)
+                .addText(carRowText("$omitted more fields · $hint", CAR_PAGE_ROW_TEXT_MAX))
+                .setOnClickListener { onInput(inputs[shown].id) }
+                .build()
         }
     }
 
-    val fixed = statusRows.size + inputRows.size
-    val available = (CAR_PAGE_MAX_ROWS - fixed).coerceAtLeast(1)
-    val fallback = page.fallback.trim()
+    val fixed = statusRows.size + inputRows.size + if (inputSummary != null) 1 else 0
+    val available = (CAR_PAGE_MAX_ROWS - fixed).coerceAtLeast(0)
     val hintNeeded = fallback.isNotEmpty() || candidates.size > available
-    val contentLimit = if (hintNeeded) (available - 1).coerceAtLeast(1) else available
+    val contentLimit = if (hintNeeded) (available - 1).coerceAtLeast(0) else available
     val chosen = candidates.take(contentLimit)
     val rows = mutableListOf<Row>()
     rows += statusRows
     rows += chosen
-    if (hintNeeded) {
+    if (hintNeeded && available >= 1) {
         val title = if (fallback.isNotEmpty()) {
             carRowText(fallback, CAR_PAGE_ROW_TITLE_MAX)
         } else {
@@ -372,6 +401,7 @@ internal fun carPageRows(
         if (detail.isNotEmpty()) row.addText(detail)
         rows += row.build()
     }
+    inputSummary?.let { rows += it }
     rows += inputRows
     return rows.take(CAR_PAGE_MAX_ROWS)
 }

@@ -1621,6 +1621,8 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
             buttons = blocks[-1]["items"]
             if len(buttons) < CAR_PAGE_MAX_OPTIONS:
                 buttons.append(button)
+            else:
+                note_unsupported("more buttons")
             return
         blocks.append({"type": "buttons", "items": [button]})
 
@@ -1652,6 +1654,8 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
                 "label": _short_text(label, CAR_PAGE_TITLE_MAX),
                 "selected": "checked" in node.attrs,
             })
+        else:
+            note_unsupported("more radio options")
 
     def add_text_input(node):
         tag = node.tag
@@ -1763,6 +1767,8 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
                         walk(nested)
             if items:
                 counters["rows"] += 1
+                if len(items) > CAR_PAGE_MAX_ROWS:
+                    note_unsupported("more list items")
                 blocks.append({
                     "type": "rows",
                     "id": f"rows-{counters['rows']}",
@@ -2014,7 +2020,7 @@ def post_lavish_prompt(url: str, text: str, element: str = "",
         f"{base}/api/{key}/prompts",
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Origin": base},
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:

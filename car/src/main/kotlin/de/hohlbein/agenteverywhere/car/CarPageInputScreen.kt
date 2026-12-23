@@ -3,7 +3,7 @@ package de.hohlbein.agenteverywhere.car
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Template
-import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.CarPage
 import de.hohlbein.agenteverywhere.shared.CarPageBlock
 import de.hohlbein.agenteverywhere.shared.CarPageState
 import kotlinx.coroutines.CoroutineScope
@@ -18,13 +18,12 @@ import kotlinx.coroutines.launch
  */
 class CarPageInputScreen(
     carContext: CarContext,
-    private val sessionId: String,
-    private val client: BridgeClient,
+    private val state: CarPageState,
     private val pageUrl: String?,
     private val input: CarPageBlock.Input,
+    private val onUpdated: (CarPage) -> Unit = {},
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val state = CarPageState(client, sessionId)
     private var draft: String = input.value
     private var submitting = false
     private var error: String? = null
@@ -50,6 +49,7 @@ class CarPageInputScreen(
             val succeeded = state.interact(input.id, "input", text, pageUrl)
             submitting = false
             if (succeeded) {
+                state.page?.let(onUpdated)
                 invalidate()
                 screenManager.pop()
             } else {
@@ -66,7 +66,10 @@ class CarPageInputScreen(
             draft = draft,
             error = error,
             submitting = submitting,
-            onDraftChange = { draft = it },
+            onDraftChange = {
+                draft = it
+                invalidate()
+            },
             onSubmit = ::submit,
             onCancel = { screenManager.pop() },
         )

@@ -1004,13 +1004,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Templates keep at most `CAR_PAGE_MAX_ROWS = 6` rows (host default list limit),
   truncate titles/secondary text to 80/120 chars, never set loading spinners for page
   states, and append the fallback summary + phone hint when elements are unsupported
-  or pruned. Inputs render bottom-most; a single input is one bottom `Speak answer`
-  row (microphone icon), multiple inputs each open their own `CarPageInputScreen`.
-  `CarPageInputScreen` uses `SearchTemplate` with `setShowKeyboardByDefault(false)`
-  so the host speech-to-text input is primary and the keyboard stays optional when
-  parked; submitting posts `action = "input"` and pops back, causing `CarPageScreen`
-  to reload on ON_START. `ChatTemplate` has an `Open Lavish page` row when the session
-  has a page (`pageTitle` parameter), pushing `CarPageScreen`. Tests:
+  or pruned. Inputs render bottom-most within the same row budget; a single input is
+  one bottom `Speak answer` row (microphone icon), multiple inputs each open their own
+  `CarPageInputScreen`, and inputs beyond the budget collapse into a
+  `CAR_PAGE_MORE_INPUTS_TITLE` row (`More fields on the phone`) carrying the phone hint,
+  with the last visible input row keeping the microphone icon. `CarPageInputScreen`
+  shares the parent's `CarPageState` and reports the updated page back through
+  `onUpdated`; every draft change invalidates the template so the Send answer row
+  enables as soon as speech recognition fills the field. It uses `SearchTemplate` with
+  `setShowKeyboardByDefault(false)` so the host speech-to-text input is primary and the
+  keyboard stays optional when parked; after submit it pops back and `CarPageScreen`
+  skips the one immediate ON_START reload so the just-submitted value stays visible.
+  `ChatTemplate` has an `Open Lavish page` row when the session has a page
+  (`pageTitle` parameter), pushing `CarPageScreen`. Tests:
   `commonTest/CarPageStateTest.kt`, `car/CarPageTemplateTest.kt`,
   `HttpBridgeClientTest` car page parse/request tests, `ChatTemplateTest` page row,
   and Python `CarPageHtmlTest` + `BridgeHttpTest` car-page routes.

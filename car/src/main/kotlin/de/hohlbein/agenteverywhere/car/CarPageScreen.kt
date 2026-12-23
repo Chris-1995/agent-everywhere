@@ -38,6 +38,7 @@ class CarPageScreen(
     private val state = CarPageState(client, session.id)
     private var loadInFlight = false
     private var started = false
+    private var skipResumeLoad = false
     private var imageIcons: Map<String, CarIcon> = emptyMap()
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
@@ -51,7 +52,16 @@ class CarPageScreen(
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 when (event) {
                     Lifecycle.Event.ON_START -> {
-                        if (started) loadPage() else started = true
+                        when {
+                            !started -> started = true
+                            skipResumeLoad -> {
+                                // The input screen already merged the submitted value into
+                                // the shared state; keep it instead of reloading old HTML.
+                                skipResumeLoad = false
+                                invalidate()
+                            }
+                            else -> loadPage()
+                        }
                     }
                     Lifecycle.Event.ON_DESTROY -> {
                         vpn.stop()
@@ -115,13 +125,19 @@ class CarPageScreen(
     }
 
     private fun openInput(input: CarPageBlock.Input) {
+        skipResumeLoad = true
         screenManager.push(
             CarPageInputScreen(
                 carContext = carContext,
-                sessionId = session.id,
-                client = client,
+                state = state,
                 pageUrl = pageUrl,
                 input = input,
+                onUpdated = { page ->
+                    scope.launch {
+                        imageIcons = loadImages(page)
+                        invalidate()
+                    }
+                },
             ),
         )
     }

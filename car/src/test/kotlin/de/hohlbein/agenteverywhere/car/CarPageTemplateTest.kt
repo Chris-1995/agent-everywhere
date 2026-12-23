@@ -186,6 +186,37 @@ class CarPageTemplateTest {
     }
 
     @Test
+    fun manyInputsKeepRowBudgetMicrophoneEntryAndPhoneHint() {
+        val inputsPage = CarPage(
+            title = "Many fields",
+            blocks = listOf(
+                CarPageBlock.Text("text-1", "Fill in the form"),
+            ) + (1..7).map { index ->
+                CarPageBlock.Input("field-$index", "Field $index", value = "v$index")
+            },
+            phoneHint = "Full page on the phone",
+        )
+
+        val template = buildCarPageTemplate("Many fields", inputsPage) as ListTemplate
+        val rows = template.singleList!!.items.map { it as Row }
+        val titles = rows.map { it.title.toString() }
+
+        assertTrue(rows.size <= CAR_PAGE_MAX_ROWS)
+        assertTrue(titles.contains("Field 1"))
+        assertTrue(titles.contains(CAR_PAGE_MORE_INPUTS_TITLE))
+        assertTrue(titles.any { it.startsWith("Fill in the form") })
+        // The last visible input keeps the microphone entry point.
+        val inputTitles = titles.filter { it.startsWith("Field ") }
+        assertTrue(inputTitles.isNotEmpty())
+        val lastInput = rows.last { it.title.toString().startsWith("Field ") }
+        assertNotNull(lastInput.onClickDelegate)
+        assertTrue(
+            rows.last { it.title.toString() == CAR_PAGE_MORE_INPUTS_TITLE }
+                .texts.single().toString().contains("Full page on the phone"),
+        )
+    }
+
+    @Test
     fun templateWithoutMicrophoneEntryWhenThereAreNoInputs() {
         val textOnly = CarPage(
             title = "Read",

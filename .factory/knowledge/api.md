@@ -279,7 +279,13 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   button|select|input|submit), "value"?}`, validates against the page, applies the
   selected/value overlay, queues a Lavish prompt (`tag: car-interaction`, selector
   `#element`, element target) at `POST <lavish-origin>/api/<key>/prompts` for the
-  agent, and returns the updated model. Unknown elements/actions/options/disabled
-  buttons return 400; a missing page returns 404; Lavish or fetch failure returns
-  502. The agent updates the artifact asynchronously; clients refresh the page model
-  when the input screen returns to the page (or on the next load).
+  agent, and returns the updated model. The prompt POST sends `Origin: <lavish-origin>`
+  because Lavish rejects prompt submissions without a same-origin Origin header (403).
+  Unknown elements/actions/options/disabled buttons return 400; a missing page returns
+  404; Lavish or fetch failure returns 502. When radio options, buttons or list items are
+  capped (`CAR_PAGE_MAX_OPTIONS = 4`, `CAR_PAGE_MAX_ROWS = 5`), the dropped items are
+  named in `fallback` (`more radio options`, `more buttons`, `more list items`) so the
+  car still shows the phone hint. The agent updates the artifact asynchronously; the car
+  input screen shares the page state with its parent, hands the updated model back and
+  the parent skips the immediate ON_START reload so the submitted value is not
+  overwritten by the old artifact HTML.

@@ -458,6 +458,26 @@ class CarPageHtmlTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.bridge.apply_car_page_interaction(page, *args)
 
+    def test_capped_options_buttons_and_list_items_are_reported_in_fallback(self):
+        radios = "".join(
+            f'<label><input type="radio" name="plan" value="v{i}">Choice {i}</label>'
+            for i in range(6)
+        )
+        buttons = "".join(f"<button id=\"b{i}\">Button {i}</button>" for i in range(6))
+        items = "".join(f"<li>Item {i}</li>" for i in range(8))
+        html = f"<form>{radios}{buttons}</form><ul>{items}</ul>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        radio = next(block for block in page["blocks"] if block["type"] == "radio")
+        self.assertEqual(len(radio["options"]), self.bridge.CAR_PAGE_MAX_OPTIONS)
+        buttons_block = next(block for block in page["blocks"] if block["type"] == "buttons")
+        self.assertEqual(len(buttons_block["items"]), self.bridge.CAR_PAGE_MAX_OPTIONS)
+        rows = next(block for block in page["blocks"] if block["type"] == "rows")
+        self.assertEqual(len(rows["items"]), self.bridge.CAR_PAGE_MAX_ROWS)
+        self.assertIn("more radio options", page["fallback"])
+        self.assertIn("more buttons", page["fallback"])
+        self.assertIn("more list items", page["fallback"])
+        self.assertEqual(page["phone_hint"], "Full page on the phone")
+
     def test_fetch_reads_local_lavish_state_file(self):
         artefact = Path(self.tmp.name) / "page.html"
         artefact.write_text("<h1>Local page</h1>", encoding="utf-8")
@@ -489,6 +509,7 @@ class CarPageHtmlTest(unittest.TestCase):
         def fake_urlopen(request, timeout=0):
             seen["url"] = request.full_url
             seen["body"] = json.loads(request.data.decode())
+            seen["origin"] = request.get_header("Origin")
             return Response()
 
         with unittest.mock.patch.object(
@@ -501,6 +522,8 @@ class CarPageHtmlTest(unittest.TestCase):
             )
         self.assertEqual(result["status"], "queued")
         self.assertTrue(seen["url"].endswith("/api/abc/prompts"))
+        # Lavish rejects a prompt POST without a same-origin Origin header.
+        self.assertEqual(seen["origin"], "https://example.test:4387")
         prompt = seen["body"]["prompts"][0]
         self.assertEqual(prompt["tag"], "car-interaction")
         self.assertEqual(prompt["selector"], "#note")
