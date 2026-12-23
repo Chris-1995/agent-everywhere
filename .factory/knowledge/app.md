@@ -1105,3 +1105,32 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Phone foreground watch (#199, 2026-12-23)
+
+- `MainActivity` starts `PhoneWatchService` (`startForegroundService`, `START_STICKY`,
+  `foregroundServiceType="specialUse"`, `WAKE_LOCK`) with the current bridge URL and the
+  debug VPN override. The service owns a `Dispatchers.IO` scope, a low-importance channel
+  `agent-everywhere-watch` and the standing notification `Agent Everywhere läuft` with a
+  `Stop` action; `onTaskRemoved` keeps it running and the partial wake lock stays while
+  watching. The bridge URL and debug override persist in `phone-watch` prefs so a sticky
+  restart resumes without the activity.
+- Shared `PhoneWatcher` (`shared/commonMain/PhoneWatch.kt`) polls `pendingTurn` for the
+  device-local sessions from `local-chats.json`, holds the loop outside Compose, seeds its
+  answer baseline from the local list preview/time, calls `history(limit = 5)` once when an
+  observed pending turn ends, and reports only a changed assistant answer.
+  `WATCH_ANSWER_TIMEOUT_MS = 5 min` reports a pending turn once through the standing
+  notification and a timeout notification; `VPN offline`, `Bridge unreachable`,
+  `Waiting for an answer`, `No answer after 5 minutes` are the visible states. The
+  `seen`/`pendingSince`/`timedOut` snapshot is persisted in `phone-watch` prefs and
+  `PhoneWatchTest` covers answer dedupe, restart, timeout and offline states.
+- `postAnswerNotification` keeps a durable last-64 SHA-256 answer ledger in
+  `answer-notifications` prefs, so phone chat, car chat, notification replies and the
+  background service never post the same session/time/text answer twice.
+- Battery exemption: `PhoneBackground.kt` exposes `isBatteryOptimizationIgnored`,
+  `openBatteryOptimizationSettings` (request intent with settings fallback) and
+  `BatteryExemptionDialog`; the sessions header shows `Background` only while the app is
+  not exempt, and the dialog explains why and how to grant it. The manifest declares
+  `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
+  `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` and `WAKE_LOCK`; `POST_NOTIFICATIONS` keeps its
+  existing missing-only request in `MainActivity`.

@@ -1,0 +1,163 @@
+package de.hohlbein.agenteverywhere.shared
+
+import kotlinx.coroutines.CancellationException
+
+const val WATCH_POLL_MS = 1_000L
+const val WATCH_ANSWER_TIMEOUT_MS = 5 * 60_000L
+private const val WATCH_HISTORY_LIMIT = 5
+
+enum class WatchConnection { WATCHING, BRIDGE_OFFLINE, VPN_OFFLINE }
+
+/** One device-local session the phone foreground service watches. */
+data class WatchSession(
+    val id: String,
+    val title: String = "",
+    val kind: SessionKind = SessionKind.GENERAL,
+    val preview: String = "",
+    val time: Long = 0,
+)
+
+data class WatchState(
+    val connection: WatchConnection = WatchConnection.WATCHING,
+    val sessionCount: Int = 0,
+    val pending: Set<String> = emptySet(),
+    val timedOut: Set<String> = emptySet(),
+)
+
+fun watchStatusText(state: WatchState, timeoutMs: Long = WATCH_ANSWER_TIMEOUT_MS): String {
+    val minutes = (timeoutMs / 60_000L).coerceAtLeast(1L)
+    return when {
+        state.connection == WatchConnection.VPN_OFFLINE -> "VPN offline"
+        state.connection == WatchConnection.BRIDGE_OFFLINE -> "Bridge unreachable"
+        state.timedOut.isNotEmpty() -> "No answer after $minutes minutes"
+        state.pending.isNotEmpty() -> "Waiting for an answer"
+        state.sessionCount == 0 -> "No sessions to watch"
+        state.sessionCount == 1 -> "Watching 1 session"
+        else -> "Watching ${state.sessionCount} sessions"
+    }
+}
+
+data class WatchSnapshot(
+    val seen: Map<String, String> = emptyMap(),
+    val pendingSince: Map<String, Long> = emptyMap(),
+    val timedOut: Set<String> = emptySet(),
+)
+
+fun Message.watchAnswerKey(): String = "$time|${text.hashCode()}|${text.length}"
+
+private fun WatchSession.baselineKey(): String =
+    "$time|${preview.hashCode()}|${preview.length}"
+
+/**
+ * Polls the bridge turn state of the phone's local sessions and reports an answer once
+ * when a pending turn ends. [step] is synchronous and runs on the caller's IO thread.
+ */
+class PhoneWatcher(
+    private val client: BridgeClient,
+    private val timeoutMs: Long = WATCH_ANSWER_TIMEOUT_MS,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    var snapshot: WatchSnapshot = WatchSnapshot()
+        private set
+    var state: WatchState = WatchState()
+        private set
+
+    fun restore(snapshot: WatchSnapshot) {
+        this.snapshot = snapshot
+    }
+
+    fun step(
+        sessions: List<WatchSession>,
+        vpnConnected: Boolean,
+        onAnswer: (WatchSession, Message) -> Unit = { _, _ -> },
+        onTimeout: (WatchSession) -> Unit = { _ -> },
+    ): WatchState {
+        val now = clock()
+        val known = sessions.associateBy { it.id }
+        val seen = snapshot.seen.filterKeys { it in known }.toMutableMap()
+        val pendingSince = snapshot.pendingSince.filterKeys { it in known }.toMutableMap()
+        val timedOut = snapshot.timedOut.filter { it in known }.toMutableSet()
+        for (session in sessions) {
+            if (session.id !in seen) seen[session.id] = session.baselineKey()
+        }
+        var reachable = true
+
+        fun checkTimeout(session: WatchSession) {
+            val started = pendingSince[session.id] ?: return
+            if (session.id !in timedOut && now - started >= timeoutMs) {
+                timedOut.add(session.id)
+                onTimeout(session)
+            }
+        }
+
+        fun finishTurn(session: WatchSession) {
+            if (session.id !in pendingSince) return
+            val history = try {
+                client.history(session.id, limit = WATCH_HISTORY_LIMIT)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (failure.isBridgeUnreachable()) {
+                    reachable = false
+                    return
+                }
+                pendingSince.remove(session.id)
+                timedOut.remove(session.id)
+                return
+            }
+            pendingSince.remove(session.id)
+            timedOut.remove(session.id)
+            val answer = history.lastOrNull { it.role == "assistant" && it.text.isNotBlank() }
+                ?: return
+            val key = answer.watchAnswerKey()
+            val previous = seen[session.id]
+            seen[session.id] = key
+            if (previous != key) onAnswer(session, answer)
+        }
+
+        if (vpnConnected) {
+            for (session in sessions) {
+                val result = try {
+                    Result.success(client.pendingTurn(session.id))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    Result.failure(failure)
+                }
+                if (result.isFailure) {
+                    val failure = result.exceptionOrNull()!!
+                    if (failure.isBridgeUnreachable()) {
+                        reachable = false
+                        break
+                    }
+                    finishTurn(session)
+                    if (!reachable) break
+                } else if (result.getOrNull() != null) {
+                    if (session.id !in pendingSince) {
+                        pendingSince[session.id] = now
+                        timedOut.remove(session.id)
+                    }
+                    checkTimeout(session)
+                } else {
+                    finishTurn(session)
+                    if (!reachable) break
+                }
+            }
+        }
+        // A pending answer also times out while the VPN or bridge is unreachable.
+        for (session in sessions) checkTimeout(session)
+
+        snapshot = WatchSnapshot(seen, pendingSince, timedOut)
+        state = WatchState(
+            connection = when {
+                !vpnConnected -> WatchConnection.VPN_OFFLINE
+                !reachable -> WatchConnection.BRIDGE_OFFLINE
+                else -> WatchConnection.WATCHING
+            },
+            sessionCount = sessions.size,
+            pending = pendingSince.keys.toSet(),
+            timedOut = timedOut.toSet(),
+        )
+        return state
+    }
+}

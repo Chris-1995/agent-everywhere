@@ -12,6 +12,7 @@ import androidx.core.app.RemoteInput
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.markdownToPlainText
+import java.security.MessageDigest
 
 const val REPLY_RESULT_KEY = "reply_text"
 const val EXTRA_SESSION_ID = "session_id"
@@ -20,8 +21,54 @@ const val EXTRA_SESSION_KIND = "session_kind"
 const val ACTION_REPLY = "de.hohlbein.agenteverywhere.action.REPLY"
 const val ACTION_MARK_READ = "de.hohlbein.agenteverywhere.action.MARK_READ"
 private const val MESSAGES_CHANNEL_ID = "messages"
+private const val ANSWER_LOG_PREFS = "answer-notifications"
+private const val ANSWER_LOG_KEY = "keys"
+private const val ANSWER_LOG_MAX = 64
+private val answerLogLock = Any()
+private val answerLogFallback = LinkedHashSet<String>()
 
 fun notificationId(sessionId: String): Int = sessionId.hashCode()
+
+private fun answerNotificationKey(sessionId: String, answer: Message): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(
+        "$sessionId\n${answer.role}\n${answer.time}\n${answer.text}".toByteArray(Charsets.UTF_8),
+    )
+    return digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+/** Returns false when this exact answer was already posted on this device. */
+private fun rememberAnswerNotification(context: Context, key: String): Boolean {
+    return synchronized(answerLogLock) {
+        val prefs = runCatching {
+            val app = context.applicationContext ?: context
+            app.getSharedPreferences(ANSWER_LOG_PREFS, Context.MODE_PRIVATE)
+        }.getOrNull()
+        if (prefs == null) {
+            if (key in answerLogFallback) {
+                false
+            } else {
+                answerLogFallback.add(key)
+                while (answerLogFallback.size > ANSWER_LOG_MAX) {
+                    answerLogFallback.remove(answerLogFallback.first())
+                }
+                true
+            }
+        } else {
+            val keys = (prefs.getString(ANSWER_LOG_KEY, "") ?: "")
+                .split('\n')
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            if (key in keys) {
+                false
+            } else {
+                keys.add(key)
+                while (keys.size > ANSWER_LOG_MAX) keys.removeAt(0)
+                prefs.edit().putString(ANSWER_LOG_KEY, keys.joinToString("\n")).apply()
+                true
+            }
+        }
+    }
+}
 
 fun replyRemoteInput(): RemoteInput =
     RemoteInput.Builder(REPLY_RESULT_KEY)
@@ -149,6 +196,7 @@ fun postAnswerNotification(
 ) {
     val manager = NotificationManagerCompat.from(context)
     if (!manager.areNotificationsEnabled()) return
+    if (!rememberAnswerNotification(context, answerNotificationKey(sessionId, answer))) return
     manager.notify(
         notificationId(sessionId),
         buildAnswerNotification(context, sessionId, title, answer, kind),

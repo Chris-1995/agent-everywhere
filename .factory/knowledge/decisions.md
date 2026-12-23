@@ -502,3 +502,13 @@ recognition, no cached answers.
   or decision screen; local removal still never deletes server sessions. Rows stay within
   the host's six-item and text limits, with a search-to-narrow hint when the list is
   truncated.
+
+- Phone foreground bridge watch (#199, 2026-12-23): a persistent foreground service
+  (`PhoneWatchService`, special-use type, low-importance notification with stop action)
+  owns the watch loop in its own scope and partial wake lock, polls `pendingTurn` for the
+  device-local sessions and fetches history only when an observed pending turn ends.
+  Answers are deduped by session/time/text in a durable `postAnswerNotification` ledger so
+  chat, notification reply and service paths never notify twice. Bridge/VPN outages and
+  a pending turn older than 5 minutes are visible states/notifications. Battery exemption
+  is explained in an in-app dialog reached from the sessions header only when not granted;
+  `POST_NOTIFICATIONS` stays requested only when missing.

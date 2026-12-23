@@ -65,6 +65,7 @@ dependencies {
     implementation(compose.ui)
     implementation(compose.animation)
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.core:core:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
