@@ -431,6 +431,21 @@ class CarPageHtmlTest(unittest.TestCase):
         self.assertIn("select", page["fallback"])
         self.assertIn("Full page on the phone", page["phone_hint"] or "Full page on the phone")
 
+    def test_truncated_paragraph_reports_more_text_in_fallback(self):
+        html = "<p>" + ("word " * 100) + "</p>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        text = next(block for block in page["blocks"] if block["type"] == "text")
+        self.assertEqual(len(text["text"]), self.bridge.CAR_PAGE_TEXT_MAX)
+        self.assertTrue(text["text"].endswith("…"))
+        self.assertIn("more text", page["fallback"])
+
+    def test_generated_text_ids_do_not_collide_with_element_ids(self):
+        html = '<h1>Form</h1><input id="text-1" name="note">'
+        page = self.bridge.lavish_html_to_car_page(html)
+        ids = [block["id"] for block in page["blocks"]
+               if block["type"] in ("text", "input")]
+        self.assertEqual(len(ids), len(set(ids)))
+
     def test_apply_interaction_updates_radio_input_and_rejects_unknown(self):
         page = self.bridge.lavish_html_to_car_page(self.HTML)
         updated, prompt, label = self.bridge.apply_car_page_interaction(

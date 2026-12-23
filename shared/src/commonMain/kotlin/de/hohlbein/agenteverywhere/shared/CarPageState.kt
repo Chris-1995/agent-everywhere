@@ -47,6 +47,23 @@ class CarPageState(
         loading = false
     }
 
+    /**
+     * Background reload after an interaction to pick up the agent's page update.
+     * Local form state wins over the unchanged HTML so typing is not lost.
+     */
+    suspend fun refresh(url: String? = null) {
+        if (loading || interacting) return
+        val result = withContext(ioDispatcher) {
+            runCatching { client.carPage(sessionId, url) }
+        }
+        result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        val updated = result.getOrNull() ?: return
+        page = mergeCarPage(page, updated, targetId = "")
+        loaded = true
+        error = null
+        unreachable = false
+    }
+
     suspend fun interact(
         elementId: String,
         action: String,

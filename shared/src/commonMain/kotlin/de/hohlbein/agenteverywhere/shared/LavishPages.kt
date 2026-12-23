@@ -79,17 +79,21 @@ fun messagePageButtons(
         }
     }
 
+    // Pages without an explicit mention go before explicit buttons on the same
+    // message, so the last button stays the page the message names.
+    val fallbackByIndex = mutableMapOf<Int, MutableList<MessagePageButton>>()
     pages.forEach { page ->
         if (page.url in referenced || !isLavishUrl(page.url)) return@forEach
         val index = messages.indexOfFirst { it.role == "assistant" && it.time >= page.updated }
         if (index < 0) return@forEach
         referenced.add(page.url)
-        result[index].add(
+        fallbackByIndex.getOrPut(index) { mutableListOf() }.add(
             MessagePageButton(
                 url = page.url,
                 title = page.title.trim().ifBlank { LAVISH_PAGE_FALLBACK_TITLE },
             ),
         )
     }
+    fallbackByIndex.forEach { (index, buttons) -> result[index].addAll(0, buttons) }
     return result
 }

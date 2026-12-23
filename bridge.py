@@ -1735,18 +1735,23 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
         used_ids.add(candidate)
         return candidate
 
+    def note_unsupported(tag: str):
+        if tag not in unsupported:
+            unsupported.append(tag)
+
     def flush_text():
         if not text_buffer:
             return
-        text = _short_text(" ".join(text_buffer), CAR_PAGE_TEXT_MAX)
+        raw = _clean_text(" ".join(text_buffer))
         text_buffer.clear()
-        if not text:
+        if not raw:
             return
-        counters["text"] += 1
+        if len(raw) > CAR_PAGE_TEXT_MAX:
+            note_unsupported("more text")
         blocks.append({
             "type": "text",
-            "id": f"text-{counters['text']}",
-            "text": text,
+            "id": unique_id("", "text"),
+            "text": _short_text(raw, CAR_PAGE_TEXT_MAX),
         })
 
     def add_buttons(label: str, element_id: str, enabled: bool = True,
@@ -1858,10 +1863,6 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
         add_buttons(label, element_id, "disabled" not in node.attrs,
                     _control_context(node), selector_for(node))
 
-    def note_unsupported(tag: str):
-        if tag not in unsupported:
-            unsupported.append(tag)
-
     def walk(node):
         if isinstance(node, str):
             text_buffer.append(node)
@@ -1875,13 +1876,15 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
             return
         if tag in _HTML_HEADINGS:
             flush_text()
-            text = _short_text(_raw_text(node), CAR_PAGE_TEXT_MAX)
-            if text:
-                counters["text"] += 1
+            raw = _raw_text(node)
+            short = _short_text(raw, CAR_PAGE_TEXT_MAX)
+            if short:
+                if len(raw) > CAR_PAGE_TEXT_MAX:
+                    note_unsupported("more text")
                 blocks.append({
                     "type": "text",
-                    "id": f"text-{counters['text']}",
-                    "text": text,
+                    "id": unique_id("", "text"),
+                    "text": short,
                     "heading": _HTML_HEADINGS[tag],
                 })
             return
@@ -1953,23 +1956,9 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
             return
         if tag in _HTML_BLOCK:
             flush_text()
-            # A paragraph-like block keeps its own text in one piece; containers
-            # walk children so headings, controls and nested blocks stay in order.
-            has_block_children = any(
-                isinstance(child, _HtmlNode)
-                and (child.tag in _HTML_BLOCK or child.tag in _HTML_HEADINGS
-                     or child.tag in _HTML_CONTROL or child.tag in _HTML_UNSUPPORTED
-                     or child.tag in ("ul", "ol"))
-                for child in node.children
-            )
-            if not has_block_children:
-                for child in node.children:
-                    walk(child)
-                flush_text()
-            else:
-                for child in node.children:
-                    walk(child)
-                flush_text()
+            for child in node.children:
+                walk(child)
+            flush_text()
             return
         # Inline wrappers: buffer their text but still traverse nested controls.
         for child in node.children:

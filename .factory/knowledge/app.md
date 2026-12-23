@@ -1026,7 +1026,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   enables as soon as speech recognition fills the field. It uses `SearchTemplate` with
   `setShowKeyboardByDefault(false)` so the host speech-to-text input is primary and the
   keyboard stays optional when parked; after submit it pops back and `CarPageScreen`
-  skips the one immediate ON_START reload so the just-submitted value stays visible.
+  schedules a bounded background reload (`CarPageState.refresh`, 1.5 s and 4 s) merging
+  local form state over the fresh HTML so the submitted value stays visible and agent
+  page updates arrive. `CarPageScreen` also schedules that refresh after radio/button
+  interactions. `bridge.py` allocates text block ids through `unique_id` (no collision
+  with `<input id="text-N">`), and a text block or heading cut at
+  `CAR_PAGE_TEXT_MAX = 240` records `more text` in the fallback so the car shows the
+  phone hint. Unreferenced session pages attach before explicit page buttons on the
+  same assistant message, so `latestPageButton` picks the page the message names.
   `ChatTemplate` has an `Open Lavish page` row when the session has a page
   (`pageTitle` parameter), pushing `CarPageScreen`. Tests:
   `commonTest/CarPageStateTest.kt`, `car/CarPageTemplateTest.kt`,

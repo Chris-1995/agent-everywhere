@@ -23,15 +23,19 @@ import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import java.net.URL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val IMAGE_CONCURRENCY = 4
+// Bounded follow-up loads after an interaction; the agent updates asynchronously.
+private val CAR_PAGE_REFRESH_DELAYS_MS = listOf(1_500L, 4_000L)
 
 class CarPageScreen(
     carContext: CarContext,
@@ -45,6 +49,7 @@ class CarPageScreen(
     private var loadGeneration = 0
     private var started = false
     private var skipResumeLoad = false
+    private var refreshJob: Job? = null
     private var imageIcons: Map<String, CarIcon> = emptyMap()
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
@@ -62,8 +67,9 @@ class CarPageScreen(
                             !started -> started = true
                             skipResumeLoad -> {
                                 // The input screen already merged the submitted value into
-                                // the shared state; keep it instead of reloading old HTML.
+                                // the shared state; keep it and fetch any agent update.
                                 skipResumeLoad = false
+                                scheduleRefresh()
                                 invalidate()
                             }
                             else -> loadPage()
@@ -145,15 +151,32 @@ class CarPageScreen(
         }.getOrNull()
     }
 
+    private fun scheduleRefresh() {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            for (delayMs in CAR_PAGE_REFRESH_DELAYS_MS) {
+                delay(delayMs)
+                state.refresh(pageUrl)
+                invalidate()
+                val page = state.page ?: continue
+                imageIcons = loadImages(page)
+                invalidate()
+            }
+        }
+    }
+
     private fun interact(elementId: String, action: String, value: String? = null) {
+        refreshJob?.cancel()
         scope.launch {
-            state.interact(elementId, action, value, pageUrl)
+            val ok = state.interact(elementId, action, value, pageUrl)
             invalidate()
+            if (ok) scheduleRefresh()
         }
     }
 
     private fun openInput(input: CarPageBlock.Input) {
         skipResumeLoad = true
+        refreshJob?.cancel()
         screenManager.push(
             CarPageInputScreen(
                 carContext = carContext,
@@ -164,6 +187,7 @@ class CarPageScreen(
                     scope.launch {
                         imageIcons = loadImages(page)
                         invalidate()
+                        scheduleRefresh()
                     }
                 },
             ),

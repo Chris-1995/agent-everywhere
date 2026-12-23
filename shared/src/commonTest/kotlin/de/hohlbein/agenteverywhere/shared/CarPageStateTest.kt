@@ -260,6 +260,36 @@ class CarPageStateTest {
     }
 
     @Test
+    fun refreshKeepsLocalFormStateAndTakesAgentBlocks() = runBlocking {
+        val fresh = testPage.copy(
+            blocks = testPage.blocks + CarPageBlock.Text("text-2", "Updated from agent"),
+        )
+        val client = CarPageFakeClient(
+            pageResult = { fresh },
+            interactionResult = { elementId, _, value, _ ->
+                testPage.copy(
+                    blocks = testPage.blocks.map { block ->
+                        if (block is CarPageBlock.Input && block.id == elementId) {
+                            block.copy(value = value.orEmpty())
+                        } else {
+                            block
+                        }
+                    },
+                )
+            },
+        )
+        val state = CarPageState(client, "ses_x")
+        state.load()
+        assertTrue(state.interact("note", "input", "local text", testPage.url))
+
+        state.refresh(testPage.url)
+
+        val page = state.page!!
+        assertEquals("local text", page.blocks.filterIsInstance<CarPageBlock.Input>().single().value)
+        assertTrue(page.blocks.any { it is CarPageBlock.Text && it.text == "Updated from agent" })
+    }
+
+    @Test
     fun fallbackTextJoinsTheSummaryAndPhoneHint() {
         assertEquals(
             "Not shown here: table. Full page on the phone",
