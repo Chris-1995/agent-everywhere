@@ -194,7 +194,12 @@ class ChatHistoryTemplateTest {
     fun partialWindowAdvancesByShownRowsInsteadOfSlotCount() {
         val loaded = (21..122).map { Message("user", "message $it", it * 1000L) }
         val older = (1..20).map { Message("user", "message $it", it * 1000L) }
-        val partial = buildChatHistoryTemplate("Nightly run", loaded, skipped = 100)
+        val partial = buildChatHistoryTemplate(
+            "Nightly run",
+            loaded,
+            hasMoreOlder = true,
+            skipped = 100,
+        )
         assertEquals(listOf("message 22", "message 21"), historyMessageTexts(partial))
         assertEquals(HISTORY_LOAD_OLDER_TITLE, chatHistoryRows(partial).first().title.toString())
 
