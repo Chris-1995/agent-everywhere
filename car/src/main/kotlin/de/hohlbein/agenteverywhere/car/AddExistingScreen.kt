@@ -42,7 +42,7 @@ class AddExistingScreen(
             val state = flow.state
             if (shouldReloadOnVpnReconnect(
                     connected,
-                    loaded = state.loaded && state.error == null,
+                    loaded = state.loading || (state.loaded && state.error == null),
                     unreachable = state.unreachable,
                 )
             ) {
