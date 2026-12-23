@@ -34,45 +34,103 @@ internal data class HistoryWindow(
     /** Newest messages first, limited to the host list window. */
     val messages: List<Message>,
     val hasOlderLoaded: Boolean,
+    /** Stable key of the oldest message in this window, used as the next page boundary. */
+    val oldestKey: String? = null,
 )
 
 /** Messages that render as a non-empty history row; Markdown-only text is skipped. */
 internal fun historyVisibleMessages(messages: List<Message>): List<Message> =
     messages.filter { markdownToPlainText(it.text).isNotBlank() }
 
+private fun historyMessageBaseKey(message: Message): String =
+    "${message.role}|${message.time}|${message.text.hashCode()}"
+
+/**
+ * Stable keys for visible messages in oldest-first order. The occurrence suffix
+ * separates repeated role/time/text turns and is counted from the oldest side, so
+ * prepending an older page leaves existing keys stable.
+ */
+internal fun historyMessageKeys(visible: List<Message>): List<String> {
+    val seen = mutableMapOf<String, Int>()
+    return visible.map { message ->
+        val base = historyMessageBaseKey(message)
+        val occurrence = seen[base] ?: 0
+        seen[base] = occurrence + 1
+        if (occurrence == 0) base else "$base#$occurrence"
+    }
+}
+
+/**
+ * Window ending just before [olderThan] (exclusive), newest first. A null or unknown
+ * boundary means the newest window. Anchoring to the oldest displayed message keeps
+ * new messages at the newest end from shifting the next older page into duplicates.
+ */
 internal fun historyWindow(
     messages: List<Message>,
-    skipped: Int,
+    olderThan: String? = null,
     slots: Int,
 ): HistoryWindow {
     val visible = historyVisibleMessages(messages)
     if (visible.isEmpty() || slots <= 0) return HistoryWindow(emptyList(), false)
-    val safeSkipped = skipped.coerceIn(0, (visible.size - 1).coerceAtLeast(0))
-    val windowLength = minOf(slots, visible.size - safeSkipped)
-    val start = visible.size - safeSkipped - windowLength
+    val keys = historyMessageKeys(visible)
+    val anchorIndex = olderThan?.let { keys.indexOf(it) } ?: -1
+    val end = if (olderThan != null && anchorIndex >= 0) anchorIndex else visible.size
+    val start = (end - slots).coerceAtLeast(0)
+    if (end <= start) return HistoryWindow(emptyList(), false)
     return HistoryWindow(
-        messages = visible.subList(start, start + windowLength).reversed(),
+        messages = visible.subList(start, end).reversed(),
         hasOlderLoaded = start > 0,
+        oldestKey = keys[start],
     )
 }
 
+internal data class HistoryOlderStep(
+    /** Key of the oldest shown message; the next window holds messages older than it. */
+    val boundary: String,
+    /** True when messages older than [boundary] are already loaded in the shared state. */
+    val hasOlderLoaded: Boolean,
+)
+
 /**
- * Moves the window one page back after a load-older attempt. Prepending older
- * messages leaves the skip count relative to the newest end unchanged; adding the
- * window length that was actually shown ([shownLength], captured before the fetch)
- * lands exactly on the previous window. Using the pre-fetch length keeps a partial
- * window or a status row changing the slot count during the fetch from skipping
- * messages.
+ * Paging state for the history screen anchored to the oldest displayed message.
+ * [window] records what was last rendered and [nextOlderStep] derives the next
+ * boundary from that anchor, so messages arriving at the newest end cannot shift
+ * the older page into an already shown message.
  */
-internal fun historySkippedAfterLoadOlder(
-    messageCount: Int,
-    skipped: Int,
-    shownLength: Int,
-): Int {
-    if (messageCount <= 0 || shownLength <= 0) return skipped
-    val safeSkipped = skipped.coerceAtLeast(0)
-    val advanced = safeSkipped + shownLength
-    return if (advanced >= messageCount) safeSkipped else advanced
+internal class HistoryPaging {
+    private var boundary: String? = null
+    private var shownOldest: String? = null
+
+    val olderThan: String? get() = boundary
+
+    fun window(messages: List<Message>, slots: Int): HistoryWindow {
+        val keys = historyMessageKeys(historyVisibleMessages(messages))
+        val boundaryIndex = boundary?.let { keys.indexOf(it) } ?: -1
+        if (boundary != null && boundaryIndex <= 0) boundary = null
+        val window = historyWindow(messages, boundary, slots)
+        shownOldest = window.oldestKey
+        return window
+    }
+
+    fun nextOlderStep(messages: List<Message>, slots: Int): HistoryOlderStep? {
+        val visible = historyVisibleMessages(messages)
+        if (visible.isEmpty() || slots <= 0) return null
+        val keys = historyMessageKeys(visible)
+        val target = shownOldest?.takeIf { it in keys }
+            ?: historyWindow(messages, boundary, slots).oldestKey
+            ?: return null
+        val index = keys.indexOf(target)
+        if (index < 0) return null
+        return HistoryOlderStep(target, hasOlderLoaded = index > 0)
+    }
+
+    /** Advances to [target] only when the loaded history has messages older than it. */
+    fun advanceTo(messages: List<Message>, target: String): Boolean {
+        val keys = historyMessageKeys(historyVisibleMessages(messages))
+        if (keys.indexOf(target) <= 0) return false
+        boundary = target
+        return true
+    }
 }
 
 fun buildChatHistoryTemplate(
@@ -87,7 +145,7 @@ fun buildChatHistoryTemplate(
     status: ConnectionStatus = ConnectionStatus(),
     context: Context? = null,
     listLimit: Int = HISTORY_FALLBACK_ROW_LIMIT,
-    skipped: Int = 0,
+    olderThan: String? = null,
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
@@ -104,7 +162,7 @@ fun buildChatHistoryTemplate(
             list.addItem(row.build())
         } else {
             val slots = historyMessageSlots(limit, offlineRows.size)
-            val window = historyWindow(messages, skipped, slots)
+            val window = historyWindow(messages, olderThan, slots)
             val hasOlder = hasMoreOlder || window.hasOlderLoaded
             list.addItem(
                 if (hasOlder) {

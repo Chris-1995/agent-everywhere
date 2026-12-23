@@ -26,7 +26,8 @@ class ChatHistoryScreen(
     private val state: ChatState,
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var skipped = 0
+    private val paging = HistoryPaging()
+    private val onStateChanged: () -> Unit = { invalidate() }
     private val contentLimit by lazy {
         val hostLimit = runCatching {
             carContext.getCarService(ConstraintManager::class.java)
@@ -37,9 +38,11 @@ class ChatHistoryScreen(
     private val vpn = VpnWatcher(carContext) { invalidate() }
 
     init {
+        state.addOnChangeListener(onStateChanged)
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 if (event == Lifecycle.Event.ON_DESTROY) {
+                    state.removeOnChangeListener(onStateChanged)
                     vpn.stop()
                     scope.cancel()
                 }
@@ -60,23 +63,18 @@ class ChatHistoryScreen(
     private fun messageSlots(): Int =
         historyMessageSlots(contentLimit, statusRows(currentStatus()).size)
 
-    private fun visibleCount(): Int =
-        historyVisibleMessages(state.messages.orEmpty()).size
-
     private fun loadOlder() {
         if (state.loadingOlder || state.messages == null) return
-        val window = historyWindow(state.messages.orEmpty(), skipped, messageSlots())
-        val shownLength = window.messages.size
-        if (shownLength <= 0) return
-        val hasOlderLoaded = window.hasOlderLoaded
-        if (!hasOlderLoaded && !state.hasMoreOlder) return
-        val before = visibleCount()
+        val messages = state.messages.orEmpty()
+        val step = paging.nextOlderStep(messages, messageSlots()) ?: return
+        if (!step.hasOlderLoaded && !state.hasMoreOlder) return
+        if (step.hasOlderLoaded) {
+            if (paging.advanceTo(messages, step.boundary)) invalidate()
+            return
+        }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (!hasOlderLoaded) state.loadOlder()
-            val after = visibleCount()
-            if (hasOlderLoaded || after > before) {
-                skipped = historySkippedAfterLoadOlder(after, skipped, shownLength)
-            }
+            val loaded = state.loadOlder()
+            if (loaded) paging.advanceTo(state.messages.orEmpty(), step.boundary)
             invalidate()
         }
         invalidate()
@@ -84,10 +82,15 @@ class ChatHistoryScreen(
 
     override fun onGetTemplate(): Template {
         val status = currentStatus()
+        val messages = state.messages.orEmpty()
+        val loading = state.messages == null || state.reloading
+        if (!loading) {
+            paging.window(messages, historyMessageSlots(contentLimit, statusRows(status).size))
+        }
         return buildChatHistoryTemplate(
             title = session.title,
-            messages = state.messages.orEmpty(),
-            loading = state.messages == null || state.reloading,
+            messages = messages,
+            loading = loading,
             loadingOlder = state.loadingOlder,
             hasMoreOlder = state.hasMoreOlder,
             error = state.error,
@@ -96,7 +99,7 @@ class ChatHistoryScreen(
             status = status,
             context = carContext,
             listLimit = contentLimit,
-            skipped = skipped,
+            olderThan = paging.olderThan,
         )
     }
 }

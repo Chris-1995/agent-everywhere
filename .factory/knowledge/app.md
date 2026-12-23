@@ -411,15 +411,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
   fetching, titles/count unchanged) that calls `ChatState.loadOlder()` through the
   bridge `?before=` cursor when the window reaches the oldest loaded message, or advances
   locally through already loaded older messages without a bridge call, and moves the
-  window back one page (`skipped` count from the newest end, no duplicates; the skip
-  advances by the window length shown before the fetch so a partial window or a status
-  row changing the slot count does not skip messages;
-  `historySkippedAfterLoadOlder`/`historyWindow`/`historyVisibleMessages` are pure and
-  unit-tested). Messages whose `markdownToPlainText` is blank are filtered out of the
-  history window instead of rendering raw Markdown. `Start of session` replaces the top row once no older page remains; an
-  error is attached as secondary text on the top row to keep row titles/count stable,
-  status rows count against the same limit, and empty history shows `No messages yet`.
-  `ChatScreen` and `ChatHistoryScreen` keep the list visible while `loadingOlder`.
+  window back one page. Paging is anchored to the oldest displayed message key
+  (`HistoryPaging`: `historyMessageKeys` = role/time/text hash plus occurrence counted
+  from the oldest side, `historyWindow` takes messages strictly older than the boundary)
+  instead of a skip count from the newest end, so a new message arriving at the newest
+  end between Load older taps cannot shift the next window into a duplicate, and a
+  partial window or a status row changing the slot count keeps the same boundary. The
+  screen records the oldest rendered key and `nextOlderStep`/`advanceTo` only move the
+  boundary when older messages exist; `historyWindow`/`historyVisibleMessages` and
+  `HistoryPaging` are pure and unit-tested. Messages whose `markdownToPlainText` is
+  blank are filtered out of the history window instead of rendering raw Markdown.
+  `Start of session` replaces the top row once no older page remains; an error is
+  attached as secondary text on the top row to keep row titles/count stable, status rows
+  count against the same limit, and empty history shows `No messages yet`. `ChatScreen`
+  and `ChatHistoryScreen` keep the list visible while `loadingOlder`. `ChatState` has
+  `addOnChangeListener`/`removeOnChangeListener` (notified on load start/finish, send
+  updates, older-page loading and pending changes); `ChatHistoryScreen` subscribes and
+  invalidates on shared-state changes plus removes the listener on destroy, so a reload
+  triggered by `ChatScreen` updates an open history screen.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.

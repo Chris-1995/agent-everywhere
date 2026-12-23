@@ -100,21 +100,21 @@ class ChatHistoryTemplateTest {
     }
 
     @Test
-    fun skippedStateReplacesTheWindowWithoutDuplicatesUntilStartOfSession() {
+    fun anchoredStateReplacesTheWindowWithoutDuplicatesUntilStartOfSession() {
         val messages = (1..12).map { Message("user", "message $it", it * 1000L) }
         val slots = historyMessageSlots(listLimit = 6, statusCount = 0)
         assertEquals(5, slots)
 
-        val newest = buildChatHistoryTemplate("Nightly run", messages, skipped = 0)
+        val newest = buildChatHistoryTemplate("Nightly run", messages)
         assertEquals(
             listOf("message 12", "message 11", "message 10", "message 9", "message 8"),
             historyMessageTexts(newest),
         )
         assertEquals(HISTORY_LOAD_OLDER_TITLE, chatHistoryRows(newest).first().title.toString())
+        val firstBoundary = historyWindow(messages, null, slots).oldestKey
+        assertNotNull(firstBoundary)
 
-        val nextSkip = historySkippedAfterLoadOlder(messages.size, skipped = 0, shownLength = 5)
-        assertEquals(5, nextSkip)
-        val older = buildChatHistoryTemplate("Nightly run", messages, skipped = nextSkip)
+        val older = buildChatHistoryTemplate("Nightly run", messages, olderThan = firstBoundary)
         val olderTexts = historyMessageTexts(older)
         assertEquals(
             listOf("message 7", "message 6", "message 5", "message 4", "message 3"),
@@ -122,19 +122,14 @@ class ChatHistoryTemplateTest {
         )
         assertTrue(olderTexts.intersect(historyMessageTexts(newest)).isEmpty())
         assertEquals(HISTORY_LOAD_OLDER_TITLE, chatHistoryRows(older).first().title.toString())
+        val nextBoundary = historyWindow(messages, firstBoundary, slots).oldestKey
+        assertNotNull(nextBoundary)
 
-        val lastSkip =
-            historySkippedAfterLoadOlder(messages.size, skipped = nextSkip, shownLength = 5)
-        assertEquals(10, lastSkip)
-        val start = buildChatHistoryTemplate("Nightly run", messages, skipped = lastSkip)
+        val start = buildChatHistoryTemplate("Nightly run", messages, olderThan = nextBoundary)
         assertEquals(listOf("message 2", "message 1"), historyMessageTexts(start))
         val startRows = chatHistoryRows(start)
         assertEquals(HISTORY_START_OF_SESSION_TITLE, startRows.first().title.toString())
         assertNull(startRows.first().onClickDelegate)
-        assertEquals(
-            lastSkip,
-            historySkippedAfterLoadOlder(messages.size, skipped = lastSkip, shownLength = 2),
-        )
     }
 
     @Test
@@ -148,14 +143,14 @@ class ChatHistoryTemplateTest {
             listOf("message 10", "message 9", "message 8", "message 7", "message 6"),
             historyMessageTexts(before),
         )
+        val boundary = historyWindow(old, null, slots).oldestKey
+        assertNotNull(boundary)
 
-        val skipped =
-            historySkippedAfterLoadOlder(combined.size, skipped = 0, shownLength = slots)
         val after = buildChatHistoryTemplate(
             title = "Nightly run",
             messages = combined,
             hasMoreOlder = false,
-            skipped = skipped,
+            olderThan = boundary,
         )
         assertEquals(
             listOf("message 5", "message 4", "message 3", "message 2", "message 1"),
@@ -164,6 +159,53 @@ class ChatHistoryTemplateTest {
         assertEquals(
             HISTORY_START_OF_SESSION_TITLE,
             chatHistoryRows(after).first().title.toString(),
+        )
+    }
+
+    @Test
+    fun newestMessagesArrivingBetweenLoadOlderTapsDoNotDuplicateRows() {
+        val firstTen = (1..10).map { Message("user", "message $it", it * 1000L) }
+        val slots = historyMessageSlots(listLimit = 6, statusCount = 0)
+        val paging = HistoryPaging()
+
+        val firstWindow = paging.window(firstTen, slots)
+        assertEquals(
+            listOf("message 10", "message 9", "message 8", "message 7", "message 6"),
+            firstWindow.messages.map { it.text },
+        )
+
+        // A turn arrives at the newest end before Load older is tapped (the rendered
+        // template may even be stale). The boundary stays the oldest shown message.
+        val grown = firstTen + Message("assistant", "message 11", 11_000L)
+        val step = paging.nextOlderStep(grown, slots)
+        assertNotNull(step)
+        assertTrue(step.hasOlderLoaded)
+        assertEquals(
+            historyMessageKeys(historyVisibleMessages(firstTen))[5],
+            step.boundary,
+        )
+        assertTrue(paging.advanceTo(grown, step.boundary))
+        val olderWindow = paging.window(grown, slots)
+        assertEquals(
+            listOf("message 5", "message 4", "message 3", "message 2", "message 1"),
+            olderWindow.messages.map { it.text },
+        )
+        val firstTexts = firstWindow.messages.map { it.text }
+        assertTrue(olderWindow.messages.none { it.text in firstTexts })
+
+        // Another newest-end message while paged back leaves that window intact.
+        val grownAgain = grown + Message("user", "message 12", 12_000L)
+        val stillOlder = paging.window(grownAgain, slots)
+        assertEquals(
+            listOf("message 5", "message 4", "message 3", "message 2", "message 1"),
+            stillOlder.messages.map { it.text },
+        )
+        val lastStep = paging.nextOlderStep(grownAgain, slots)
+        assertNotNull(lastStep)
+        assertFalse(lastStep.hasOlderLoaded)
+        assertEquals(
+            historyMessageKeys(historyVisibleMessages(grownAgain))[0],
+            lastStep.boundary,
         )
     }
 
@@ -191,23 +233,28 @@ class ChatHistoryTemplateTest {
     }
 
     @Test
-    fun partialWindowAdvancesByShownRowsInsteadOfSlotCount() {
+    fun partialWindowAdvancesToTheMessageBeforeTheShownWindow() {
         val loaded = (21..122).map { Message("user", "message $it", it * 1000L) }
         val older = (1..20).map { Message("user", "message $it", it * 1000L) }
+        val slots = historyMessageSlots(6, 0)
+        val partialBoundary = historyMessageKeys(loaded)[2]
         val partial = buildChatHistoryTemplate(
             "Nightly run",
             loaded,
             hasMoreOlder = true,
-            skipped = 100,
+            olderThan = partialBoundary,
         )
         assertEquals(listOf("message 22", "message 21"), historyMessageTexts(partial))
         assertEquals(HISTORY_LOAD_OLDER_TITLE, chatHistoryRows(partial).first().title.toString())
+        val shownBoundary = historyWindow(loaded, partialBoundary, slots).oldestKey
+        assertNotNull(shownBoundary)
 
-        val shownLength = historyMessageTexts(partial).size
         val combined = older + loaded
-        val nextSkip = historySkippedAfterLoadOlder(combined.size, 100, shownLength)
-        assertEquals(102, nextSkip)
-        val olderPage = buildChatHistoryTemplate("Nightly run", combined, skipped = nextSkip)
+        val olderPage = buildChatHistoryTemplate(
+            "Nightly run",
+            combined,
+            olderThan = shownBoundary,
+        )
         assertEquals(
             listOf("message 20", "message 19", "message 18", "message 17", "message 16"),
             historyMessageTexts(olderPage),
@@ -215,7 +262,7 @@ class ChatHistoryTemplateTest {
     }
 
     @Test
-    fun changedStatusRowCountDuringFetchDoesNotSkipMessages() {
+    fun changedStatusRowCountDuringFetchKeepsTheAnchoredWindow() {
         val loaded = (21..40).map { Message("user", "message $it", it * 1000L) }
         val older = (1..20).map { Message("user", "message $it", it * 1000L) }
         val offlineSlots = historyMessageSlots(6, statusCount = 1)
@@ -225,13 +272,12 @@ class ChatHistoryTemplateTest {
             status = ConnectionStatus(BridgeStatus.OFFLINE),
         )
         assertEquals(offlineSlots, chatHistoryRows(offline).size - 2)
-        val shownLength = historyMessageTexts(offline).size
-        assertEquals(4, shownLength)
+        assertEquals(4, historyMessageTexts(offline).size)
+        val boundary = historyWindow(loaded, null, offlineSlots).oldestKey
+        assertNotNull(boundary)
 
         val combined = older + loaded
-        val nextSkip = historySkippedAfterLoadOlder(combined.size, 0, shownLength)
-        assertEquals(4, nextSkip)
-        val online = buildChatHistoryTemplate("Nightly run", combined, skipped = nextSkip)
+        val online = buildChatHistoryTemplate("Nightly run", combined, olderThan = boundary)
         assertEquals(
             listOf("message 36", "message 35", "message 34", "message 33", "message 32"),
             historyMessageTexts(online),

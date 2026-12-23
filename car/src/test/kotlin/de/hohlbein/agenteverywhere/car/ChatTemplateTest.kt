@@ -261,7 +261,11 @@ class ChatTemplateTest {
         }
         assertEquals(listOf("turn 150", "turn 149", "turn 148", "turn 147", "turn 146"), messageTexts)
 
-        val firstPage = buildChatHistoryTemplate("Nightly run", messages, skipped = 145)
+        val firstPage = buildChatHistoryTemplate(
+            "Nightly run",
+            messages,
+            olderThan = historyMessageKeys(messages)[5],
+        )
         val firstRows = firstPage.singleList!!.items.filterIsInstance<Row>()
         assertEquals(HISTORY_START_OF_SESSION_TITLE, firstRows.first().title.toString())
         val firstTexts = firstRows.mapNotNull { row ->
