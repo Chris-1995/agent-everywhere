@@ -515,4 +515,7 @@ recognition, no cached answers.
   second while a turn runs, Edit cancels the inbox item and puts its text back into the
   composer, Cancel deletes it (`DELETE /sessions/<id>/inbox/<item>`). Because the list
   lives in opencode, leaving the chat and coming back shows the same pending messages.
-  The optimistic bubble and its states are #202.
+  Pending rows carry only the user text (context card stripped, non-user inbox entries
+  skipped), and a replaced finished turn stays pollable for an hour so a send accepted
+  during a burst is not failed by a 404 from the turn poll. The optimistic bubble and
+  its states are #202.

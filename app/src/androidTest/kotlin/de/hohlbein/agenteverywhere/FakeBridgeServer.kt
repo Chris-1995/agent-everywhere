@@ -105,6 +105,9 @@ internal class FakeBridgeServer {
     @Volatile private var running = true
     @Volatile var sayGate: CountDownLatch? = null
     @Volatile var sayGateTimeoutSeconds: Long = 15
+    // Keeps a blocked send's inbox item after the gate so a test can exercise
+    // the pending list without racing the gate timeout.
+    @Volatile var keepInboxAfterSay = false
     @Volatile var deleteGate: CountDownLatch? = null
     @Volatile var sessionListGate: CountDownLatch? = null
     @Volatile var historyGate: CountDownLatch? = null
@@ -498,7 +501,9 @@ internal class FakeBridgeServer {
         try {
             sayGate?.await(sayGateTimeoutSeconds, TimeUnit.SECONDS)
         } finally {
-            synchronized(this) { inboxItems[sessionId]?.removeAll { it.id == item.id } }
+            if (!keepInboxAfterSay) {
+                synchronized(this) { inboxItems[sessionId]?.removeAll { it.id == item.id } }
+            }
         }
         sayFailureStatus?.let { failure ->
             sayFailureStatus = null

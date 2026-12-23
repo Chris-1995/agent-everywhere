@@ -336,14 +336,20 @@ class ChatState(
         this is BridgeResponseException && status == 409
 
     /**
-     * Appends sent messages, dropping only exact repeats: several sends can return
-     * the same combined turn, while distinct turns may reuse a timestamp.
+     * Appends sent messages, keeping exact repeats only once: several sends can
+     * return the same combined turn, while distinct turns may reuse a timestamp.
+     * A repeat moves to its newest position so an answer stays after the last
+     * user message that belongs to it.
      */
     private fun appendSent(known: List<Message>, sent: List<Message>): List<Message> {
-        val existing = known.map { Triple(it.role, it.time, it.text) }.toMutableSet()
-        return known + sent.filter {
-            it.text.isNotBlank() && existing.add(Triple(it.role, it.time, it.text))
+        var result = known
+        for (message in sent) {
+            if (message.text.isBlank()) continue
+            result = result.filterNot {
+                it.role == message.role && it.time == message.time && it.text == message.text
+            } + message
         }
+        return result
     }
 
     private suspend fun postMessage(text: String, onChanged: () -> Unit): Result<Reply> =

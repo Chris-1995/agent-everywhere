@@ -25,7 +25,8 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `add_existing_row_<id>`, `add_existing_loading`, `add_existing_loading_more`,
   `add_existing_empty`, `add_existing_error`,
   `status_bridge`, `status_vpn`,
-  `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `message_page_<url>`,
+  `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `chat_pending`,
+  `pending_row_<id>`, `pending_edit_<id>`, `pending_cancel_<id>`, `message_page_<url>`,
   `page_overlay`, `page_close`, `page_loading`, `page_error`, `page_retry`,
   `markdown_code`, `markdown_table`,
   `link_chooser`, `link_chooser_browser`, `link_chooser_in_app`, `decision_back`,
@@ -63,6 +64,7 @@ Cases in `PhoneE2ETest`:
 | `markdown_rendersFormatted_inPreviewAndChat` | Markdown headings, lists, quotes, fenced code with Copy, a wrapping horizontally scrolling table and links render formatted in the list preview and chat; tapping a link opens the chooser and "Open in app" opens the in-app page overlay |
 | `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows the `Denkt nach…` thinking state and then clears the activity box; an HTTP 503 restores the failed draft and shows the error |
 | `chat_streamsPartialAnswer_beforeTurnEnds` | Pending turn shows the growing partial text, then the final answer replaces it once with the user message and no duplicate preview |
+| `chat_sendsWhileTurnRuns_andPendingListKeepsEditAndCancel` | Five sends stay in flight while the composer stays enabled and no 409 row appears; the pending list shows each inbox item, Cancel drops a row, Edit drops a row and restores its text, and leaving the chat and coming back keeps the remaining list |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `removeFromList_asksFirst_andRemovesOnlyLocalEntry` | Open the Remove from list dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only the local entry, server session stays, no DELETE request) |
 | `removedSessionStaysGoneAfterReload_andServerKeepsIt` | Confirm local removal, return from a chat to reload the list while the server still lists the session: the row stays gone, the server keeps it and no DELETE is sent |

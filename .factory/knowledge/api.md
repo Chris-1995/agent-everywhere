@@ -157,7 +157,11 @@ Existing routes:
   (`delivery: "steer"` by default); the bridge keeps its one turn and answers 202 with
   that turn, so every client polls the same run to its end. Only a prompt that waits
   more than `TURN_LOCK_WAIT` (10 s) for the turn lock gets 409 with `{"accepted": false,
-  "error": "a turn is already running in this session"}`. The answer is anchored on the returned
+  "error": "a turn is already running in this session"}`. A replaced turn stays readable
+  for its pollers: `set_turn` archives the previous turn under
+  `turns/archive/<session>/<turn id>.json` and `GET .../turn?turn=<id>` serves it for
+  `TURN_ARCHIVE_TTL` (1 h) after a newer turn took over, so a send accepted with 202 is
+  not lost to a 404 when another prompt starts meanwhile. The answer is anchored on the returned
   user message `id` (falling back to the start time, never the whole history). Client
   disconnects during a response are swallowed (`BrokenPipeError`, `ConnectionResetError`),
   and the server `handle_error` ignores them instead of printing a traceback.
@@ -232,7 +236,9 @@ Existing routes:
   send on a session shares the same turn lock. The answer is anchored on the prompt
   response's user message id (falling back to the start time, never the whole history).
 - `GET /sessions/<id>/inbox` mirrors opencode's undelivered prompts as
-  `{"items": [{"id", "text", "delivery"}]}` (from `/api/session/<id>/inbox`);
+  `{"items": [{"id", "text", "delivery"}]}` (from `/api/session/<id>/inbox`); only
+  user entries with text are listed (synthetic, compaction and move entries are
+  skipped) and the internal `[context card ...]` prefix is stripped from the text.
   `DELETE /sessions/<id>/inbox/<item>` cancels one and returns `{"cancelled": true}`.
   Both pass opencode's status through on failure.
 - Card writes and channel meta writes are atomic (temp file + `os.replace`); card read,

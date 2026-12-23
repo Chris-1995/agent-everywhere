@@ -853,6 +853,14 @@ class BridgeHttpTest(unittest.TestCase):
                 {"id": "msg_2", "type": "user", "payload": {"text": "two"},
                  "delivery": "queue"},
                 {"type": "user"},
+                # Synthetic, compaction and move entries are not user prompts.
+                {"id": "msg_3", "type": "synthetic",
+                 "payload": {"text": "compacted summary"}},
+                {"id": "msg_4", "type": "compaction"},
+                # The internal context card never reaches the pending list.
+                {"id": "msg_5", "type": "user",
+                 "payload": {"text": "[context card channel: phone | rules: keep it short]"
+                                     "\n\nreal prompt"}},
             ]}
 
         with unittest.mock.patch.object(self.bridge, "_api", side_effect=fake_api):
@@ -862,6 +870,7 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body, {"items": [
             {"id": "msg_1", "text": "one", "delivery": "steer"},
             {"id": "msg_2", "text": "two", "delivery": "queue"},
+            {"id": "msg_5", "text": "real prompt", "delivery": "steer"},
         ]})
         self.assertEqual(calls, [("GET", "/api/session/ses_x/inbox")])
 
@@ -1125,6 +1134,31 @@ class BridgeHttpTest(unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(code, 200)
         self.assertEqual(done["answer"], "Recovered")
+
+    def test_finished_turn_stays_pollable_after_a_newer_turn_starts(self):
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_1",
+            "state": "done",
+            "created": 1,
+            "user": {"text": "first", "time": 1000},
+            "answer": "first answer",
+            "time": 2000,
+        })
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_2",
+            "state": "pending",
+            "created": 2,
+            "user": {"text": "second", "time": 3000},
+        })
+
+        code, done = self._get("/sessions/ses_x/turn?turn=turn_1")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(done["answer"], "first answer")
+        self.assertEqual(done["user"], {"text": "first", "time": 1000})
+        self.assertEqual(self.bridge.get_turn("ses_x")["id"], "turn_2")
+        code, _ = self._get("/sessions/ses_x/turn?turn=turn_missing")
+        self.assertEqual(code, 404)
 
     def test_pending_turn_response_carries_latest_activity(self):
         self.bridge.TURN_GRACE = 0.05

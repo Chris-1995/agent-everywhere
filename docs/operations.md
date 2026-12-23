@@ -74,7 +74,10 @@ with the latest `partial` while the turn is running, then the same 200 answer ob
 it completes. A timed-out wait call is retried in the background rather than turning the
 HTTP request into a 504.
 A pending turn saved before a bridge restart is picked up again by the next poll. A failed
-turn returns 502 with an `error` text. An unknown turn returns 404.
+turn returns 502 with an `error` text. A turn replaced by a newer prompt stays readable
+for an hour (`TURN_ARCHIVE_TTL`), so a client still polling an older turn id gets its
+answer instead of a 404 when another message starts meanwhile. An unknown turn returns
+404.
 `GET /sessions` adds `kind` (`general`, `decision`, `work`, `factory`) to each session
 using the rule in `design.md` (decision card first, then software-factory workspace,
 then the agent name, else `general`).

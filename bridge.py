@@ -76,6 +76,8 @@ _HISTORY_CACHE_LOCK = threading.Lock()
 # cannot write the file back after the delete.
 _PAGE_GEN: dict[str, int] = {}
 TURN_GRACE = 1.0
+# How long a replaced turn stays readable for clients still polling it.
+TURN_ARCHIVE_TTL = 3600
 # How long a second prompt waits for the prompt call of the first to finish.
 TURN_LOCK_WAIT = 10.0
 WAIT_RETRY = 1.0
@@ -2447,6 +2449,15 @@ def _turn_path(sid: str) -> Path:
     return TURNS / f"{_safe_sid(sid)}.json"
 
 
+def _turn_archive_dir(sid: str) -> Path:
+    return TURNS / "archive" / _safe_sid(sid)
+
+
+def _turn_archive_path(sid: str, turn_id: str) -> Path:
+    # The turn id comes from the request's query, so keep it a plain file name.
+    return _turn_archive_dir(sid) / f"{_safe_sid(turn_id)}.json"
+
+
 def _read_turn(sid: str) -> dict | None:
     path = _turn_path(sid)
     if not path.exists():
@@ -2465,13 +2476,67 @@ def _write_turn(sid: str, turn: dict) -> None:
     _atomic_write(_turn_path(sid), json.dumps(turn, ensure_ascii=False, indent=2))
 
 
-def get_turn(sid: str) -> dict | None:
+def _archive_turn(sid: str, turn: dict) -> None:
+    """Keeps a replaced turn readable for clients still polling it."""
+    turn_id = turn.get("id")
+    if not isinstance(turn_id, str) or not turn_id:
+        return
+    directory = _turn_archive_dir(sid)
+    try:
+        _atomic_write(_turn_archive_path(sid, turn_id), json.dumps(turn, ensure_ascii=False))
+    except OSError:
+        # The archive only helps late pollers; a full disk must not fail the send.
+        return
+    cutoff = time.time() - TURN_ARCHIVE_TTL
+    for path in directory.iterdir():
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            pass
+
+
+def _read_archived_turn(sid: str, turn_id: str) -> dict | None:
+    path = _turn_archive_path(sid, turn_id)
+    if not path.exists():
+        return None
+    try:
+        turn = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(turn, dict) or turn.get("id") != turn_id:
+        return None
+    return turn
+
+
+def _forget_turns(sid: str) -> None:
+    """Drops the current turn and its archive when a session is deleted."""
+    try:
+        _turn_path(sid).unlink(missing_ok=True)
+    except OSError:
+        pass
+    directory = _turn_archive_dir(sid)
+    try:
+        for path in directory.iterdir():
+            path.unlink()
+        directory.rmdir()
+    except OSError:
+        pass
+
+
+def get_turn(sid: str, turn_id: str | None = None) -> dict | None:
     with _TURN_LOCK:
-        return _read_turn(sid)
+        turn = _read_turn(sid)
+        if turn_id and (turn is None or turn.get("id") != turn_id):
+            turn = _read_archived_turn(sid, turn_id)
+        return turn
 
 
 def set_turn(sid: str, turn: dict) -> dict:
     with _TURN_LOCK:
+        previous = _read_turn(sid)
+        if previous and previous.get("id") != turn.get("id"):
+            _archive_turn(sid, previous)
         _write_turn(sid, turn)
     return turn
 
@@ -2490,10 +2555,20 @@ def session_inbox(sid: str) -> tuple[int, dict]:
     for entry in raw if isinstance(raw, list) else []:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             continue
+        # The inbox is a union: synthetic, compaction and move entries are not
+        # prompts the user typed, so they must not become editable pending rows.
+        kind = entry.get("type")
+        if kind is not None and kind != "user":
+            continue
         payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+        # The prompt carries the internal context card; the pending row and its
+        # Edit action show only what the user wrote.
+        text = strip_context_card(payload.get("text") or "")
+        if not text.strip():
+            continue
         items.append({
             "id": entry["id"],
-            "text": payload.get("text") or "",
+            "text": text,
             "delivery": entry.get("delivery") or "steer",
         })
     return 200, {"items": items}
@@ -2761,7 +2836,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 query = parse_qs(path.query)
                 wanted = (query.get("turn") or query.get("id") or [None])[0]
-            turn = get_turn(parts[1])
+            turn = get_turn(parts[1], wanted)
             if turn is None or (wanted and turn.get("id") != wanted):
                 return self._send(404, {"error": "no turn for session"})
             if turn.get("state") == "pending":
@@ -3056,11 +3131,12 @@ class Handler(BaseHTTPRequestHandler):
             status, response = delete_session(parts[1])
             _history_cache_invalidate(parts[1])
             _title_state_forget(parts[1])
-            for path in (_meta_path(parts[1]), _card_path(parts[1]), _turn_path(parts[1])):
+            for path in (_meta_path(parts[1]), _card_path(parts[1])):
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
+            _forget_turns(parts[1])
             _delete_pages(parts[1])
             return self._send(200 if status < 400 else status, {"deleted": status < 400})
         return self._send(404, {"error": "unknown path"})

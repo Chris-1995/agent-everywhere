@@ -43,8 +43,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
   but never a second send while a turn runs (`sending` counts concurrent sends and
   `waiting` is derived), and load/send drop blank messages while keeping all loaded pages.
-  A sent reply is appended, dropping only exact repeats (role, time, text): parallel sends
-  can return the same combined turn while distinct turns may reuse a timestamp.
+  A sent reply is appended, keeping an exact repeat (role, time, text) only once and at
+  its newest position: parallel sends can return the same combined turn while distinct
+  turns may reuse a timestamp, and the answer stays after the last user message.
   `pending` mirrors opencode's inbox for the pending list (`refreshInbox`, `cancelPending`). `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
@@ -677,7 +678,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh gesture showing the
   `sessions_reloading` row while its `GET /sessions` is in flight, composer short and
   long multi-line paste with cursor placement, markdown preview/chat, waiting and failed
-  send, decision selection/end, remove-from-list cancel/confirm (server session kept,
+  send, five sends in flight during a turn with the pending list (edit, cancel, kept
+  across reopen; `sayGate` on `FakeBridgeServer`), decision selection/end, remove-from-list cancel/confirm (server session kept,
   no DELETE request), the remove dialog at 1.5x accessibility font scale, the content
   reload row after removal (gated list latch and fast pull), empty-list creation,
   list error/retry,

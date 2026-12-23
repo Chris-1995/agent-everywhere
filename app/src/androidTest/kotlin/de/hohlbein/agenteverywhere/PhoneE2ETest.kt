@@ -473,7 +473,11 @@ class PhoneE2ETest {
     fun chat_sendsWhileTurnRuns_andPendingListKeepsEditAndCancel() {
         server.addSession(FakeSession(id = "busy-1", title = "Busy chat"))
         server.sayGate = CountDownLatch(1)
-        server.sayGateTimeoutSeconds = 60
+        // Below HttpBridgeClient's 30 s read timeout. The fake keeps each inbox
+        // item until it is cancelled, so the pending-list assertions do not
+        // depend on when the gate releases.
+        server.sayGateTimeoutSeconds = 20
+        server.keepInboxAfterSay = true
         launchActivity()
         waitForTag("session_row_busy-1")
         onNodeWithTag("session_row_busy-1").performClick()
