@@ -991,3 +991,51 @@ Application ID: `de.hohlbein.agenteverywhere`.
   stops early on the DHU log line `Don't have video focus`, and `connect_dhu` taps a
   visible onboarding button before the first screenshot because the onboarding dialog
   withholds video focus.
+
+- Car Lavish page templates (#143): shared `CarPage.kt` models the bridge page
+  (`CarPage`, `CarPageBlock.Text/Rows/Radio/Buttons/Input/Image`, `CarPageRow`,
+  `CarPageOption`, `CarPageButton`, `CAR_PAGE_PHONE_HINT`), `CarPageState` loads and
+  forwards interactions (`BridgeClient.carPage` / `interactCarPage`, implemented by
+  `HttpBridgeClient` on `/sessions/<id>/car-page` and `/sessions/<id>/page/interaction`).
+  Car `CarPageTemplate.kt` renders `ListTemplate` (API 7 default), `SectionedItemTemplate`
+  when host API >= 8 and the page has radio groups, `PaneTemplate` for short
+  non-interactive pages (<= 4 rows, <= 2 actions), `MessageTemplate` for loading,
+  errors and unsupported-only fallback, and `SearchTemplate` for text inputs.
+  Templates keep at most `CAR_PAGE_MAX_ROWS = 6` rows (host default list limit),
+  truncate titles/secondary text to 80/120 chars, never set loading spinners for page
+  states, and append the fallback summary + phone hint when elements are unsupported
+  or pruned. Pane text rows carry a second line and add the phone hint when text is
+  still clipped; long text runs split into 200-character rows instead of dropping the
+  remainder. The chat template caps its item list at six (`CHAT_MAX_ITEMS`), keeping
+  the conversation, activity and error rows and filling remaining slots with page,
+  load-older and history rows, and `ChatScreen` derives the open page URL/title from
+  newer chat messages (`latestPageButton`) before falling back to the session snapshot.
+  When inputs outnumber the room on a page with content, the input area is
+  capped to two rows (one visible input plus `CAR_PAGE_MORE_INPUTS_TITLE`) so at least
+  three content rows and the phone hint stay visible; inputs render bottom-most within
+  the same row budget, a single input is one bottom `Speak answer` row (microphone
+  icon), multiple inputs each open their own `CarPageInputScreen`, and inputs beyond
+  the budget collapse into the `More fields on the phone` row carrying the phone hint,
+  with the last visible input row keeping the microphone icon. An interaction error on
+  a loaded page is shown as a tappable reload row above the content; the next
+  successful interaction clears it. `CarPageState.interact` resets its lock in `finally`
+  and rethrows `CancellationException` without setting an error, so cancelling an input
+  screen cannot leave the page locked. `CarPageInputScreen`
+  shares the parent's `CarPageState` and reports the updated page back through
+  `onUpdated`; every draft change invalidates the template so the Send answer row
+  enables as soon as speech recognition fills the field. It uses `SearchTemplate` with
+  `setShowKeyboardByDefault(false)` so the host speech-to-text input is primary and the
+  keyboard stays optional when parked; after submit it pops back and `CarPageScreen`
+  schedules a bounded background reload (`CarPageState.refresh`, 1.5 s and 4 s) merging
+  local form state over the fresh HTML so the submitted value stays visible and agent
+  page updates arrive. `CarPageScreen` also schedules that refresh after radio/button
+  interactions. `bridge.py` allocates text block ids through `unique_id` (no collision
+  with `<input id="text-N">`), and a text block or heading cut at
+  `CAR_PAGE_TEXT_MAX = 240` records `more text` in the fallback so the car shows the
+  phone hint. Unreferenced session pages attach before explicit page buttons on the
+  same assistant message, so `latestPageButton` picks the page the message names.
+  `ChatTemplate` has an `Open Lavish page` row when the session has a page
+  (`pageTitle` parameter), pushing `CarPageScreen`. Tests:
+  `commonTest/CarPageStateTest.kt`, `car/CarPageTemplateTest.kt`,
+  `HttpBridgeClientTest` car page parse/request tests, `ChatTemplateTest` page row,
+  and Python `CarPageHtmlTest` + `BridgeHttpTest` car-page routes.

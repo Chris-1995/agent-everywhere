@@ -12,12 +12,20 @@ import de.hohlbein.agenteverywhere.shared.ActivityState
 import de.hohlbein.agenteverywhere.shared.CHAT_TURNS
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.MessagePageButton
+import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.activityLine
+import de.hohlbein.agenteverywhere.shared.lavishPageUrl
+import de.hohlbein.agenteverywhere.shared.lavishPages
+import de.hohlbein.agenteverywhere.shared.messagePageButtons
 
 internal const val LOAD_OLDER_TITLE = "Load older messages"
 internal const val LOADING_OLDER_TITLE = "Loading older messages…"
 internal const val MESSAGE_HISTORY_TITLE = "Message history"
+internal const val OPEN_PAGE_TITLE = "Open Lavish page"
+// The car host drops list items past the sixth row.
+internal const val CHAT_MAX_ITEMS = 6
 
 fun chatCallback(onReply: (String) -> Unit): ConversationCallback =
     object : ConversationCallback {
@@ -43,24 +51,48 @@ fun buildChatTemplate(
     loadingOlder: Boolean = false,
     onLoadOlder: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
+    pageTitle: String? = null,
+    onOpenPage: () -> Unit = {},
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
     val turns = recentMessages(messages).map(::carMessage)
     val hasHistory = messages.count { it.text.isNotBlank() } > CHAT_TURNS
+    val statusItems = statusRows(status)
+    val activityRow = activityLine(activity)?.let { Row.Builder().setTitle(it).build() }
+    val errorRow = error?.let { Row.Builder().setTitle(it).build() }
+    val olderRow = if (hasMoreOlder) loadOlderRow(loadingOlder, onLoadOlder) else null
+    val pageRow = pageTitle?.let { title ->
+        val row = Row.Builder()
+            .setTitle(OPEN_PAGE_TITLE)
+            .setOnClickListener { onOpenPage() }
+        val detail = title.trim()
+        if (detail.isNotEmpty()) row.addText(detail.take(80))
+        row.build()
+    }
+    val historyRow = if (hasHistory) {
+        Row.Builder()
+            .setTitle(MESSAGE_HISTORY_TITLE)
+            .setOnClickListener { onOpenHistory() }
+            .build()
+    } else {
+        null
+    }
+    // Keep conversation, activity and error rows; the rest fill the remaining slots.
+    val reserved = statusItems.size + 1 +
+        (if (activityRow != null) 1 else 0) +
+        (if (errorRow != null) 1 else 0)
+    val slots = (CHAT_MAX_ITEMS - reserved).coerceAtLeast(0)
+    val showPage = pageRow != null && slots >= 1
+    val afterPage = (slots - if (showPage) 1 else 0).coerceAtLeast(0)
+    val showOlder = olderRow != null && afterPage >= 1
+    val afterOlder = (afterPage - if (showOlder) 1 else 0).coerceAtLeast(0)
+    val showHistory = historyRow != null && afterOlder >= 1
     val list = ItemList.Builder()
-    statusRows(status).forEach { list.addItem(it) }
-    if (hasMoreOlder) {
-        list.addItem(loadOlderRow(loadingOlder, onLoadOlder))
-    }
-    if (hasHistory) {
-        list.addItem(
-            Row.Builder()
-                .setTitle(MESSAGE_HISTORY_TITLE)
-                .setOnClickListener { onOpenHistory() }
-                .build(),
-        )
-    }
+    statusItems.forEach { list.addItem(it) }
+    if (showOlder) list.addItem(olderRow!!)
+    if (showPage) list.addItem(pageRow!!)
+    if (showHistory) list.addItem(historyRow!!)
     list.addItem(
         conversationItem(
             sessionId,
@@ -71,16 +103,27 @@ fun buildChatTemplate(
             context,
         ),
     )
-    activityLine(activity)?.let { line ->
-        list.addItem(Row.Builder().setTitle(line).build())
-    }
-    if (error != null) {
-        list.addItem(Row.Builder().setTitle(error).build())
-    }
+    activityRow?.let { list.addItem(it) }
+    errorRow?.let { list.addItem(it) }
     return ListTemplate.Builder()
         .setHeader(statusHeader(headerTitle, status, context))
         .setSingleList(list.build())
         .build()
+}
+
+/** Latest Lavish page: a URL from new chat messages wins over the session snapshot. */
+internal fun latestPageButton(session: Session, messages: List<Message>): MessagePageButton? {
+    val fromMessages = messagePageButtons(messages, session.lavishPages).flatten().lastOrNull()
+    val sessionUrl = session.lavishPageUrl()
+    if (sessionUrl != null &&
+        (fromMessages == null || session.lavishPages.any { it.url == fromMessages.url })
+    ) {
+        val title = session.lavishPages.firstOrNull { it.url == sessionUrl }?.title
+            ?: session.lavishPages.lastOrNull()?.title
+            ?: ""
+        return MessagePageButton(sessionUrl, title)
+    }
+    return fromMessages
 }
 
 internal fun loadOlderRow(loadingOlder: Boolean, onLoadOlder: () -> Unit): Row =

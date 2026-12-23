@@ -833,4 +833,70 @@ class HttpBridgeClientTest {
         assertEquals("unknown model: opencode-go/nope", error.message)
     }
 
+    @Test
+    fun carPageParsesTheConservativeModelAndSendsTheUrl() = withStub(
+        body = """
+            {"url":"https://example.test:4387/session/abc","title":"Choose a plan",
+             "blocks":[
+               {"type":"text","id":"text-1","text":"Choose a plan","heading":1},
+               {"type":"rows","id":"rows-1","label":"Notes","items":[
+                 {"id":"row-1","title":"First","text":"Detail"}]},
+               {"type":"radio","id":"plan","label":"Plan","options":[
+                 {"id":"starter","label":"Starter","selected":true},
+                 {"id":"pro","label":"Pro"}]},
+               {"type":"buttons","items":[{"id":"go","label":"Send","enabled":false}]},
+               {"type":"input","id":"note","label":"Note","value":"hi","multiline":true},
+               {"type":"image","id":"img","url":"https://example.test/a.png","alt":"Diagram"}
+             ],
+             "fallback":"Not shown here: table.","phone_hint":"Full page on the phone"}
+        """.trimIndent(),
+    ) { stub ->
+        val page = HttpBridgeClient(stub.url).carPage(
+            "ses_x",
+            "https://example.test:4387/session/abc",
+        )
+
+        val loaded = page!!
+        assertEquals("Choose a plan", loaded.title)
+        assertEquals(6, loaded.blocks.size)
+        assertEquals("Detail", (loaded.blocks[1] as CarPageBlock.Rows).items.single().text)
+        assertTrue((loaded.blocks[2] as CarPageBlock.Radio).options.first().selected)
+        assertFalse((loaded.blocks[3] as CarPageBlock.Buttons).items.single().enabled)
+        assertEquals("Note", loaded.inputs.single().label)
+        assertTrue(loaded.inputs.single().multiline)
+        assertEquals("Diagram", (loaded.blocks[5] as CarPageBlock.Image).alt)
+        assertEquals("Full page on the phone", loaded.phoneHint)
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_x/car-page", request.path)
+        assertTrue(request.query.contains("url="))
+    }
+
+    @Test
+    fun interactCarPagePostsElementActionValueAndUrl() = withStub(
+        body = """
+            {"url":"https://example.test:4387/session/abc","title":"Choose a plan",
+             "blocks":[{"type":"input","id":"note","label":"Note","value":"new"}],
+             "phone_hint":"Full page on the phone"}
+        """.trimIndent(),
+    ) { stub ->
+        val page = HttpBridgeClient(stub.url).interactCarPage(
+            "ses_x",
+            "note",
+            "input",
+            "new",
+            "https://example.test:4387/session/abc",
+        )
+
+        assertEquals("new", page!!.inputs.single().value)
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions/ses_x/page/interaction", request.path)
+        val json = JSONObject(request.body)
+        assertEquals("note", json.getString("element"))
+        assertEquals("input", json.getString("action"))
+        assertEquals("new", json.getString("value"))
+        assertEquals("https://example.test:4387/session/abc", json.getString("url"))
+    }
+
 }

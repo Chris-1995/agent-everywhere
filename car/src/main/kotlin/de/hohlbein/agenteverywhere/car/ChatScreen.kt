@@ -84,6 +84,11 @@ class ChatScreen(
         screenManager.push(ChatHistoryScreen(carContext, session, state))
     }
 
+    private fun openPage() {
+        val url = latestPageButton(session, state.messages.orEmpty())?.url ?: return
+        screenManager.push(CarPageScreen(carContext, session, client, pageUrl = url))
+    }
+
     private fun followPendingTurn() {
         if (!state.pendingElsewhere || pendingPoll?.isActive == true) return
         pendingPoll = scope.launch {
@@ -131,6 +136,7 @@ class ChatScreen(
             bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
             vpn.connected,
         )
+        val page = latestPageButton(session, state.messages.orEmpty())
         return buildChatTemplate(
             sessionId = session.id,
             title = session.title,
@@ -146,6 +152,8 @@ class ChatScreen(
             loadingOlder = state.loadingOlder,
             onLoadOlder = ::loadOlder,
             onOpenHistory = ::openHistory,
+            pageTitle = page?.title,
+            onOpenPage = ::openPage,
         )
     }
 }
