@@ -110,7 +110,7 @@ fun buildModelPickerTemplate(
     query: String = "",
     status: ConnectionStatus = ConnectionStatus(),
     onQueryChange: (String) -> Unit = {},
-    onSelect: (ModelInfo, String?) -> Unit = {},
+    onSelect: (ModelInfo, String?) -> Unit = { _, _ -> },
     onRetry: () -> Unit = {},
 ): SearchTemplate {
     val callback = object : SearchTemplate.SearchCallback {
