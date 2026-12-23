@@ -2732,6 +2732,17 @@ def audio_pcm(body: bytes, content_type: str) -> bytes:
         raise ValueError(f"invalid WAV: {exc}") from exc
 
 
+# Models sometimes prefix the answer with a label even when the instruction
+# says to return only the text; the label is not part of what the user said.
+_TRANSCRIPT_LABEL = re.compile(
+    r"^(?:transkript|transcript|transcription)\s*:\s*", re.IGNORECASE)
+
+
+def clean_transcript(text: str) -> str:
+    """Model answer without a leading 'Transkript:' label and outer blanks."""
+    return _TRANSCRIPT_LABEL.sub("", text.strip()).strip()
+
+
 def go_transcribe(wav: bytes, key: str, session: str) -> tuple[int, str]:
     """One transcription request; returns (status, transcript or error)."""
     body = {
@@ -2784,7 +2795,7 @@ def go_transcribe(wav: bytes, key: str, session: str) -> tuple[int, str]:
         content = "".join(
             part.get("text") or "" for part in content
             if isinstance(part, dict) and part.get("type") in ("text", "output_text"))
-    text = content.strip() if isinstance(content, str) else ""
+    text = clean_transcript(content) if isinstance(content, str) else ""
     if not text:
         error = data.get("error") if isinstance(data, dict) else None
         return 502, f"OpenCode Go returned no transcript: {_error_text(error, 'empty answer')}"

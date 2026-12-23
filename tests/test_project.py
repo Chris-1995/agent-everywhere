@@ -778,6 +778,30 @@ class AudioHelpersTest(unittest.TestCase):
             status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
         self.assertEqual((status, text), (200, "Hallo Welt"))
 
+    def test_go_transcribe_strips_a_transcript_label(self):
+        # The model sometimes answers "Transkript: ..." despite the instruction;
+        # the label must not become part of the user's message.
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return json.dumps(
+                    {"choices": [{"message": {"content": "Transkript: Hallo Welt"}}]}).encode()
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", return_value=Response()):
+            status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
+        self.assertEqual((status, text), (200, "Hallo Welt"))
+        self.assertEqual(
+            self.bridge.clean_transcript("Das Transkript: bleibt"),
+            "Das Transkript: bleibt")
+        self.assertEqual(
+            self.bridge.clean_transcript("  TRANSCRIPTION:  Hallo  "), "Hallo")
+
     def test_go_transcribe_sends_audio_with_session_header(self):
         calls = []
 

@@ -301,6 +301,8 @@ sessions without the tailnet bridge.
 
 Limits: the APKMirror step can break when the mirror changes or blocks requests; its
 Android Auto version is pinned so the UI automation and DHU layout stay fixed. The job
-accepts Android Auto's onboarding terms on the throwaway emulator only. A physical
-phone remains the check for MIUI/HyperOS memory management, real head units and Play
-signing.
+accepts Android Auto's onboarding terms on the throwaway emulator only. The DHU
+connection itself is the flaky part: its TLS handshake can time out on every attempt
+while the head unit server listens, so a red `car-e2e` is re-run before it is attributed
+to a change. A physical phone remains the check for MIUI/HyperOS memory management, real
+head units and Play signing.

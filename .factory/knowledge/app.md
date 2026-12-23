@@ -805,6 +805,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `adb shell settings put` right after boot and an `error: closed` there failed the job
   while the emulator was still alive (`adb emu kill` succeeded); `android_auto_e2e.py`
   `wait_boot` already sets the three animation scales to 0 and tolerates an adb hiccup.
+  Known intermittent failure (2026-12-23): the DHU TLS handshake can fail on every
+  attempt while `GH.DHUService` logs `Network server running on port 5277`; the same
+  commit passed the android-auto workflow 30 minutes earlier and `main` shows the same
+  flake. Re-run before attributing a red `car-e2e` to a change.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB
