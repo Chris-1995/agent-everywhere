@@ -25,8 +25,11 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlparse
@@ -1355,6 +1358,753 @@ def _cached_session_messages(sid: str, updated=None):
     return cached[1]
 
 
+# ------------------------------------------------------------ car pages
+
+# Limits mirror the Android Auto templates: ListTemplate defaults to six rows
+# on the host, so a page keeps at most five rows and short row texts while
+# driving. Supported blocks stay conservative; everything else is summarized
+# with a phone hint instead of trying to render arbitrary HTML/CSS/JS.
+CAR_PAGE_MAX_ROWS = 5
+CAR_PAGE_MAX_OPTIONS = 4
+CAR_PAGE_TITLE_MAX = 64
+CAR_PAGE_TEXT_MAX = 240
+CAR_PAGE_ROW_TITLE_MAX = 80
+CAR_PAGE_ROW_TEXT_MAX = 120
+CAR_PAGE_BUTTON_MAX = 40
+CAR_PAGE_PHONE_HINT = "Full page on the phone"
+CAR_PAGE_HTML_LIMIT = 1_000_000
+LAVISH_HTTP_TIMEOUT = 4.0
+
+_HTML_VOID = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+    "meta", "param", "source", "track", "wbr",
+}
+_HTML_SKIP = {"head", "script", "style", "noscript", "template"}
+_HTML_UNSUPPORTED = {
+    "table", "svg", "canvas", "video", "audio", "iframe", "object", "embed",
+    "select", "dialog", "pre",
+}
+_HTML_CONTROL = {"input", "textarea", "button", "select"}
+_HTML_HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
+_HTML_BLOCK = {
+    "address", "article", "aside", "body", "dd", "details", "div", "dl", "dt",
+    "fieldset", "figcaption", "figure", "footer", "form", "header", "hgroup",
+    "html", "li", "main", "nav", "ol", "p", "section", "summary", "ul",
+}
+_HTML_INPUT_TYPES = {
+    "text", "search", "email", "tel", "url", "number", "password", "textarea",
+}
+_HTML_PAGE_TAGS = {
+    "a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "del", "dfn",
+    "em", "i", "ins", "kbd", "mark", "q", "s", "samp", "small", "span",
+    "strong", "sub", "sup", "time", "u", "var", "wbr",
+}
+
+
+class _HtmlNode:
+    __slots__ = ("tag", "attrs", "children", "parent")
+
+    def __init__(self, tag: str, attrs=None, parent=None):
+        self.tag = tag
+        self.attrs = attrs or {}
+        self.children: list = []
+        self.parent = parent
+
+
+class _HtmlTree(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = _HtmlNode("document")
+        self.stack = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        attr_map = {}
+        for name, value in attrs:
+            name = (name or "").lower()
+            if name and name not in attr_map:
+                attr_map[name] = value if value is not None else ""
+        node = _HtmlNode(tag, attr_map, self.stack[-1])
+        self.stack[-1].children.append(node)
+        if tag not in _HTML_VOID:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        tag = tag.lower()
+        attr_map = {}
+        for name, value in attrs:
+            name = (name or "").lower()
+            if name and name not in attr_map:
+                attr_map[name] = value if value is not None else ""
+        node = _HtmlNode(tag, attr_map, self.stack[-1])
+        self.stack[-1].children.append(node)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                return
+
+    def handle_data(self, data):
+        if data:
+            self.stack[-1].children.append(data)
+
+
+def _clean_text(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _short_text(value, limit: int) -> str:
+    text = _clean_text(value)
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _iter_nodes(node):
+    for child in node.children:
+        if isinstance(child, _HtmlNode):
+            yield child
+            yield from _iter_nodes(child)
+
+
+def _raw_text(node) -> str:
+    parts: list[str] = []
+
+    def walk(current):
+        if isinstance(current, str):
+            parts.append(current)
+            return
+        if current.tag in _HTML_SKIP:
+            return
+        for child in current.children:
+            walk(child)
+
+    walk(node)
+    return _clean_text(" ".join(parts))
+
+
+def _label_text(node) -> str:
+    parts: list[str] = []
+
+    def walk(current, root=False):
+        if isinstance(current, str):
+            parts.append(current)
+            return
+        if not root and (current.tag in _HTML_SKIP or current.tag in _HTML_CONTROL):
+            return
+        for child in current.children:
+            walk(child)
+
+    walk(node, root=True)
+    return _clean_text(" ".join(parts))
+
+
+def _contains_control(node) -> bool:
+    if not isinstance(node, _HtmlNode):
+        return False
+    if node.tag in ("input", "textarea", "button", "select"):
+        return True
+    return any(_contains_control(child) for child in node.children
+               if isinstance(child, _HtmlNode))
+
+
+def _find_ancestor(node, tag: str):
+    current = node.parent
+    while current is not None:
+        if current.tag == tag:
+            return current
+        current = current.parent
+    return None
+
+
+def _label_for_node(node, label_for: dict[str, str]) -> str:
+    ancestor = _find_ancestor(node, "label")
+    if ancestor is not None:
+        text = _label_text(ancestor)
+        if text:
+            return text
+    node_id = _clean_text(node.attrs.get("id", ""))
+    if node_id and node_id in label_for:
+        return label_for[node_id]
+    for key in ("aria-label", "title", "placeholder"):
+        text = _clean_text(node.attrs.get(key, ""))
+        if text:
+            return text
+    return ""
+
+
+def _legend_for(node) -> str:
+    ancestor = _find_ancestor(node, "fieldset")
+    if ancestor is None:
+        return ""
+    for child in ancestor.children:
+        if isinstance(child, _HtmlNode) and child.tag == "legend":
+            return _short_text(_label_text(child), CAR_PAGE_TITLE_MAX)
+    return ""
+
+
+def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
+    """Conservative Lavish HTML -> CarPage model for Android Auto templates."""
+    raw_html = html if isinstance(html, str) else ""
+    parser = _HtmlTree()
+    try:
+        parser.feed(raw_html[: CAR_PAGE_HTML_LIMIT + 1])
+        parser.close()
+    except Exception:
+        # A malformed Lavish artifact still yields whatever parsed before the error.
+        pass
+    root = parser.root
+
+    document_title = ""
+    for node in _iter_nodes(root):
+        if node.tag == "title":
+            document_title = _short_text(_raw_text(node), CAR_PAGE_TITLE_MAX)
+            break
+
+    label_for: dict[str, str] = {}
+    for node in _iter_nodes(root):
+        if node.tag != "label":
+            continue
+        target = _clean_text(node.attrs.get("for", ""))
+        if target and target not in label_for:
+            label_for[target] = _label_text(node)
+
+    first_heading = ""
+    for node in _iter_nodes(root):
+        if node.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            first_heading = _short_text(_raw_text(node), CAR_PAGE_TITLE_MAX)
+            if first_heading:
+                break
+
+    blocks: list[dict] = []
+    unsupported: list[str] = []
+    radio_blocks: dict[str, dict] = {}
+    counters = {"text": 0, "rows": 0, "radio": 0, "buttons": 0, "input": 0, "image": 0}
+    text_buffer: list[str] = []
+    used_ids: set[str] = set()
+
+    def unique_id(preferred: str, prefix: str) -> str:
+        base = re.sub(r"[^A-Za-z0-9_-]+", "-", preferred.strip()).strip("-")
+        if not base:
+            counters[prefix] = counters.get(prefix, 0) + 1
+            base = f"{prefix}-{counters[prefix]}"
+        candidate = base
+        suffix = 2
+        while candidate in used_ids:
+            candidate = f"{base}-{suffix}"
+            suffix += 1
+        used_ids.add(candidate)
+        return candidate
+
+    def flush_text():
+        if not text_buffer:
+            return
+        text = _short_text(" ".join(text_buffer), CAR_PAGE_TEXT_MAX)
+        text_buffer.clear()
+        if not text:
+            return
+        counters["text"] += 1
+        blocks.append({
+            "type": "text",
+            "id": f"text-{counters['text']}",
+            "text": text,
+        })
+
+    def add_buttons(label: str, element_id: str, enabled: bool = True):
+        label = _short_text(label, CAR_PAGE_BUTTON_MAX) or "Button"
+        button = {"id": element_id, "label": label, "enabled": bool(enabled)}
+        if blocks and blocks[-1].get("type") == "buttons":
+            buttons = blocks[-1]["items"]
+            if len(buttons) < CAR_PAGE_MAX_OPTIONS:
+                buttons.append(button)
+            return
+        blocks.append({"type": "buttons", "items": [button]})
+
+    group_ids: dict[str, str] = {}
+
+    def add_radio(node):
+        name = _clean_text(node.attrs.get("name", "")) or "choice"
+        value = _clean_text(node.attrs.get("value", "")) or name
+        if name not in group_ids:
+            group_ids[name] = unique_id(name, "radio")
+        group_id = group_ids[name]
+        label = _label_for_node(node, label_for) or _legend_for(node) or value
+        if group_id not in radio_blocks:
+            group = {
+                "type": "radio",
+                "id": group_id,
+                "label": _short_text(_legend_for(node) or name, CAR_PAGE_TITLE_MAX),
+                "options": [],
+            }
+            radio_blocks[group_id] = group
+            blocks.append(group)
+        options = radio_blocks[group_id]["options"]
+        option_id = value
+        if any(option["id"] == option_id for option in options):
+            option_id = unique_id(f"{group_id}-{value}", "option")
+        if len(options) < CAR_PAGE_MAX_OPTIONS:
+            options.append({
+                "id": option_id,
+                "label": _short_text(label, CAR_PAGE_TITLE_MAX),
+                "selected": "checked" in node.attrs,
+            })
+
+    def add_text_input(node):
+        tag = node.tag
+        kind = "textarea" if tag == "textarea" else _clean_text(
+            node.attrs.get("type", "text") or "text").lower()
+        if tag == "input" and kind not in _HTML_INPUT_TYPES:
+            if kind not in ("checkbox", "radio", "submit", "button", "reset", "image"):
+                unsupported.append(f"input:{kind}")
+            return
+        preferred = _clean_text(node.attrs.get("id", "")) or _clean_text(
+            node.attrs.get("name", ""))
+        element_id = unique_id(preferred, "input")
+        label = _label_for_node(node, label_for) or preferred or element_id
+        if tag == "textarea":
+            value = _raw_text(node)
+        else:
+            value = _clean_text(node.attrs.get("value", ""))
+        counters["input"] += 1
+        blocks.append({
+            "type": "input",
+            "id": element_id,
+            "label": _short_text(label, CAR_PAGE_TITLE_MAX),
+            "value": value,
+            "placeholder": _short_text(node.attrs.get("placeholder", ""), CAR_PAGE_TITLE_MAX),
+            "multiline": tag == "textarea",
+        })
+
+    def add_button(node):
+        tag = node.tag
+        if tag == "input":
+            button_type = _clean_text(node.attrs.get("type", "")).lower()
+            if button_type not in ("submit", "button", "reset", "image"):
+                return
+            label = (_clean_text(node.attrs.get("value", ""))
+                     or _clean_text(node.attrs.get("aria-label", ""))
+                     or _clean_text(node.attrs.get("title", ""))
+                     or "Button")
+        else:
+            label = (_label_text(node)
+                     or _clean_text(node.attrs.get("aria-label", ""))
+                     or _clean_text(node.attrs.get("title", ""))
+                     or "Button")
+        preferred = _clean_text(node.attrs.get("id", ""))
+        element_id = unique_id(preferred, "button")
+        add_buttons(label, element_id, "disabled" not in node.attrs)
+
+    def note_unsupported(tag: str):
+        if tag not in unsupported:
+            unsupported.append(tag)
+
+    def walk(node):
+        if isinstance(node, str):
+            text_buffer.append(node)
+            return
+        tag = node.tag
+        if tag in ("document", "html", "body", "main"):
+            for child in node.children:
+                walk(child)
+            return
+        if tag in _HTML_SKIP:
+            return
+        if tag in _HTML_HEADINGS:
+            flush_text()
+            text = _short_text(_raw_text(node), CAR_PAGE_TEXT_MAX)
+            if text:
+                counters["text"] += 1
+                blocks.append({
+                    "type": "text",
+                    "id": f"text-{counters['text']}",
+                    "text": text,
+                    "heading": _HTML_HEADINGS[tag],
+                })
+            return
+        if tag == "label" and _contains_control(node):
+            controls = [child for child in node.children
+                        if isinstance(child, _HtmlNode) and child.tag in _HTML_CONTROL]
+            if not controls:
+                controls = list(_iter_nodes(node))
+                controls = [child for child in controls if child.tag in _HTML_CONTROL]
+            for child in controls:
+                handle_control(child, label_override=_label_text(node))
+            return
+        if tag == "label" and _clean_text(node.attrs.get("for", "")):
+            # A label for a separate input only names that input; its text is
+            # not a paragraph of its own.
+            return
+        if tag in _HTML_CONTROL:
+            handle_control(node)
+            return
+        if tag in ("ul", "ol"):
+            flush_text()
+            items = []
+            for child in node.children:
+                if not isinstance(child, _HtmlNode) or child.tag != "li":
+                    continue
+                text = _short_text(_label_text(child), CAR_PAGE_ROW_TEXT_MAX)
+                if not text:
+                    text = _short_text(_clean_text(child.attrs.get("value", "")),
+                                       CAR_PAGE_ROW_TEXT_MAX)
+                if text:
+                    counters["rows"] += 1
+                    items.append({
+                        "id": unique_id(_clean_text(child.attrs.get("id", "")), "row"),
+                        "title": _short_text(text, CAR_PAGE_ROW_TITLE_MAX),
+                    })
+                # Nested interactive content still becomes supported blocks.
+                for nested in _iter_nodes(child):
+                    if nested.tag in _HTML_CONTROL or nested.tag in _HTML_UNSUPPORTED:
+                        walk(nested)
+            if items:
+                counters["rows"] += 1
+                blocks.append({
+                    "type": "rows",
+                    "id": f"rows-{counters['rows']}",
+                    "label": "",
+                    "items": items[:CAR_PAGE_MAX_ROWS],
+                })
+            return
+        if tag in _HTML_UNSUPPORTED:
+            flush_text()
+            note_unsupported(tag)
+            return
+        if tag == "img":
+            flush_text()
+            src = _clean_text(node.attrs.get("src", "") or node.attrs.get("data-src", ""))
+            alt = _short_text(node.attrs.get("alt", ""), CAR_PAGE_ROW_TITLE_MAX)
+            if src and (src.startswith("http://") or src.startswith("https://")
+                        or src.startswith("data:image/")):
+                counters["image"] += 1
+                blocks.append({
+                    "type": "image",
+                    "id": unique_id(_clean_text(node.attrs.get("id", "")), "image"),
+                    "url": src,
+                    "alt": alt or "Image",
+                })
+            else:
+                note_unsupported("img")
+            return
+        if tag in _HTML_BLOCK:
+            flush_text()
+            # A paragraph-like block keeps its own text in one piece; containers
+            # walk children so headings, controls and nested blocks stay in order.
+            has_block_children = any(
+                isinstance(child, _HtmlNode)
+                and (child.tag in _HTML_BLOCK or child.tag in _HTML_HEADINGS
+                     or child.tag in _HTML_CONTROL or child.tag in _HTML_UNSUPPORTED
+                     or child.tag in ("ul", "ol"))
+                for child in node.children
+            )
+            if not has_block_children:
+                for child in node.children:
+                    walk(child)
+                flush_text()
+            else:
+                for child in node.children:
+                    walk(child)
+                flush_text()
+            return
+        # Inline wrappers: buffer their text but still traverse nested controls.
+        for child in node.children:
+            walk(child)
+
+    def handle_control(node, label_override: str | None = None):
+        tag = node.tag
+        if tag == "input":
+            kind = _clean_text(node.attrs.get("type", "text") or "text").lower()
+            if kind == "radio":
+                flush_text()
+                add_radio(node)
+                return
+            if kind == "checkbox":
+                flush_text()
+                note_unsupported("checkbox")
+                return
+            if kind in ("submit", "button", "reset", "image"):
+                flush_text()
+                add_button(node)
+                return
+            if kind == "hidden":
+                return
+            flush_text()
+            if label_override:
+                # Pass the wrapping label through a temporary placeholder attribute.
+                node.attrs.setdefault("aria-label", label_override)
+            add_text_input(node)
+            return
+        if tag == "textarea":
+            flush_text()
+            if label_override:
+                node.attrs.setdefault("aria-label", label_override)
+            add_text_input(node)
+            return
+        if tag == "button":
+            flush_text()
+            add_button(node)
+            return
+        if tag == "select":
+            flush_text()
+            note_unsupported("select")
+            return
+
+    for child in root.children:
+        walk(child)
+    flush_text()
+
+    # Radios added into an existing block may sit non-consecutively in source;
+    # keep them at their first occurrence without duplicates.
+    seen_blocks: set[int] = set()
+    ordered_blocks: list[dict] = []
+    for block in blocks:
+        if id(block) in seen_blocks:
+            continue
+        seen_blocks.add(id(block))
+        ordered_blocks.append(block)
+
+    fallback = ""
+    if unsupported:
+        names = ", ".join(unsupported[:5])
+        if len(unsupported) > 5:
+            names += ", …"
+        fallback = _short_text(f"Not shown here: {names}.", CAR_PAGE_TEXT_MAX)
+
+    page_title = (_short_text(title, CAR_PAGE_TITLE_MAX)
+                  or document_title or first_heading or "Lavish page")
+    return {
+        "url": url,
+        "title": page_title,
+        "blocks": ordered_blocks,
+        "fallback": fallback,
+        "phone_hint": CAR_PAGE_PHONE_HINT,
+    }
+
+
+def _lavish_key(url: str) -> str:
+    path = urlparse(url).path.rstrip("/")
+    return path.rsplit("/", 1)[-1] if "/session/" in path + "/" else ""
+
+
+def _lavish_artifact_from_state(key: str, url: str) -> str | None:
+    state_file = Path(os.environ.get(
+        "LAVISH_STATE_FILE",
+        "/mnt/oc-storage/lavish/state/state.json",
+    ))
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    sessions = data.get("sessions") if isinstance(data, dict) else None
+    if not isinstance(sessions, dict):
+        return None
+    entry = sessions.get(key)
+    if not isinstance(entry, dict):
+        entry = next((
+            item for item in sessions.values()
+            if isinstance(item, dict)
+            and (item.get("key") == key or item.get("url") == url)
+        ), None)
+    if not isinstance(entry, dict):
+        return None
+    file_value = entry.get("file")
+    if not isinstance(file_value, str) or not file_value:
+        return None
+    try:
+        path = Path(file_value)
+        if not path.is_file() or path.stat().st_size > CAR_PAGE_HTML_LIMIT:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def fetch_lavish_html(url: str, timeout: float = LAVISH_HTTP_TIMEOUT) -> str:
+    """Read a Lavish artifact's HTML from local state or the Lavish server."""
+    if not is_lavish_url(url):
+        raise ValueError("not a Lavish review URL")
+    key = _lavish_key(url)
+    local = _lavish_artifact_from_state(key, url)
+    if local:
+        return local
+    request = urllib.request.Request(url, headers={"Accept": "text/html"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(CAR_PAGE_HTML_LIMIT + 1)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"Lavish page unreachable: {exc}") from exc
+    if len(raw) > CAR_PAGE_HTML_LIMIT:
+        raw = raw[:CAR_PAGE_HTML_LIMIT]
+    html = raw.decode("utf-8", errors="replace")
+    # The session URL wraps the artifact in Lavish chrome; the iframe names the
+    # artifact entry, whose load token is printed in the chrome script.
+    match = re.search(r'<iframe[^>]+data-artifact-src="([^"]+)"', html)
+    if match:
+        path = match.group(1)
+        token_match = re.search(r'"initialArtifactLoadToken"\s*:\s*"([^"]*)"', html)
+        revision_match = re.search(r'"initialArtifactRevision"\s*:\s*(\d+)', html)
+        query = ""
+        if token_match:
+            query = "?" + urlencode({
+                "artifact_load_token": token_match.group(1),
+                "artifact_revision": revision_match.group(1) if revision_match else "1",
+            })
+        artifact_url = urlparse(url)._replace(path=path, query=query.lstrip("?"), fragment="").geturl()
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(artifact_url, headers={"Accept": "text/html"}),
+                timeout=timeout,
+            ) as response:
+                artifact_raw = response.read(CAR_PAGE_HTML_LIMIT + 1)
+            candidate = artifact_raw[:CAR_PAGE_HTML_LIMIT].decode("utf-8", errors="replace")
+            if "Artifact load expired" not in candidate and candidate.strip():
+                return candidate
+        except (urllib.error.URLError, TimeoutError, OSError):
+            pass
+    return html
+
+
+def latest_page_url(sid: str, messages=None) -> str | None:
+    pages = session_pages(sid, messages)
+    return pages[-1]["url"] if pages else None
+
+
+def car_page_for_session(sid: str, url: str | None = None) -> dict:
+    """Fetch and convert the session's Lavish page; raises LookupError when absent."""
+    raw_url = url.strip() if isinstance(url, str) else ""
+    if raw_url and not is_lavish_url(raw_url):
+        raise ValueError("url must be an http(s) Lavish review URL on port 4387")
+    if not raw_url:
+        raw_url = latest_page_url(sid) or ""
+    if not raw_url:
+        raise LookupError("no Lavish page for session")
+    stored = {page["url"]: page for page in get_pages(sid)}
+    title = stored.get(raw_url, {}).get("title", "")
+    html = fetch_lavish_html(raw_url)
+    return lavish_html_to_car_page(html, raw_url, title)
+
+
+def post_lavish_prompt(url: str, text: str, element: str = "",
+                       label: str = "", timeout: float = LAVISH_HTTP_TIMEOUT) -> dict:
+    """Queue a car interaction as a Lavish annotation prompt for the agent."""
+    key = _lavish_key(url)
+    if not key:
+        raise ValueError("not a Lavish review URL")
+    parsed = urlparse(url)
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    payload_prompt = {
+        "uid": uuid.uuid4().hex,
+        "prompt": text,
+        "tag": "car-interaction",
+        "text": _short_text(text, CAR_PAGE_TEXT_MAX),
+    }
+    if element:
+        payload_prompt["selector"] = f"#{element}"
+        payload_prompt["target"] = {
+            "type": "element",
+            "label": _short_text(label or element, CAR_PAGE_TITLE_MAX),
+            "excerpt": _short_text(text, CAR_PAGE_TEXT_MAX),
+        }
+    body = json.dumps({"prompts": [payload_prompt]}).encode("utf-8")
+    request = urllib.request.Request(
+        f"{base}/api/{key}/prompts",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(100_000)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"Lavish prompt failed: {exc}") from exc
+    try:
+        result = json.loads(raw.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        result = {}
+    return result if isinstance(result, dict) else {}
+
+
+def apply_car_page_interaction(page: dict, element: str, action: str,
+                               value: str = "") -> tuple[dict, str, str]:
+    """Validate one car interaction against the model and return (page, prompt, label)."""
+    element = _clean_text(element)
+    action = _clean_text(action).lower() or "tap"
+    if action not in ("tap", "button", "select", "input", "submit"):
+        raise ValueError("action must be tap, button, select or input")
+    if not element:
+        raise ValueError("element is missing")
+    value = value if isinstance(value, str) else ""
+    # Copy only what changes so callers can update their screen immediately.
+    updated = json.loads(json.dumps(page))
+    for block in updated.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "radio" and block.get("id") == element:
+            option = next((item for item in block.get("options") or []
+                           if item.get("id") == value or item.get("label") == value), None)
+            if option is None:
+                raise ValueError("unknown radio option")
+            for item in block.get("options") or []:
+                item["selected"] = item is option
+            label = _clean_text(block.get("label") or element)
+            choice = _clean_text(option.get("label") or option.get("id") or value)
+            return updated, f"Lavish page: {label} = {choice}", label
+        if kind == "input" and block.get("id") == element:
+            block["value"] = value
+            label = _clean_text(block.get("label") or element)
+            prompt = f"Lavish page: {label} = {value.strip()}"
+            return updated, prompt, label
+        if kind == "buttons":
+            button = next((item for item in block.get("items") or []
+                           if item.get("id") == element), None)
+            if button is not None:
+                label = _clean_text(button.get("label") or element)
+                if button.get("enabled") is False:
+                    raise ValueError("button is disabled")
+                return updated, f"Lavish page: pressed {label}", label
+        if kind == "rows":
+            row = next((item for item in block.get("items") or []
+                        if item.get("id") == element), None)
+            if row is not None:
+                label = _clean_text(row.get("title") or element)
+                return updated, f"Lavish page: selected {label}", label
+    raise ValueError("unknown element")
+
+
+def interact_with_car_page(sid: str, data: dict) -> dict:
+    """Apply a car interaction, queue it for the Lavish agent and return the page."""
+    url = data.get("url")
+    if url is not None and not isinstance(url, str):
+        raise ValueError("url must be a string")
+    raw_url = url.strip() if isinstance(url, str) else ""
+    if raw_url and not is_lavish_url(raw_url):
+        raise ValueError("url must be an http(s) Lavish review URL on port 4387")
+    if not raw_url:
+        raw_url = latest_page_url(sid) or ""
+    if not raw_url:
+        raise LookupError("no Lavish page for session")
+    element = data.get("element", data.get("element_id", data.get("elementId")))
+    action = data.get("action", "tap")
+    value = data.get("value", "")
+    if value is None:
+        value = ""
+    if not isinstance(element, str) or not isinstance(action, str) or not isinstance(value, str):
+        raise ValueError("element, action and value must be strings")
+    stored = {page["url"]: page for page in get_pages(sid)}
+    title = stored.get(raw_url, {}).get("title", "")
+    html = fetch_lavish_html(raw_url)
+    page = lavish_html_to_car_page(html, raw_url, title)
+    updated, prompt, label = apply_car_page_interaction(page, element, action, value)
+    post_lavish_prompt(raw_url, prompt, element, label)
+    # The agent updates the Lavish artifact asynchronously; the car keeps the
+    # immediate overlay state and refreshes the model on the next load.
+    return updated
+
 # ------------------------------------------------------------ channel profile
 
 _LOCKS_GUARD = threading.Lock()
@@ -1836,6 +2586,20 @@ class Handler(BaseHTTPRequestHandler):
             status, response = recent_messages(parts[1], limit)
             return self._send(status, response)
 
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] in (
+                "car-page", "carpage", "car_page"):
+            query = parse_qs(path.query)
+            url = (query.get("url") or [""])[0] or None
+            try:
+                page = car_page_for_session(parts[1], url)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._send(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                return self._send(502, {"error": str(exc)})
+            return self._send(200, page)
+
         return self._send(404, {"error": "unknown path"})
 
     def do_POST(self):
@@ -1929,6 +2693,18 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "model":
             status, payload = switch_session_model(parts[1], data)
             return self._send(status, payload)
+
+        if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "page" \
+                and parts[3] in ("interaction", "interact"):
+            try:
+                page = interact_with_car_page(parts[1], data)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._send(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                return self._send(502, {"error": str(exc)})
+            return self._send(200, page)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "page":
             url = data.get("url")

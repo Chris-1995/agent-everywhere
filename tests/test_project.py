@@ -327,6 +327,186 @@ class ActivityExtractionTest(unittest.TestCase):
         self.assertNotIn("output", json.dumps(turns[1]["activity"]))
 
 
+class CarPageHtmlTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    HTML = """
+        <!doctype html><html><head><title>Choose a plan</title>
+        <style>.x{color:red}</style><script>window.x=1</script></head><body>
+        <h1>Choose a plan</h1><p>Pick one option.</p>
+        <form>
+          <fieldset><legend>Plan</legend>
+            <label><input type="radio" name="plan" value="starter" checked>
+              Starter <span>free</span></label>
+            <label><input type="radio" name="plan" value="pro"> Pro</label>
+          </fieldset>
+          <label>Note <textarea name="note" placeholder="Write here">hello</textarea></label>
+          <label for="email">Email</label>
+          <input id="email" type="email" value="a@b.c">
+          <button id="go">Send answer</button>
+          <button disabled>Cancel</button>
+        </form>
+        <ul><li>First item</li><li>Second item</li></ul>
+        <table><tr><td>does not fit</td></tr></table>
+        <svg><circle cx="1" cy="1" r="1"/></svg>
+        <img src="https://example.test/diagram.png" alt="Diagram">
+        </body></html>
+    """
+
+    def test_converts_supported_html_to_car_page_blocks(self):
+        url = "https://example.test:4387/session/abc"
+        page = self.bridge.lavish_html_to_car_page(self.HTML, url)
+
+        self.assertEqual(page["url"], url)
+        self.assertEqual(page["title"], "Choose a plan")
+        self.assertEqual(page["phone_hint"], "Full page on the phone")
+        types = [block["type"] for block in page["blocks"]]
+        self.assertIn("text", types)
+        self.assertIn("radio", types)
+        self.assertIn("input", types)
+        self.assertIn("buttons", types)
+        self.assertIn("rows", types)
+        self.assertIn("image", types)
+        # Script/style/head text must not become rows.
+        all_text = " ".join(
+            block.get("text", "") + " " + block.get("label", "")
+            for block in page["blocks"]
+        )
+        self.assertNotIn("color:red", all_text)
+        self.assertNotIn("window.x", all_text)
+
+        radio = next(block for block in page["blocks"] if block["type"] == "radio")
+        self.assertEqual(radio["id"], "plan")
+        self.assertEqual(radio["label"], "Plan")
+        self.assertEqual(
+            [(o["id"], o["label"], o["selected"]) for o in radio["options"]],
+            [("starter", "Starter free", True), ("pro", "Pro", False)],
+        )
+
+        inputs = [block for block in page["blocks"] if block["type"] == "input"]
+        note = next(block for block in inputs if block["id"] == "note")
+        self.assertEqual(note["label"], "Note")
+        self.assertEqual(note["value"], "hello")
+        self.assertEqual(note["placeholder"], "Write here")
+        self.assertTrue(note["multiline"])
+        email = next(block for block in inputs if block["id"] == "email")
+        self.assertEqual(email["label"], "Email")
+        self.assertEqual(email["value"], "a@b.c")
+
+        buttons = next(block for block in page["blocks"] if block["type"] == "buttons")
+        self.assertEqual(
+            [(b["id"], b["label"], b["enabled"]) for b in buttons["items"]],
+            [("go", "Send answer", True), ("button-1", "Cancel", False)],
+        )
+
+        rows = next(block for block in page["blocks"] if block["type"] == "rows")
+        self.assertEqual([item["title"] for item in rows["items"]],
+                         ["First item", "Second item"])
+
+        image = next(block for block in page["blocks"] if block["type"] == "image")
+        self.assertEqual(image["url"], "https://example.test/diagram.png")
+        self.assertEqual(image["alt"], "Diagram")
+
+        self.assertIn("table", page["fallback"])
+        self.assertIn("svg", page["fallback"])
+        self.assertNotIn("does not fit", all_text)
+
+    def test_limits_long_text_and_unsupported_controls_summary(self):
+        html = "<h1>" + ("x" * 500) + "</h1><select><option>a</option></select>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        text = next(block for block in page["blocks"] if block["type"] == "text")
+        self.assertLessEqual(len(text["text"]), self.bridge.CAR_PAGE_TEXT_MAX)
+        self.assertIn("select", page["fallback"])
+        self.assertIn("Full page on the phone", page["phone_hint"] or "Full page on the phone")
+
+    def test_apply_interaction_updates_radio_input_and_rejects_unknown(self):
+        page = self.bridge.lavish_html_to_car_page(self.HTML)
+        updated, prompt, label = self.bridge.apply_car_page_interaction(
+            page, "plan", "select", "pro")
+        radio = next(block for block in updated["blocks"] if block["type"] == "radio")
+        self.assertEqual(
+            [o["id"] for o in radio["options"] if o["selected"]], ["pro"])
+        self.assertIn("Lavish page: Plan = Pro", prompt)
+        self.assertEqual(label, "Plan")
+        # The original model is not mutated.
+        original = next(block for block in page["blocks"] if block["type"] == "radio")
+        self.assertEqual([o["id"] for o in original["options"] if o["selected"]], ["starter"])
+
+        updated, prompt, _ = self.bridge.apply_car_page_interaction(
+            page, "note", "input", "drive safely")
+        note = next(block for block in updated["blocks"] if block["type"] == "input"
+                    and block["id"] == "note")
+        self.assertEqual(note["value"], "drive safely")
+        self.assertIn("drive safely", prompt)
+
+        _, prompt, _ = self.bridge.apply_car_page_interaction(page, "go", "button")
+        self.assertIn("Send answer", prompt)
+
+        for args in (
+            ("missing", "button", ""),
+            ("pro", "select", ""),
+            ("plan", "select", "unknown"),
+            ("button-1", "button", ""),
+            ("plan", "explode", ""),
+        ):
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    self.bridge.apply_car_page_interaction(page, *args)
+
+    def test_fetch_reads_local_lavish_state_file(self):
+        artefact = Path(self.tmp.name) / "page.html"
+        artefact.write_text("<h1>Local page</h1>", encoding="utf-8")
+        state = Path(self.tmp.name) / "state.json"
+        state.write_text(json.dumps({"sessions": {
+            "abc": {"key": "abc",
+                    "url": "https://example.test:4387/session/abc",
+                    "file": str(artefact)},
+        }}), encoding="utf-8")
+        with unittest.mock.patch.dict(
+            os.environ, {"LAVISH_STATE_FILE": str(state)}):
+            html = self.bridge.fetch_lavish_html(
+                "https://example.test:4387/session/abc")
+        self.assertEqual(html, "<h1>Local page</h1>")
+
+    def test_post_lavish_prompt_queues_an_interaction_prompt(self):
+        seen = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return b'{"status":"queued"}'
+
+        def fake_urlopen(request, timeout=0):
+            seen["url"] = request.full_url
+            seen["body"] = json.loads(request.data.decode())
+            return Response()
+
+        with unittest.mock.patch.object(
+            self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = self.bridge.post_lavish_prompt(
+                "https://example.test:4387/session/abc",
+                "Lavish page: Note = drive safely",
+                element="note",
+                label="Note",
+            )
+        self.assertEqual(result["status"], "queued")
+        self.assertTrue(seen["url"].endswith("/api/abc/prompts"))
+        prompt = seen["body"]["prompts"][0]
+        self.assertEqual(prompt["tag"], "car-interaction")
+        self.assertEqual(prompt["selector"], "#note")
+        self.assertIn("drive safely", prompt["prompt"])
+
+
 class BridgeHttpTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1802,6 +1982,61 @@ class BridgeHttpTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(req)
         self.assertEqual(caught.exception.code, 404)
+
+    def test_car_page_get_and_interaction_feed_the_lavish_agent(self):
+        url = "https://example.test:4387/session/abc"
+        code, body = self._post_json(
+            "/sessions/ses_x/page", {"url": url, "title": "Plan"})
+        self.assertEqual(code, 200)
+        html = """<h1>Choose</h1><label><input type="radio" name="plan"
+            value="a" checked>A</label><label><input type="radio" name="plan"
+            value="b">B</label><label>Note <textarea name="note">hi</textarea></label>
+            <button id="go">Send</button><table><tr><td>x</td></tr></table>"""
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=html):
+            code, page = self._get("/sessions/ses_x/car-page")
+        self.assertEqual(code, 200)
+        self.assertEqual(page["title"], "Plan")
+        self.assertIn("table", page["fallback"])
+        self.assertIn("phone_hint", page)
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=html), \
+                unittest.mock.patch.object(
+                    self.bridge, "post_lavish_prompt", return_value={}) as prompt:
+            code, updated = self._post_json(
+                "/sessions/ses_x/page/interaction",
+                {"element": "note", "action": "input", "value": "new text"},
+            )
+        self.assertEqual(code, 200)
+        note = next(b for b in updated["blocks"] if b.get("id") == "note")
+        self.assertEqual(note["value"], "new text")
+        sent = prompt.call_args
+        self.assertIn("new text", sent.args[1])
+        self.assertEqual(sent.args[2], "note")
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=html):
+            code, error = self._post_json(
+                "/sessions/ses_x/page/interaction",
+                {"element": "missing", "action": "button"},
+            )
+        self.assertEqual(code, 400)
+        self.assertIn("error", error)
+
+    def test_car_page_errors_are_clear(self):
+        url = "not-a-lavish-url"
+        code, _ = self._post_json("/sessions/ses_none/page", {"url": url})
+        self.assertEqual(code, 400)
+        code, body = self._get("/sessions/ses_none/car-page")
+        self.assertEqual(code, 404)
+        self.assertIn("error", body)
+        code, body = self._post_json(
+            "/sessions/ses_none/page/interaction",
+            {"url": "ftp://example.test:4387/session/abc",
+             "element": "x", "action": "button"},
+        )
+        self.assertEqual(code, 400)
 
     def _post_json(self, path, body):
         req = urllib.request.Request(

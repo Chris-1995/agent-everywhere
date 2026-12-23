@@ -245,6 +245,129 @@ class HttpBridgeClient(
         )
     }
 
+    override fun carPage(sessionId: String, url: String?): CarPage? {
+        val query = url?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { "?url=" + URLEncoder.encode(it, "UTF-8") }
+            .orEmpty()
+        return requestOrNull("GET", "/sessions/$sessionId/car-page$query")
+            ?.let(::parseCarPage)
+    }
+
+    override fun interactCarPage(
+        sessionId: String,
+        elementId: String,
+        action: String,
+        value: String?,
+        url: String?,
+    ): CarPage? {
+        val body = JSONObject()
+            .put("element", elementId)
+            .put("action", action)
+        if (value != null) body.put("value", value)
+        if (!url.isNullOrBlank()) body.put("url", url.trim())
+        return requestOrNull("POST", "/sessions/$sessionId/page/interaction", body.toString())
+            ?.let(::parseCarPage)
+    }
+
+    private fun parseCarPage(raw: String): CarPage {
+        val obj = parseObject(raw)
+        val blocksJson = obj.optJSONArray("blocks") ?: JSONArray()
+        val blocks = (0 until blocksJson.length()).mapNotNull { index ->
+            val item = blocksJson.optJSONObject(index) ?: return@mapNotNull null
+            when (item.optString("type")) {
+                "text" -> CarPageBlock.Text(
+                    id = item.optString("id"),
+                    text = item.optString("text"),
+                    heading = item.optInt("heading", 0),
+                )
+                "rows" -> CarPageBlock.Rows(
+                    id = item.optString("id"),
+                    label = item.optString("label"),
+                    items = parseCarPageRows(item.optJSONArray("items")),
+                )
+                "radio" -> CarPageBlock.Radio(
+                    id = item.optString("id"),
+                    label = item.optString("label"),
+                    options = parseCarPageOptions(item.optJSONArray("options")),
+                )
+                "buttons" -> CarPageBlock.Buttons(
+                    id = item.optString("id"),
+                    items = parseCarPageButtons(item.optJSONArray("items")),
+                )
+                "input" -> CarPageBlock.Input(
+                    id = item.optString("id"),
+                    label = item.optString("label"),
+                    value = item.optString("value"),
+                    placeholder = item.optString("placeholder"),
+                    multiline = item.optBoolean("multiline", false),
+                )
+                "image" -> CarPageBlock.Image(
+                    id = item.optString("id"),
+                    url = item.optString("url"),
+                    alt = item.optString("alt"),
+                )
+                else -> null
+            }
+        }
+        return CarPage(
+            url = itemString(obj, "url"),
+            title = itemString(obj, "title"),
+            blocks = blocks,
+            fallback = itemString(obj, "fallback"),
+            phoneHint = itemString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
+        )
+    }
+
+    private fun parseCarPageRows(array: JSONArray?): List<CarPageRow> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                CarPageRow(
+                    id = item.optString("id"),
+                    title = item.optString("title"),
+                    text = item.optString("text"),
+                )
+            }
+        }
+
+    private fun parseCarPageOptions(array: JSONArray?): List<CarPageOption> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optString("id")
+                if (id.isBlank()) return@mapNotNull null
+                CarPageOption(
+                    id = id,
+                    label = item.optString("label"),
+                    text = item.optString("text"),
+                    selected = item.optBoolean("selected", false),
+                )
+            }
+        }
+
+    private fun parseCarPageButtons(array: JSONArray?): List<CarPageButton> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optString("id")
+                if (id.isBlank()) return@mapNotNull null
+                CarPageButton(
+                    id = id,
+                    label = item.optString("label"),
+                    enabled = item.optBoolean("enabled", true),
+                )
+            }
+        }
+
+    private fun itemString(obj: JSONObject, key: String): String =
+        if (obj.isNull(key)) "" else obj.optString(key)
+
     override fun card(sessionId: String): DecisionCard? =
         requestOrNull("GET", "/sessions/$sessionId/card")?.let(::parseCard)
 

@@ -991,3 +991,26 @@ Application ID: `de.hohlbein.agenteverywhere`.
   stops early on the DHU log line `Don't have video focus`, and `connect_dhu` taps a
   visible onboarding button before the first screenshot because the onboarding dialog
   withholds video focus.
+
+- Car Lavish page templates (#143): shared `CarPage.kt` models the bridge page
+  (`CarPage`, `CarPageBlock.Text/Rows/Radio/Buttons/Input/Image`, `CarPageRow`,
+  `CarPageOption`, `CarPageButton`, `CAR_PAGE_PHONE_HINT`), `CarPageState` loads and
+  forwards interactions (`BridgeClient.carPage` / `interactCarPage`, implemented by
+  `HttpBridgeClient` on `/sessions/<id>/car-page` and `/sessions/<id>/page/interaction`).
+  Car `CarPageTemplate.kt` renders `ListTemplate` (API 7 default), `SectionedItemTemplate`
+  when host API >= 8 and the page has radio groups, `PaneTemplate` for short
+  non-interactive pages (<= 4 rows, <= 2 actions), `MessageTemplate` for loading,
+  errors and unsupported-only fallback, and `SearchTemplate` for text inputs.
+  Templates keep at most `CAR_PAGE_MAX_ROWS = 6` rows (host default list limit),
+  truncate titles/secondary text to 80/120 chars, never set loading spinners for page
+  states, and append the fallback summary + phone hint when elements are unsupported
+  or pruned. Inputs render bottom-most; a single input is one bottom `Speak answer`
+  row (microphone icon), multiple inputs each open their own `CarPageInputScreen`.
+  `CarPageInputScreen` uses `SearchTemplate` with `setShowKeyboardByDefault(false)`
+  so the host speech-to-text input is primary and the keyboard stays optional when
+  parked; submitting posts `action = "input"` and pops back, causing `CarPageScreen`
+  to reload on ON_START. `ChatTemplate` has an `Open Lavish page` row when the session
+  has a page (`pageTitle` parameter), pushing `CarPageScreen`. Tests:
+  `commonTest/CarPageStateTest.kt`, `car/CarPageTemplateTest.kt`,
+  `HttpBridgeClientTest` car page parse/request tests, `ChatTemplateTest` page row,
+  and Python `CarPageHtmlTest` + `BridgeHttpTest` car-page routes.

@@ -13,6 +13,8 @@ import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.lavishPageUrl
+import de.hohlbein.agenteverywhere.shared.lavishPages
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
@@ -84,6 +86,11 @@ class ChatScreen(
         screenManager.push(ChatHistoryScreen(carContext, session, state))
     }
 
+    private fun openPage() {
+        val url = session.lavishPageUrl() ?: return
+        screenManager.push(CarPageScreen(carContext, session, client, pageUrl = url))
+    }
+
     private fun followPendingTurn() {
         if (!state.pendingElsewhere || pendingPoll?.isActive == true) return
         pendingPoll = scope.launch {
@@ -146,6 +153,12 @@ class ChatScreen(
             loadingOlder = state.loadingOlder,
             onLoadOlder = ::loadOlder,
             onOpenHistory = ::openHistory,
+            pageTitle = session.lavishPageUrl()?.let { url ->
+                session.lavishPages.firstOrNull { it.url == url }?.title
+                    ?: session.lavishPages.lastOrNull()?.title
+                    ?: ""
+            },
+            onOpenPage = ::openPage,
         )
     }
 }

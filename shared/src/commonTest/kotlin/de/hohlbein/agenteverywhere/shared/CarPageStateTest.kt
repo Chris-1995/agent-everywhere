@@ -1,0 +1,181 @@
+package de.hohlbein.agenteverywhere.shared
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+
+private val testPage = CarPage(
+    url = "https://example.test:4387/session/abc",
+    title = "Choose a plan",
+    blocks = listOf(
+        CarPageBlock.Text("text-1", "Choose a plan", heading = 1),
+        CarPageBlock.Radio(
+            "plan",
+            label = "Plan",
+            options = listOf(
+                CarPageOption("starter", "Starter", selected = true),
+                CarPageOption("pro", "Pro"),
+            ),
+        ),
+        CarPageBlock.Input("note", "Note", value = "hello"),
+    ),
+    fallback = "Not shown here: table.",
+)
+
+private class CarPageFakeClient(
+    var pageResult: () -> CarPage? = { testPage },
+    var interactionResult: (String, String, String?, String?) -> CarPage? =
+        { _, _, _, _ -> testPage },
+) : BridgeClient {
+    val interactions = mutableListOf<List<Any?>>()
+
+    override fun sessions(limit: Int): List<Session> = emptyList()
+
+    override fun createSession(
+        title: String,
+        channel: String?,
+        device: String?,
+        agent: String,
+    ): String = "ses_new"
+
+    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
+
+    override fun say(sessionId: String, text: String): Reply =
+        Reply("", Message("user", text), 0)
+
+    override fun card(sessionId: String): DecisionCard? = null
+
+    override fun decision(
+        sessionId: String,
+        questionId: String,
+        optionId: String,
+        end: Boolean,
+    ): DecisionCard? = null
+
+    override fun deleteSession(sessionId: String): Boolean = true
+
+    override fun carPage(sessionId: String, url: String?): CarPage? = pageResult()
+
+    override fun interactCarPage(
+        sessionId: String,
+        elementId: String,
+        action: String,
+        value: String?,
+        url: String?,
+    ): CarPage? {
+        interactions += listOf(sessionId, elementId, action, value, url)
+        return interactionResult(elementId, action, value, url)
+    }
+}
+
+class CarPageStateTest {
+    @Test
+    fun loadsTheConvertedPage() = runBlocking {
+        val state = CarPageState(CarPageFakeClient(), "ses_x")
+        assertTrue(state.loading)
+
+        state.load("https://example.test:4387/session/abc")
+
+        assertFalse(state.loading)
+        assertEquals(testPage, state.page)
+        assertTrue(state.loaded)
+        assertNull(state.error)
+        assertFalse(state.unreachable)
+    }
+
+    @Test
+    fun missingPageIsAReachableNotFound() = runBlocking {
+        val state = CarPageState(CarPageFakeClient(pageResult = { null }), "ses_x")
+
+        state.load()
+
+        assertEquals("Page not found", state.error)
+        assertFalse(state.unreachable)
+        assertFalse(state.loaded)
+        assertNull(state.page)
+        assertFalse(state.loading)
+    }
+
+    @Test
+    fun transportErrorMarksBridgeUnreachable() = runBlocking {
+        val client = CarPageFakeClient(
+            pageResult = { throw IllegalStateException("Bridge down") },
+        )
+        val state = CarPageState(client, "ses_x")
+
+        state.load()
+
+        assertEquals("Bridge down", state.error)
+        assertTrue(state.unreachable)
+        assertFalse(state.loaded)
+    }
+
+    @Test
+    fun httpErrorKeepsBridgeReachable() = runBlocking {
+        val client = CarPageFakeClient(
+            pageResult = { throw BridgeResponseException(502, "page failed") },
+        )
+        val state = CarPageState(client, "ses_x")
+
+        state.load()
+
+        assertEquals("page failed", state.error)
+        assertFalse(state.unreachable)
+    }
+
+    @Test
+    fun interactionForwardsTheElementAndReplacesThePage() = runBlocking {
+        val updated = testPage.copy(
+            blocks = testPage.blocks.map { block ->
+                if (block is CarPageBlock.Input) block.copy(value = "new text") else block
+            },
+        )
+        val client = CarPageFakeClient(interactionResult = { _, _, _, _ -> updated })
+        val state = CarPageState(client, "ses_x")
+        state.load()
+
+        val ok = state.interact("note", "input", "new text", testPage.url)
+
+        assertTrue(ok)
+        assertEquals(updated, state.page)
+        assertEquals(
+            listOf("ses_x", "note", "input", "new text", testPage.url),
+            client.interactions.single(),
+        )
+        assertNull(state.error)
+        assertFalse(state.interacting)
+    }
+
+    @Test
+    fun failedInteractionKeepsThePageAndReportsTheError() = runBlocking {
+        val client = CarPageFakeClient(
+            interactionResult = { _, _, _, _ -> throw IllegalStateException("broken") },
+        )
+        val state = CarPageState(client, "ses_x")
+        state.load()
+
+        val ok = state.interact("note", "input", "new text")
+
+        assertFalse(ok)
+        assertEquals(testPage, state.page)
+        assertEquals("broken", state.error)
+        assertTrue(state.unreachable)
+        assertFalse(state.interacting)
+    }
+
+    @Test
+    fun fallbackTextJoinsTheSummaryAndPhoneHint() {
+        assertEquals(
+            "Not shown here: table. Full page on the phone",
+            testPage.fallbackText,
+        )
+        assertEquals(
+            "Full page on the phone",
+            CarPage().fallbackText,
+        )
+    }
+}
+

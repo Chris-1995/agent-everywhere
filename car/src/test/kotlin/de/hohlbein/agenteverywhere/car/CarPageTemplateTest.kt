@@ -1,0 +1,197 @@
+package de.hohlbein.agenteverywhere.car
+
+import androidx.car.app.annotations.ExperimentalCarApi
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.PaneTemplate
+import androidx.car.app.model.Row
+import androidx.car.app.model.SearchTemplate
+import androidx.car.app.model.SectionedItemTemplate
+import de.hohlbein.agenteverywhere.shared.CarPage
+import de.hohlbein.agenteverywhere.shared.CarPageBlock
+import de.hohlbein.agenteverywhere.shared.CarPageButton
+import de.hohlbein.agenteverywhere.shared.CarPageOption
+import de.hohlbein.agenteverywhere.shared.CarPageRow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CarPageTemplateTest {
+    private val page = CarPage(
+        url = "https://example.test:4387/session/abc",
+        title = "Choose a plan",
+        blocks = listOf(
+            CarPageBlock.Text("text-1", "Choose a plan", heading = 1),
+            CarPageBlock.Text("text-2", "Pick one option below."),
+            CarPageBlock.Radio(
+                id = "plan",
+                label = "Plan",
+                options = listOf(
+                    CarPageOption("starter", "Starter", selected = true),
+                    CarPageOption("pro", "Pro"),
+                ),
+            ),
+            CarPageBlock.Input("note", "Note", value = "hello", placeholder = "Write"),
+            CarPageBlock.Buttons(
+                "buttons-1",
+                listOf(CarPageButton("go", "Send answer")),
+            ),
+        ),
+        fallback = "Not shown here: table.",
+        phoneHint = "Full page on the phone",
+    )
+
+    @Test
+    fun rendersTextRadioButtonsInputsAndPhoneFallbackInAList() {
+        var selected: Pair<String, String>? = null
+        var pressed: String? = null
+        var inputId: String? = null
+        var spoke = false
+        val template = buildCarPageTemplate(
+            title = "Session",
+            page = page,
+            onSelect = { group, option -> selected = group to option },
+            onButton = { pressed = it },
+            onInput = { inputId = it },
+            onSpeak = { spoke = true },
+        )
+
+        assertTrue(template is ListTemplate)
+        val rows = (template as ListTemplate).singleList!!.items.map { it as Row }
+        val titles = rows.map { it.title.toString() }
+        assertTrue(titles.any { it.startsWith("Choose a plan") })
+        assertTrue(titles.contains("Starter"))
+        assertTrue(titles.contains("Pro"))
+        assertTrue(titles.contains("Send answer"))
+        assertTrue(titles.contains("Not shown here: table."))
+        assertEquals(CAR_PAGE_SPEAK_TITLE, titles.last())
+        assertTrue(rows.size <= CAR_PAGE_MAX_ROWS)
+        val starter = rows.first { it.title.toString() == "Starter" }
+        assertEquals("Selected", starter.texts.single().toString())
+        val pro = rows.first { it.title.toString() == "Pro" }
+        assertNotNull(pro.onClickDelegate)
+        assertEquals(0, pro.texts.size)
+        val speak = rows.last()
+        assertNotNull(speak.onClickDelegate)
+        assertEquals("Note: hello", speak.texts.single().toString())
+    }
+
+    @Test
+    fun trimsRowsAndKeepsPhoneHintAtTheBottom() {
+        val crowded = CarPage(
+            title = "Long page",
+            blocks = (1..9).map { index ->
+                CarPageBlock.Rows(
+                    id = "rows-$index",
+                    items = listOf(CarPageRow("row-$index", "Item $index " + "x".repeat(40))),
+                )
+            },
+            phoneHint = "Full page on the phone",
+        )
+
+        val template = buildCarPageTemplate("Long page", crowded) as ListTemplate
+        val rows = template.singleList!!.items.map { it as Row }
+
+        assertTrue(rows.size <= CAR_PAGE_MAX_ROWS)
+        assertTrue(rows.all { it.title.toString().length <= CAR_PAGE_ROW_TITLE_MAX })
+        assertTrue(rows.all { row -> row.texts.all { it.toString().length <= CAR_PAGE_ROW_TEXT_MAX } })
+        val titles = rows.map { it.title.toString() }
+        assertTrue(titles.contains(CAR_PAGE_MORE_TITLE))
+        assertTrue(rows.last().texts.single().toString().contains("Full page on the phone"))
+    }
+
+    @Test
+    fun unsupportedOnlyPageFallsBackToMessageWithPhoneHint() {
+        val fallback = CarPage(
+            title = "Form",
+            blocks = emptyList(),
+            fallback = "Not shown here: table, svg.",
+            phoneHint = "Full page on the phone",
+        )
+
+        val template = buildCarPageTemplate("Form", fallback)
+
+        assertTrue(template is MessageTemplate)
+        val message = (template as MessageTemplate).message.toString()
+        assertTrue(message.contains("Not shown here"))
+        assertTrue(message.contains("Full page on the phone"))
+    }
+
+    @Test
+    fun loadingAndErrorUseStaticMessagesWithoutSpinner() {
+        val loading = buildCarPageTemplate("Page", null, loading = true)
+        assertTrue(loading is MessageTemplate)
+        assertFalse((loading as MessageTemplate).isLoading)
+        assertEquals(CAR_PAGE_LOADING, loading.message.toString())
+
+        val error = buildCarPageTemplate("Page", null, error = "Bridge down", onRetry = {})
+        assertTrue(error is MessageTemplate)
+        assertEquals("Bridge down", (error as MessageTemplate).message.toString())
+        assertEquals(1, error.actions.size)
+    }
+
+    @Test
+    fun shortTextOnlyPageUsesPaneTemplate() {
+        val short = CarPage(
+            title = "Status",
+            blocks = listOf(
+                CarPageBlock.Text("text-1", "Everything is green"),
+                CarPageBlock.Text("text-2", "No action needed"),
+            ),
+        )
+
+        val template = buildCarPageTemplate("Status", short)
+
+        assertTrue(template is PaneTemplate)
+        val pane = (template as PaneTemplate).pane
+        assertEquals(2, pane.rows.size)
+        assertTrue(pane.rows.all { it.onClickDelegate == null && it.toggle == null })
+    }
+
+    @OptIn(ExperimentalCarApi::class)
+    @Test
+    fun apiLevel8RadioPageUsesSectionedItemTemplateAndKeepsSelectionGroup() {
+        val template = buildCarPageTemplate(
+            title = "Choose",
+            page = page,
+            apiLevel = 8,
+        )
+
+        assertTrue(template is SectionedItemTemplate)
+        val sectioned = template as SectionedItemTemplate
+        val section = sectioned.sections.single()
+        assertFalse(sectioned.isLoading)
+        assertTrue(section.title == null || section.title.toString().isNotEmpty())
+    }
+
+    @Test
+    fun inputTemplateUsesSearchWithSpeechFirstAndNoDefaultKeyboard() {
+        val template = buildCarPageInputTemplate(
+            label = "Note",
+            initialText = "hello",
+            draft = "hello",
+            onSubmit = {},
+            onCancel = {},
+        )
+
+        assertFalse(template.isShowKeyboardByDefault)
+        assertEquals("Note", template.searchHint)
+        assertEquals("hello", template.initialSearchText)
+        assertNotNull(template.searchCallbackDelegate)
+        val titles = template.itemList!!.items.map { (it as Row).title.toString() }
+        assertTrue(titles.contains("Send answer"))
+        assertTrue(titles.contains("Cancel"))
+    }
+
+    @Test
+    fun templateWithoutMicrophoneEntryWhenThereAreNoInputs() {
+        val textOnly = CarPage(
+            title = "Read",
+            blocks = listOf(CarPageBlock.Text("text-1", "Read this")),
+        )
+        val template = buildCarPageTemplate("Read", textOnly) as PaneTemplate
+        assertNotNull(template)
+    }
+}

@@ -18,6 +18,7 @@ import de.hohlbein.agenteverywhere.shared.activityLine
 internal const val LOAD_OLDER_TITLE = "Load older messages"
 internal const val LOADING_OLDER_TITLE = "Loading older messages…"
 internal const val MESSAGE_HISTORY_TITLE = "Message history"
+internal const val OPEN_PAGE_TITLE = "Open Lavish page"
 
 fun chatCallback(onReply: (String) -> Unit): ConversationCallback =
     object : ConversationCallback {
@@ -43,6 +44,8 @@ fun buildChatTemplate(
     loadingOlder: Boolean = false,
     onLoadOlder: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
+    pageTitle: String? = null,
+    onOpenPage: () -> Unit = {},
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
@@ -52,6 +55,14 @@ fun buildChatTemplate(
     statusRows(status).forEach { list.addItem(it) }
     if (hasMoreOlder) {
         list.addItem(loadOlderRow(loadingOlder, onLoadOlder))
+    }
+    if (pageTitle != null) {
+        val pageRow = Row.Builder()
+            .setTitle(OPEN_PAGE_TITLE)
+            .setOnClickListener { onOpenPage() }
+        val detail = pageTitle.trim()
+        if (detail.isNotEmpty()) pageRow.addText(detail.take(80))
+        list.addItem(pageRow.build())
     }
     if (hasHistory) {
         list.addItem(

@@ -89,6 +89,20 @@ path that remembers pages — a history fetch, a `say` prompt and its turn monit
 passes the generation it captured and drops its remembered pages when the generation
 no longer matches, so none of them can recreate the page file after a delete.
 
+## Car Lavish pages
+
+Android Auto cannot render arbitrary HTML, so the bridge converts a session's Lavish
+page into a conservative `CarPage` model on demand (`GET /sessions/<id>/car-page`):
+headings/text, rows, radio groups, buttons, text inputs and simple images. The car
+module renders that model with `ListTemplate` (`SectionedItemTemplate` on newer hosts),
+`PaneTemplate` for short read-only pages, `MessageTemplate` for loading/errors/fallback
+and `SearchTemplate` for text input. Unsupported blocks are skipped and summarized with
+a hint that the full page is on the phone; row/text limits keep the view within the
+host's list limits. The bottom `Speak answer` microphone row opens the speech-first
+`SearchTemplate` (keyboard off by default), and each interaction is posted back via
+`POST /sessions/<id>/page/interaction`, which validates the element, queues a Lavish
+prompt for the agent and returns the updated model while the agent refreshes the page.
+
 ## Waiting
 
 Measured on the Pi: a short answer without tools 3.3 seconds, an answer with two looks at

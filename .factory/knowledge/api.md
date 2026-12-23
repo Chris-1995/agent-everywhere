@@ -263,3 +263,23 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
 `agent-everywhere.service` unit keeps the bridge running on the Pi; its file is
 `deploy/agent-everywhere.service` in the repo and is installed as
 `/etc/systemd/system/agent-everywhere.service`.
+
+- Car Lavish page model (#143): `GET /sessions/<id>/car-page[?url=<lavish-url>]`
+  fetches the latest (or named) stored Lavish page, reads the artifact HTML from
+  `LAVISH_STATE_FILE` (default `/mnt/oc-storage/lavish/state/state.json`, falling back
+  to HTTP), and converts it with `lavish_html_to_car_page` to a conservative model:
+  `{"url","title","blocks","fallback","phone_hint"}`. Supported blocks are `text`
+  (with optional `heading`), `rows`, `radio` (options with `selected`), `buttons`
+  (`items` with `enabled`), `input` (value/placeholder/multiline) and `image`
+  (absolute URL + alt). Unsupported visual tags (`table`, `svg`, `canvas`, `video`,
+  `audio`, `iframe`, `select`, …) are skipped and summarized in `fallback` with
+  `phone_hint = "Full page on the phone"`; scripts/styles/head never render and
+  long text is bounded (`CAR_PAGE_TEXT_MAX = 240`, `CAR_PAGE_HTML_LIMIT = 1000000`).
+  `POST /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
+  button|select|input|submit), "value"?}`, validates against the page, applies the
+  selected/value overlay, queues a Lavish prompt (`tag: car-interaction`, selector
+  `#element`, element target) at `POST <lavish-origin>/api/<key>/prompts` for the
+  agent, and returns the updated model. Unknown elements/actions/options/disabled
+  buttons return 400; a missing page returns 404; Lavish or fetch failure returns
+  502. The agent updates the artifact asynchronously; clients refresh the page model
+  when the input screen returns to the page (or on the next load).

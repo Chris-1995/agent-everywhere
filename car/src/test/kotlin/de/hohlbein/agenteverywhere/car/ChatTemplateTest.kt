@@ -227,4 +227,22 @@ class ChatTemplateTest {
         assertEquals("Load older messages", (items.first() as Row).title.toString())
         assertTrue(items.last() is ConversationItem)
     }
+    @Test
+    fun pageRowOpensTheLavishPage() {
+        var opened = false
+        val template = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = listOf(Message("user", "Hello")),
+            pageTitle = "Plan",
+            onOpenPage = { opened = true },
+        )
+
+        val row = template.singleList!!.items.filterIsInstance<Row>()
+            .single { it.title.toString() == OPEN_PAGE_TITLE }
+        assertEquals("Plan", row.texts.single().toString())
+        assertNotNull(row.onClickDelegate)
+        assertFalse(opened)
+    }
+
 }

@@ -63,6 +63,18 @@ interface BridgeClient {
             .drop(offset)
             .take(limit)
 
+    /** Latest Lavish page of the session converted for car templates, or null when absent. */
+    fun carPage(sessionId: String, url: String? = null): CarPage? = null
+
+    /** Sends one car page interaction to the bridge; returns the refreshed page model. */
+    fun interactCarPage(
+        sessionId: String,
+        elementId: String,
+        action: String,
+        value: String? = null,
+        url: String? = null,
+    ): CarPage? = null
+
     fun card(sessionId: String): DecisionCard?
 
     fun decision(sessionId: String, questionId: String, optionId: String, end: Boolean): DecisionCard?

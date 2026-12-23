@@ -476,3 +476,12 @@ recognition, no cached answers.
   overflow `Remove from list` stays for accessibility, and no server DELETE is sent. A
   session with a Lavish page (non-empty `pages` or cached `page`) shows a page indicator
   in the list.
+
+- Car Lavish pages (#143, 2026-12-23): the bridge converts Lavish HTML on demand to a
+  conservative six-row `CarPage` model instead of trying to render arbitrary
+  HTML/JS/SVG. Supported blocks are rendered with List/SectionedItem/Pane/Message/
+  Search templates; unsupported blocks produce a short summary plus the phone hint.
+  Car interactions are validate-and-forwarded as Lavish prompts to the agent, and the
+  car refreshes the model after the input screen returns. Text boxes use the host
+  speech-to-text in `SearchTemplate` with the keyboard off by default, reached from a
+  microphone entry row at the bottom of the page.
