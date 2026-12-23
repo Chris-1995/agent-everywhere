@@ -60,8 +60,21 @@ class ChatState(
         private set
     var pendingElsewhere: Boolean = false
         private set
+    private val listeners = mutableListOf<() -> Unit>()
 
     val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
+
+    fun addOnChangeListener(listener: () -> Unit) {
+        listeners += listener
+    }
+
+    fun removeOnChangeListener(listener: () -> Unit) {
+        listeners -= listener
+    }
+
+    private fun notifyChanged() {
+        listeners.toList().forEach { it() }
+    }
 
     val loading: Boolean get() = messages == null || waiting || reloading
 
@@ -80,6 +93,7 @@ class ChatState(
     fun beginLoad() {
         reloading = true
         unreachable = false
+        notifyChanged()
     }
 
     suspend fun load() {
@@ -110,6 +124,7 @@ class ChatState(
             unreachable = it.isBridgeUnreachable()
         }
         reloading = false
+        notifyChanged()
         if (result.isSuccess) {
             if (!waiting) applyPending(pendingTurnOrNull())
             withContext(ioDispatcher) { saveCache() }
@@ -122,6 +137,7 @@ class ChatState(
     suspend fun loadOlder(): Boolean {
         if (loadingOlder || !hasMoreOlder || messages == null) return false
         loadingOlder = true
+        notifyChanged()
         val current = messages.orEmpty()
         val result = try {
             withContext(ioDispatcher) {
@@ -156,6 +172,7 @@ class ChatState(
             error = it.message ?: FALLBACK_ERROR
             unreachable = it.isBridgeUnreachable()
         }
+        notifyChanged()
         if (result.isSuccess && loadedPage) {
             withContext(ioDispatcher) { saveCache() }
         }
@@ -214,6 +231,7 @@ class ChatState(
         val pending = result.getOrNull()
         if (pending != null) {
             applyPending(pending)
+            notifyChanged()
         } else if (pendingElsewhere) {
             applyPending(null)
             load()
@@ -252,11 +270,15 @@ class ChatState(
 
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
+        fun changed() {
+            onChanged()
+            notifyChanged()
+        }
         waiting = true
         partialAnswer = ""
         activity = null
         error = null
-        onChanged()
+        changed()
         val result = coroutineScope {
             val updates = Channel<SendUpdate>(Channel.UNLIMITED)
             val reply = async(ioDispatcher) {
@@ -274,11 +296,11 @@ class ChatState(
                 when (update) {
                     is SendUpdate.Partial -> if (update.text != partialAnswer) {
                         partialAnswer = update.text
-                        onChanged()
+                        changed()
                     }
                     is SendUpdate.Activity -> if (update.activity != activity) {
                         activity = update.activity
-                        onChanged()
+                        changed()
                     }
                 }
             }
@@ -304,7 +326,7 @@ class ChatState(
             unreachable = failure.isBridgeUnreachable()
         }
         waiting = false
-        onChanged()
+        changed()
         if (result.isSuccess && cache != null) {
             // Keep the old hash: the next open fetches the new tail and merges it,
             // including other channels' messages sent around this turn. No hash
