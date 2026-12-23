@@ -22,4 +22,5 @@ Checks in the repo:
     python3 -m py_compile bridge.py tools/mcp/server.py
     python3 -m unittest discover -s tests -v
 
-Both run in under a second on the Pi and in `.github/workflows/check.yml`.
+The Python suite takes about a minute on the Pi; both checks run in
+`.github/workflows/check.yml`.

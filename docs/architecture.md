@@ -12,7 +12,10 @@ bridge on the Pi  ──►  opencode service (agent general, knowledge base)
 device speaks
 ```
 
-No vendor in between, no eight-second limit, no cloud that sees the audio.
+For a typed sentence: no vendor in between, no eight-second limit, no cloud that sees the
+audio. A voice message is the one exception - the bridge sends the recording to OpenCode Go
+for transcription (see [operations.md](operations.md#voice-messages-audio)), because the Pi
+does not run a speech recognizer.
 
 ## The three channels
 
