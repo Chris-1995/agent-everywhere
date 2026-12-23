@@ -24,9 +24,14 @@ import java.net.URL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val IMAGE_CONCURRENCY = 4
 
 class CarPageScreen(
     carContext: CarContext,
@@ -37,6 +42,7 @@ class CarPageScreen(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val state = CarPageState(client, session.id)
     private var loadInFlight = false
+    private var loadGeneration = 0
     private var started = false
     private var skipResumeLoad = false
     private var imageIcons: Map<String, CarIcon> = emptyMap()
@@ -81,19 +87,41 @@ class CarPageScreen(
     private fun loadPage() {
         if (loadInFlight) return
         loadInFlight = true
+        val generation = ++loadGeneration
         scope.launch {
             state.load(pageUrl)
-            state.page?.let { page -> imageIcons = loadImages(page) }
             loadInFlight = false
+            // Show text, radios and buttons as soon as the model is there; images
+            // arrive afterwards instead of blocking the first render.
             invalidate()
+            val page = state.page
+            if (state.error != null || page == null) {
+                if (page == null) imageIcons = emptyMap()
+                invalidate()
+                return@launch
+            }
+            val icons = loadImages(page)
+            if (generation == loadGeneration) {
+                imageIcons = icons
+                invalidate()
+            }
         }
     }
 
     private suspend fun loadImages(page: CarPage): Map<String, CarIcon> {
+        val urls = page.blocks.filterIsInstance<CarPageBlock.Image>()
+            .map { it.url }
+            .distinct()
+        if (urls.isEmpty()) return emptyMap()
         val result = mutableMapOf<String, CarIcon>()
-        page.blocks.filterIsInstance<CarPageBlock.Image>().forEach { block ->
-            val icon = loadCarPageImage(block.url)
-            if (icon != null) result[block.url] = icon
+        for (chunk in urls.chunked(IMAGE_CONCURRENCY)) {
+            coroutineScope {
+                chunk.map { url ->
+                    async(Dispatchers.IO) { url to loadCarPageImage(url) }
+                }.awaitAll()
+            }.forEach { (url, icon) ->
+                if (icon != null) result[url] = icon
+            }
         }
         return result
     }

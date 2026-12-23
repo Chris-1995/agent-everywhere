@@ -65,7 +65,7 @@ class CarPageState(
                     error = "Page not found"
                     unreachable = false
                 } else {
-                    page = updated
+                    page = mergeCarPage(page, updated, elementId)
                     loaded = true
                     error = null
                     unreachable = false
@@ -79,5 +79,43 @@ class CarPageState(
         } finally {
             interacting = false
         }
+    }
+
+    /**
+     * The bridge rebuilds the page from the unchanged Lavish HTML on every
+     * interaction, so the response only carries the element just submitted.
+     * Keep earlier local form state for every other block.
+     */
+    private fun mergeCarPage(current: CarPage?, updated: CarPage, targetId: String): CarPage {
+        if (current == null) return updated
+        val previous = current.blocks.associateBy { it.id }
+        val blocks = updated.blocks.map { block ->
+            if (block.id == targetId) return@map block
+            when (block) {
+                is CarPageBlock.Input -> {
+                    val old = previous[block.id] as? CarPageBlock.Input
+                    if (old != null) block.copy(value = old.value) else block
+                }
+                is CarPageBlock.Radio -> {
+                    val old = previous[block.id] as? CarPageBlock.Radio
+                    val selected = old?.options
+                        ?.filter { it.selected }
+                        ?.map { it.id }
+                        ?.toSet()
+                        .orEmpty()
+                    if (selected.isNotEmpty()) {
+                        block.copy(
+                            options = block.options.map { option ->
+                                option.copy(selected = option.id in selected)
+                            },
+                        )
+                    } else {
+                        block
+                    }
+                }
+                else -> block
+            }
+        }
+        return updated.copy(blocks = blocks)
     }
 }

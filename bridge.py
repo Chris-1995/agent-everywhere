@@ -1940,8 +1940,7 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
             flush_text()
             src = _clean_text(node.attrs.get("src", "") or node.attrs.get("data-src", ""))
             alt = _short_text(node.attrs.get("alt", ""), CAR_PAGE_ROW_TITLE_MAX)
-            if src and (src.startswith("http://") or src.startswith("https://")
-                        or src.startswith("data:image/")):
+            if src and (src.startswith("http://") or src.startswith("https://")):
                 counters["image"] += 1
                 blocks.append({
                     "type": "image",

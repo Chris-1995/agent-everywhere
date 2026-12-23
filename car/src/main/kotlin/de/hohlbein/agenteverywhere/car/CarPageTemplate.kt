@@ -90,7 +90,7 @@ fun buildCarPageTemplate(
             onAction = onRetry,
         )
     }
-    if (error.isNullOrBlank() && isShortPanePage(page)) {
+    if (error.isNullOrBlank() && isShortPanePage(page, status)) {
         return buildCarPagePaneTemplate(
             title = headerTitle,
             page = page,
@@ -160,7 +160,7 @@ fun buildCarPagePaneTemplate(
     onButton: (buttonId: String) -> Unit = {},
 ): PaneTemplate {
     val pane = Pane.Builder()
-    val rows = paneRows(page)
+    val rows = statusRows(status) + paneRows(page)
     rows.take(4).forEach { pane.addRow(it) }
     page.blocks.filterIsInstance<CarPageBlock.Image>()
         .firstNotNullOfOrNull { imageFor(it.url) }
@@ -218,13 +218,13 @@ private fun paneRows(page: CarPage): List<Row> {
     return rows
 }
 
-private fun isShortPanePage(page: CarPage): Boolean {
+private fun isShortPanePage(page: CarPage, status: ConnectionStatus): Boolean {
     val blocks = page.blocks
     if (blocks.any { it is CarPageBlock.Radio || it is CarPageBlock.Input }) return false
     val buttonCount = blocks.filterIsInstance<CarPageBlock.Buttons>().sumOf { it.items.size }
     if (buttonCount > 2) return false
     val rows = paneRows(page)
-    return rows.isNotEmpty() && rows.size <= 4
+    return rows.isNotEmpty() && rows.size + statusRows(status).size <= 4
 }
 
 @OptIn(ExperimentalCarApi::class)

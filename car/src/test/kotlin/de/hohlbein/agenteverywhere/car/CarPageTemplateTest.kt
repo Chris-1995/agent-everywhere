@@ -7,11 +7,14 @@ import androidx.car.app.model.PaneTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.SectionedItemTemplate
+import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.CarPage
 import de.hohlbein.agenteverywhere.shared.CarPageBlock
 import de.hohlbein.agenteverywhere.shared.CarPageButton
 import de.hohlbein.agenteverywhere.shared.CarPageOption
 import de.hohlbein.agenteverywhere.shared.CarPageRow
+import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.VpnStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -148,6 +151,45 @@ class CarPageTemplateTest {
         val pane = (template as PaneTemplate).pane
         assertEquals(2, pane.rows.size)
         assertTrue(pane.rows.all { it.onClickDelegate == null && it.toggle == null })
+    }
+
+    @Test
+    fun shortPaneShowsOfflineStatusRowsWithinTheRowBudget() {
+        val status = ConnectionStatus(BridgeStatus.OFFLINE, VpnStatus.OFFLINE)
+        val short = CarPage(
+            title = "Status",
+            blocks = listOf(
+                CarPageBlock.Text("text-1", "Everything is green"),
+                CarPageBlock.Text("text-2", "No action needed"),
+            ),
+        )
+
+        val template = buildCarPageTemplate("Status", short, status = status)
+
+        assertTrue(template is PaneTemplate)
+        val titles = (template as PaneTemplate).pane.rows.map { it.title.toString() }
+        assertEquals(
+            listOf("Bridge offline", "VPN offline", "Everything is green", "No action needed"),
+            titles,
+        )
+        assertTrue(titles.size <= 4)
+    }
+
+    @Test
+    fun offlineShortPageWithManyRowsFallsBackToListTemplate() {
+        val status = ConnectionStatus(BridgeStatus.OFFLINE, VpnStatus.OFFLINE)
+        val short = CarPage(
+            title = "Status",
+            blocks = (1..4).map { index ->
+                CarPageBlock.Text("text-$index", "Line $index")
+            },
+        )
+
+        val template = buildCarPageTemplate("Status", short, status = status)
+
+        assertTrue(template is ListTemplate)
+        val titles = (template as ListTemplate).singleList!!.items.map { (it as Row).title.toString() }
+        assertEquals(listOf("Bridge offline", "VPN offline"), titles.take(2))
     }
 
     @OptIn(ExperimentalCarApi::class)

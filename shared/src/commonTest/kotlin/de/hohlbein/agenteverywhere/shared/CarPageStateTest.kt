@@ -197,6 +197,69 @@ class CarPageStateTest {
     }
 
     @Test
+    fun twoSuccessiveInteractionsKeepEarlierFormState() = runBlocking {
+        val formPage = CarPage(
+            url = testPage.url,
+            title = "Form",
+            blocks = listOf(
+                CarPageBlock.Radio(
+                    "plan",
+                    label = "Plan",
+                    options = listOf(
+                        CarPageOption("starter", "Starter"),
+                        CarPageOption("pro", "Pro"),
+                    ),
+                ),
+                CarPageBlock.Input("first", "First"),
+                CarPageBlock.Input("second", "Second"),
+            ),
+        )
+        val client = CarPageFakeClient(
+            pageResult = { formPage },
+            interactionResult = { elementId, action, value, _ ->
+                formPage.copy(
+                    blocks = formPage.blocks.map { block ->
+                        when {
+                            block is CarPageBlock.Input && block.id == elementId ->
+                                block.copy(value = value.orEmpty())
+                            block is CarPageBlock.Radio && block.id == elementId &&
+                                action == "select" ->
+                                block.copy(
+                                    options = block.options.map {
+                                        it.copy(selected = it.id == value)
+                                    },
+                                )
+                            block is CarPageBlock.Input -> block.copy(value = "")
+                            block is CarPageBlock.Radio ->
+                                block.copy(options = block.options.map { it.copy(selected = false) })
+                            else -> block
+                        }
+                    },
+                )
+            },
+        )
+        val state = CarPageState(client, "ses_x")
+        state.load()
+
+        assertTrue(state.interact("first", "input", "one", formPage.url))
+        assertTrue(state.interact("second", "input", "two", formPage.url))
+
+        val inputs = state.page!!.blocks.filterIsInstance<CarPageBlock.Input>()
+        assertEquals(listOf("one", "two"), inputs.map { it.value })
+
+        assertTrue(state.interact("plan", "select", "pro", formPage.url))
+        assertTrue(state.interact("first", "input", "one more", formPage.url))
+
+        val settled = state.page!!
+        val radio = settled.blocks.filterIsInstance<CarPageBlock.Radio>().single()
+        assertEquals(listOf("pro"), radio.options.filter { it.selected }.map { it.id })
+        assertEquals(
+            listOf("one more", "two"),
+            settled.blocks.filterIsInstance<CarPageBlock.Input>().map { it.value },
+        )
+    }
+
+    @Test
     fun fallbackTextJoinsTheSummaryAndPhoneHint() {
         assertEquals(
             "Not shown here: table. Full page on the phone",

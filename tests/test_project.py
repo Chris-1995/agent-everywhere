@@ -416,6 +416,13 @@ class CarPageHtmlTest(unittest.TestCase):
         self.assertIn("svg", page["fallback"])
         self.assertNotIn("does not fit", all_text)
 
+    def test_data_image_urls_fall_back_to_the_summary(self):
+        html = '<h1>Chart</h1><img src="data:image/png;base64,AAAA" alt="Chart">'
+        page = self.bridge.lavish_html_to_car_page(html)
+        self.assertFalse(any(block["type"] == "image" for block in page["blocks"]))
+        self.assertIn("img", page["fallback"])
+        self.assertEqual(page["phone_hint"], "Full page on the phone")
+
     def test_limits_long_text_and_unsupported_controls_summary(self):
         html = "<h1>" + ("x" * 500) + "</h1><select><option>a</option></select>"
         page = self.bridge.lavish_html_to_car_page(html)
