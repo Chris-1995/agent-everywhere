@@ -173,13 +173,16 @@ class ModelPickerTemplateTest {
     @Test
     fun switchingDisablesModelRowsAndShowsProgress() {
         val state = loadedState().copy(switching = ModelRef("claude-sonnet", "anthropic", "low"))
-        val rowList = rows(buildModelPickerTemplate(state))
+        val rowList = rows(buildModelPickerTemplate(state, query = "sonnet"))
         val titles = rowList.map { it.title.toString() }
 
         assertTrue(titles.contains(MODEL_PICKER_SWITCHING))
         val model = rowList.first { it.title.toString() == "Claude Sonnet" }
         assertFalse(model.isEnabled)
         assertNull(model.onClickDelegate)
+        val recent = rowList.first { it.title.toString() == "Claude Sonnet · High" }
+        assertFalse(recent.isEnabled)
+        assertNull(recent.onClickDelegate)
     }
 
     @Test
