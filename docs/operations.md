@@ -116,7 +116,10 @@ curl -X POST localhost:8787/sessions/<id>/audio \
 The body cap is `AUDIO_MAX_BYTES` (16 MB, about 8 minutes of PCM). Longer recordings are
 split into `AUDIO_CHUNK_SECONDS` (60 s) chunks with `wave`, one request each, and the
 transcripts are joined. Audio lives only in the request memory; nothing is written to the
-state directory or into history, only the transcript enters the session.
+state directory or into history, only the transcript enters the session. The upload needs
+a `Content-Length` header (a chunked body without one is answered with 400 "audio body
+is empty"); an oversize body is drained and then answered with 413, so the car sees the
+rejection instead of a broken pipe.
 
 Transcription goes through OpenCode Go:
 `POST https://opencode.ai/inference/go/openai/v1/chat/completions` with the audio-capable
@@ -136,10 +139,14 @@ sudo chmod 600 /etc/agent-everywhere.env
 sudo systemctl daemon-reload && sudo systemctl restart agent-everywhere
 ```
 
-Errors: a missing key returns 503, an empty or invalid body 400, an oversize body 413, a
+Errors: a missing key returns 503, an empty or invalid body 400 (also an unsupported
+content type; send only the types above), an oversize body 413, a
 busy session 409 (same turn lock as `/say`), a Go error 502 and a timeout 504; the body's
 `error` carries the reason. The Go endpoint is not exercised in CI, only a fake one in
-`tests/test_project.py`.
+`tests/test_project.py`. A real check on 2026-12-23 got `HTTP 429 GoUsageLimitError`
+(the monthly Go allowance was used up), so whether Go's chat-completions path forwards
+the `input_audio` part for MiMo is still unverified; if it ever drops the part, switch
+`AUDIO_MODEL`/`GO_INFERENCE_URL` to the model's native API from the Go catalog.
 
 ## Access from outside
 

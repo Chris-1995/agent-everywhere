@@ -2622,23 +2622,25 @@ def go_api_key() -> str:
     key = os.environ.get(GO_KEY_ENV, "").strip()
     if key:
         return key
-    if _GO_KEY is None:
-        _GO_KEY = ""
-        try:
-            # shortcut: opencode keeps its logins in the SQLite credential table;
-            # upgrade this read if that schema ever changes.
-            with contextlib.closing(sqlite3.connect(
-                    f"file:{GO_AUTH_DB}?mode=ro", uri=True)) as db:
-                row = db.execute(
-                    "select value from credential "
-                    "where integration_id = 'opencode-go' and active = 1"
-                ).fetchone()
-            stored = json.loads(row[0]) if row else None
-            if isinstance(stored, dict):
-                _GO_KEY = str(stored.get("key") or "").strip()
-        except (sqlite3.Error, OSError, ValueError):
-            pass
-    return _GO_KEY
+    if _GO_KEY:
+        return _GO_KEY
+    # Only a non-empty key is cached: after a transient store error, or when the
+    # owner stores the key later, the next voice message retries the store.
+    try:
+        # shortcut: opencode keeps its logins in the SQLite credential table;
+        # upgrade this read if that schema ever changes.
+        with contextlib.closing(sqlite3.connect(
+                f"file:{GO_AUTH_DB}?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "select value from credential "
+                "where integration_id = 'opencode-go' and active = 1"
+            ).fetchone()
+        stored = json.loads(row[0]) if row else None
+        if isinstance(stored, dict):
+            _GO_KEY = str(stored.get("key") or "").strip() or None
+    except (sqlite3.Error, OSError, ValueError):
+        _GO_KEY = None
+    return _GO_KEY or ""
 
 
 def pcm_to_wav(pcm: bytes, rate: int = AUDIO_RATE) -> bytes:
@@ -2681,7 +2683,11 @@ def _audio_payload(body: bytes, content_type: str) -> tuple[str, bytes]:
         raise ValueError("multipart body has no audio part")
     if ctype in ("audio/wav", "audio/x-wav", "audio/wave"):
         return "wav", body
-    return "pcm", body
+    if ctype in ("audio/l16", "audio/pcm", "application/octet-stream"):
+        return "pcm", body
+    raise ValueError(
+        f"unsupported audio type {ctype or '(none)'}: send audio/l16, audio/wav "
+        "or multipart/form-data")
 
 
 def audio_pcm(body: bytes, content_type: str) -> bytes:
@@ -2850,13 +2856,17 @@ class Handler(BaseHTTPRequestHandler):
             body["page"] = page
         return self._send(202, body)
 
-    def _read(self) -> dict:
+    def _content_length(self) -> int:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise ValueError("invalid Content-Length")
         if length < 0:
             raise ValueError("invalid Content-Length")
+        return length
+
+    def _read(self) -> dict:
+        length = self._content_length()
         if not length:
             return {}
         try:
@@ -2867,16 +2877,42 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("body must be a JSON object")
         return data
 
+    def _discard(self, length: int) -> None:
+        """Consume a declared body in bounded chunks so the client can finish writing."""
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 64 * 1024))
+            if not chunk:
+                return
+            remaining -= len(chunk)
+
     def _read_body(self, limit: int) -> bytes:
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            raise ValueError("invalid Content-Length")
-        if length < 0:
-            raise ValueError("invalid Content-Length")
+        length = self._content_length()
         if length > limit:
+            # Drain the body before answering; closing the connection while the
+            # client still writes turns the 413 into a broken pipe on its side.
+            self._discard(length)
             raise OverflowError(f"body larger than {limit} bytes")
         return self.rfile.read(length) if length else b""
+
+    def _begin_turn(self, sid: str):
+        """Take the session turn lock or send 409; None when the turn is refused."""
+        turn_lock = _session_lock(sid, "turn")
+        if not turn_lock.acquire(blocking=False):
+            self._send(409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+            return None
+        pending = get_turn(sid)
+        if pending and pending.get("state") == "pending":
+            turn_lock.release()
+            self._send(409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+            return None
+        return turn_lock
 
     def _post_audio(self, sid: str) -> None:
         try:
@@ -2885,19 +2921,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(413, {"error": str(exc)})
         except ValueError as exc:
             return self._send(400, {"error": str(exc)})
-        turn_lock = _session_lock(sid, "turn")
-        if not turn_lock.acquire(blocking=False):
-            return self._send(409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
+        turn_lock = self._begin_turn(sid)
+        if turn_lock is None:
+            return
         try:
-            pending = get_turn(sid)
-            if pending and pending.get("state") == "pending":
-                return self._send(409, {
-                    "accepted": False,
-                    "error": "a turn is already running in this session",
-                })
             try:
                 pcm = audio_pcm(body, self.headers.get("Content-Type") or "")
             except ValueError as exc:
@@ -2915,19 +2942,10 @@ class Handler(BaseHTTPRequestHandler):
             turn_lock.release()
 
     def _post_say(self, sid: str, text: str) -> None:
-        turn_lock = _session_lock(sid, "turn")
-        if not turn_lock.acquire(blocking=False):
-            return self._send(409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
+        turn_lock = self._begin_turn(sid)
+        if turn_lock is None:
+            return
         try:
-            pending = get_turn(sid)
-            if pending and pending.get("state") == "pending":
-                return self._send(409, {
-                    "accepted": False,
-                    "error": "a turn is already running in this session",
-                })
             return self._say_locked(sid, text)
         finally:
             turn_lock.release()

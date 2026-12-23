@@ -310,5 +310,7 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   from `OPENCODE_GO_API_KEY` or the opencode SQLite credential `opencode-go`
   (`~/.local/share/opencode/opencode.db`); the service unit reads
   `/etc/agent-everywhere.env` optionally (`EnvironmentFile=-`). Audio is never written to
-  state or history. Errors: 503 (no key), 400 (empty/invalid body), 413 (oversize),
-  409 (turn lock), 502 (Go error), 504 (timeout).
+  state or history. The upload requires `Content-Length`; an oversize body is drained
+  before the 413 so the client is not left with a broken pipe. Errors: 503 (no key),
+  400 (empty/invalid body or unsupported content type), 413 (oversize), 409 (turn lock),
+  502 (Go error), 504 (timeout). The Go endpoint is only faked in tests.

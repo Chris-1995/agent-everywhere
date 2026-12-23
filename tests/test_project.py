@@ -756,6 +756,8 @@ class AudioHelpersTest(unittest.TestCase):
             self.bridge.audio_pcm(stereo.getvalue(), "audio/wav")
         with self.assertRaises(ValueError):
             self.bridge.audio_pcm(b"\x00", "audio/l16")
+        with self.assertRaises(ValueError):
+            self.bridge.audio_pcm(b"\x00\x00", "audio/mpeg")
 
     def test_go_transcribe_reads_content_parts(self):
         class Response:
@@ -868,6 +870,26 @@ class AudioHelpersTest(unittest.TestCase):
                 unittest.mock.patch.object(self.bridge, "GO_AUTH_DB", db), \
                 unittest.mock.patch.object(self.bridge, "_GO_KEY", None):
             self.assertEqual(self.bridge.go_api_key(), "stored-key")
+
+    def test_go_api_key_retries_after_a_missing_store(self):
+        db = Path(self.tmp.name) / "auth.db"
+        env = {k: v for k, v in os.environ.items() if k != "OPENCODE_GO_API_KEY"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(self.bridge, "GO_AUTH_DB", db), \
+                unittest.mock.patch.object(self.bridge, "_GO_KEY", None):
+            self.assertEqual(self.bridge.go_api_key(), "")
+            con = sqlite3.connect(db)
+            try:
+                con.execute(
+                    "create table credential "
+                    "(integration_id text, value text, active integer)")
+                con.execute(
+                    "insert into credential values ('opencode-go', ?, 1)",
+                    (json.dumps({"type": "api", "key": "later-key"}),))
+                con.commit()
+            finally:
+                con.close()
+            self.assertEqual(self.bridge.go_api_key(), "later-key")
 
 
 class BridgeHttpTest(unittest.TestCase):
@@ -3887,7 +3909,13 @@ class BridgeHttpTest(unittest.TestCase):
 
     def test_audio_route_transcribes_pcm_and_starts_turn(self):
         pcm = b"\x01\x00" * 16000
-        seen = []
+        seen, prompts = [], []
+        turn_run = self._turn_run()
+
+        def run(cmd, **kwargs):
+            if cmd[3].endswith("/prompt"):
+                prompts.append(json.loads(cmd[-1])["text"])
+            return turn_run(cmd, **kwargs)
 
         def transcribe(data, session):
             seen.append((data, session))
@@ -3896,13 +3924,17 @@ class BridgeHttpTest(unittest.TestCase):
         with unittest.mock.patch.object(
                 self.bridge, "transcribe_pcm", side_effect=transcribe), \
                 unittest.mock.patch.object(
-                    self.bridge.subprocess, "run", side_effect=self._turn_run()):
+                    self.bridge.subprocess, "run", side_effect=run):
             code, body = self._post_raw("/sessions/ses_x/audio", pcm, "audio/l16")
 
         self.assertEqual(code, 200)
         self.assertEqual(body["answer"], "Hi")
         self.assertEqual(body["user"]["text"], "Hallo Welt")
         self.assertEqual(seen, [(pcm, "ses_x")])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("Hallo Welt", prompts[0])
+        self.assertNotIn(base64.b64encode(pcm).decode(), prompts[0])
+        self.assertNotIn(pcm.decode("latin-1"), prompts[0])
 
     def test_audio_route_accepts_multipart_wav(self):
         pcm = b"\x02\x00" * 800
@@ -3931,11 +3963,20 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(seen, [pcm])
 
     def test_audio_route_rejects_oversize_body(self):
-        with unittest.mock.patch.object(self.bridge, "AUDIO_MAX_BYTES", 8):
+        # 16 MB is past the socket buffers on both sides, so the client cannot
+        # finish writing before it reads the answer: a 413 proves the handler
+        # drained the body instead of closing the connection under it.
+        with unittest.mock.patch.object(self.bridge, "AUDIO_MAX_BYTES", 64 * 1024):
             code, body = self._post_raw(
-                "/sessions/ses_x/audio", b"\x00\x00" * 10, "audio/l16")
+                "/sessions/ses_x/audio", b"\x00" * (16 * 1024 * 1024), "audio/l16")
         self.assertEqual(code, 413)
         self.assertIn("larger than", body["error"])
+
+    def test_audio_route_rejects_unsupported_type(self):
+        code, body = self._post_raw(
+            "/sessions/ses_x/audio", b"\x00\x00", "audio/mpeg")
+        self.assertEqual(code, 400)
+        self.assertIn("unsupported audio type", body["error"])
 
     def test_audio_route_rejects_busy_session(self):
         lock = self.bridge._session_lock("ses_x", "turn")
