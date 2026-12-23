@@ -285,6 +285,7 @@ class SessionsScreen(
             onSelected = ::openSession,
             onDelete = ::requestDelete,
             context = carContext,
+            notificationsEnabled = notificationsAllowed(carContext),
         )
     }
 }

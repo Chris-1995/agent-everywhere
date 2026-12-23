@@ -224,7 +224,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service
-  `PendingIntent`), a mark-as-read action that only cancels the notification and, when
+  `PendingIntent`), a mark-as-read action (cancels the notification and, when the card
+  carries `EXTRA_ANSWER_FINGERPRINT`, records the answer as handled through
+  `AnswerWatcher.markHandled`) and, when
   the session kind is passed, a content `PendingIntent` that launches the app with
   `session_id`, `session_title` and `session_kind`. Channel `messages` (high importance,
   category message) is created by `ensureMessageChannel`, also called from
@@ -579,7 +581,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `onNewIntent` updates an already running activity. A `session_id` without kind opens
   through `PhoneApp` as a decision session, so it is added to the local list like any
   other open. Notification replies use the same `NotificationReplyService` and
-  `sendReply` path as the car, and mark-as-read cancels the notification.
+  `sendReply` path as the car, and mark-as-read cancels the notification and records the
+  answer fingerprint, so the background watch does not repeat the card.
 - Phone local removal (#83, #113, #116): the pull-to-refresh overlay indicator is
   disabled (#71) and reloads show the content `Reloading sessions` row. Each row overflow
   opens `Remove from list` (test tag `session_remove_<id>`); confirming
@@ -851,6 +854,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the last preview/time; the server session stays the source of truth for the conversation.
 - `shared/jvmCommonMain/FileChatListStore.kt` stores one JSON file (`{"entries":[...]}`)
   atomically; missing or corrupt files load as an empty list (fresh install starts empty).
+  The atomic write is the shared `writeJsonAtomically` (`JsonFiles.kt`), used by all four
+  JSON file stores (`FileChatListStore`, `FileChatCacheStore`, `FileModelRecentsStore`,
+  `FileAnswerSeenStore`).
   Phone uses `filesDir/local-chats.json`, car `filesDir/local-chats.json`, desktop
   `$XDG_DATA_HOME/agent-everywhere/local-chats.json` (`defaultDesktopChatListFile`).
 - `SessionsFlow` takes `localList: ChatListStore`; `load()` fetches the server list and
@@ -1136,3 +1142,73 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Background answer notifications (#165, 2026-12-23)
+
+- `AnswerWatch.kt` in `shared/commonMain` finds agent answers that finished since the
+  last poll: `AnswerSeen`/`AnswerSeenStore` keep one fingerprint per session
+  (`answerFingerprint` = `time:length:hashCode`, because the bridge may reuse a
+  timestamp). A session seen for the first time with an answer already there only
+  remembers it (old answers after a fresh install are not news); a session seen without
+  an assistant answer is stored as `UNANSWERED_SESSION` (`"unanswered"`), so its first
+  answer is still reported. A changed newest assistant message is reported once.
+  `markHandled` records a dismissed card but keeps a newer stored answer.
+  `FileAnswerSeenStore` (`jvmCommonMain`) persists it as `filesDir/answer-watch.json`.
+- `AnswerWatchJobService` in the car module polls through `JobScheduler` (15 minutes,
+  the platform minimum, network-any, persisted) with
+  `sessionsWithMessages(limit=10, historyLimit=5)` and posts one `MessagingStyle` card
+  per session through `postAnswerNotification`, with `setOnlyAlertOnce(true)` and the
+  session's recent messages. `AnswerWatcher.pollAndDeliver(sessions, isPending,
+  deliver)` (the plain `poll` delegates with an always-successful delivery) skips a
+  session whose `client.pendingTurn(id)` is not null: its newest assistant message is
+  only the partial preview of a running turn, and recording it would hide the finished
+  answer. A pending check that throws (the bridge answers 502 while a failed turn is
+  stored) is caught per session and treated as pending, so one broken turn cannot kill
+  the whole watch. The check runs only for a session that is new or whose answer changed,
+  so an unchanged poll costs no extra request. `deliver` posts the card and returns
+  whether it arrived; a failed or
+  throwing delivery keeps the old fingerprint, so the next poll retries the answer
+  instead of losing it (a blocked channel or a `notify` failure cannot swallow it).
+  `scheduleAnswerWatch` runs from `MainActivity.onCreate` and
+  `AgentEverywhereCarAppService.onCreate`, so car-only installs schedule it too, and it
+  returns early while the job is already pending so opening the app cannot restart the
+  15-minute period; `ANSWER_WATCH_JOB_ID = 165` is what the car E2E forces with
+  `cmd jobscheduler run -f`.
+- The seen map is capped at 200 sessions (oldest fingerprints by answer time dropped),
+  so `answer-watch.json` does not grow with every session ever seen.
+- Channel `messages` stays HIGH; `messages_open` (LOW) is used while
+  `ChatVisibility.isOpen(sessionId)` is true. `VisibleChat` is the default
+  `ChatVisibility` adapter and keeps one id per surface (`carSessionId`,
+  `phoneSessionId`); `pollAnswerWatch`/`postAnswerAndRemember` take a
+  `ChatVisibility` so a test or another surface can pass its own. The car
+  `ChatScreen` clears it on `ON_STOP`, the
+  phone `PhoneChatScreen` observes `LocalLifecycleOwner` (`ON_START`/`ON_STOP`) because
+  its composition survives Home or a locked screen. An answer that arrives while its
+  chat is open makes no heads-up. In the car the host provides play-aloud for a
+  `MessagingStyle` notification; the app supplies reply and mark-as-read.
+- Mark-as-read cancels the card and records its `EXTRA_ANSWER_FINGERPRINT` through
+  `AnswerWatcher.markHandled`, so the watch cannot post it again. In-app answer posts go
+  through `postAnswerAndRemember`, which passes that fingerprint to the card and records
+  it on `Dispatchers.IO`, so a later poll does not repeat the card and mark-as-read works
+  there too; it also uses `setOnlyAlertOnce(true)` and the quiet channel while the chat is
+  open, like the background post. `notificationsAllowed(context, quiet)` counts a
+  channel at `IMPORTANCE_NONE` as disabled, not only the app-level switch: a post that
+  cannot be shown is logged instead of dropped silently, and the car session list shows
+  `NOTIFICATION_HINT` through the same check.
+- `POST_NOTIFICATIONS` is requested by `MainActivity` at first start and declared in the
+  app manifest; `RECEIVE_BOOT_COMPLETED` keeps the persisted job alive across reboots.
+- Tests: shared `AnswerWatcherTest` (detection, first answer of an unanswered session,
+  pending-turn skip, pending asked only for new/changed answers, undelivered answer
+  retried, mark-handled, cap) and desktop `FileAnswerSeenStoreTest`; car
+  `CarNotificationsTest` (plain-text lines, quiet channel, stable id). Phone E2E
+  `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt` waits up to 5 s for
+  `activeNotifications` to contain the card (the notification service posts
+  asynchronously) and asserts the MessagingStyle content, the reply action,
+  `FLAG_ONLY_ALERT_ONCE`, the quiet channel while the chat is open and a content intent
+  (tapping opens the session). Car E2E waits for `answer-watch.json` to be seeded and to
+  change instead of sleeping, takes the expected answer text from the fake bridge's
+  `/say` response, writes `dumpsys-notification.txt` and screenshots the DHU only after
+  the shade entry matched, within `HUN_WINDOW = 8 s` of the first match so the
+  short-lived heads-up is kept: the first successful shot inside that window becomes
+  `16-dhu-notification.png`, and once the window has passed the run fails instead of
+  copying a stale frame that shows no heads-up.

@@ -2,7 +2,6 @@ package de.hohlbein.agenteverywhere.shared
 
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,8 +31,6 @@ class FileModelRecentsStore(private val file: Path) : ModelRecentsStore {
     }
 
     override fun save(models: List<ModelRef>) {
-        val parent = file.toAbsolutePath().parent
-        Files.createDirectories(parent)
         val array = JSONArray()
         models.forEach { model ->
             val item = JSONObject()
@@ -43,21 +40,6 @@ class FileModelRecentsStore(private val file: Path) : ModelRecentsStore {
             array.put(item)
         }
         val body = JSONObject().put("models", array).toString()
-        val temp = Files.createTempFile(parent, file.fileName.toString(), ".tmp")
-        try {
-            Files.write(temp, body.toByteArray(Charsets.UTF_8))
-            runCatching {
-                Files.move(
-                    temp,
-                    file,
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            }.getOrElse {
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            runCatching { Files.deleteIfExists(temp) }
-        }
+        writeJsonAtomically(file, body)
     }
 }

@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,7 +58,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import de.hohlbein.agenteverywhere.car.postAnswerNotification
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import de.hohlbein.agenteverywhere.car.VisibleChat
+import de.hohlbein.agenteverywhere.car.postAnswerAndRemember
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.DesignTokens
@@ -93,6 +98,27 @@ fun PhoneChatScreen(
 
     BackHandler(enabled = !overlay.isOpen, onBack = onBack)
 
+    // The background answer watch keeps this chat's cards on the quiet channel. The
+    // composition outlives Home or a locked screen, so the flag follows the lifecycle.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, session.id) {
+        val observer = object : LifecycleEventObserver {
+            override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+                when (event) {
+                    Lifecycle.Event.ON_START -> VisibleChat.phoneSessionId = session.id
+                    Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY ->
+                        if (VisibleChat.phoneSessionId == session.id) VisibleChat.phoneSessionId = null
+                    else -> Unit
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (VisibleChat.phoneSessionId == session.id) VisibleChat.phoneSessionId = null
+        }
+    }
+
     LaunchedEffect(session.id) {
         client.syncChannel(session.id, "phone")
     }
@@ -114,7 +140,7 @@ fun PhoneChatScreen(
             )
         },
         onAssistantAnswer = { answer ->
-            postAnswerNotification(
+            postAnswerAndRemember(
                 context,
                 session.id,
                 session.title,

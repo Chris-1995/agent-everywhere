@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -17,11 +18,33 @@ const val REPLY_RESULT_KEY = "reply_text"
 const val EXTRA_SESSION_ID = "session_id"
 const val EXTRA_SESSION_TITLE = "session_title"
 const val EXTRA_SESSION_KIND = "session_kind"
+const val EXTRA_ANSWER_FINGERPRINT = "answer_fingerprint"
 const val ACTION_REPLY = "de.hohlbein.agenteverywhere.action.REPLY"
 const val ACTION_MARK_READ = "de.hohlbein.agenteverywhere.action.MARK_READ"
-private const val MESSAGES_CHANNEL_ID = "messages"
+internal const val TAG = "AgentEverywhere"
+internal const val MESSAGES_CHANNEL_ID = "messages"
+
+// Answers that arrive while their chat is on screen stay on this low channel: no heads-up,
+// no sound, only the shade entry.
+internal const val OPEN_CHAT_CHANNEL_ID = "messages_open"
 
 fun notificationId(sessionId: String): Int = sessionId.hashCode()
+
+/** One line of a messaging card: plain text, already markdown-free. */
+data class AnswerLine(val text: String, val time: Long, val fromUser: Boolean)
+
+/**
+ * The conversation a messaging card shows, oldest first, with the agent's text as plain
+ * text. Pure so the JVM tests can check the content without an Android notification.
+ */
+fun answerLines(messages: List<Message>): List<AnswerLine> =
+    messages.filter { it.text.isNotBlank() }.map { message ->
+        AnswerLine(
+            text = if (message.role == "user") message.text else markdownToPlainText(message.text),
+            time = message.time,
+            fromUser = message.role == "user",
+        )
+    }
 
 fun replyRemoteInput(): RemoteInput =
     RemoteInput.Builder(REPLY_RESULT_KEY)
@@ -54,7 +77,11 @@ fun replyAction(
         .setShowsUserInterface(false)
         .build()
 
-private fun markReadAction(context: Context, sessionId: String): NotificationCompat.Action =
+private fun markReadAction(
+    context: Context,
+    sessionId: String,
+    fingerprint: String?,
+): NotificationCompat.Action =
     NotificationCompat.Action.Builder(
         R.drawable.ic_notification,
         "Mark as read",
@@ -64,6 +91,7 @@ private fun markReadAction(context: Context, sessionId: String): NotificationCom
             Intent(context, NotificationReplyService::class.java).apply {
                 action = ACTION_MARK_READ
                 putExtra(EXTRA_SESSION_ID, sessionId)
+                fingerprint?.let { putExtra(EXTRA_ANSWER_FINGERPRINT, it) }
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         ),
@@ -81,6 +109,31 @@ fun ensureMessageChannel(context: Context) {
             NotificationManager.IMPORTANCE_HIGH,
         ),
     )
+    manager.createNotificationChannel(
+        NotificationChannel(
+            OPEN_CHAT_CHANNEL_ID,
+            "Messages while a chat is open",
+            NotificationManager.IMPORTANCE_LOW,
+        ),
+    )
+}
+
+/** The normal high channel, or the quiet one while the chat is on screen. */
+fun messageChannelId(quiet: Boolean): String =
+    if (quiet) OPEN_CHAT_CHANNEL_ID else MESSAGES_CHANNEL_ID
+
+/**
+ * Whether a card can actually appear: the app is allowed to notify and the channel
+ * it would use is not turned off. A blocked channel accepts `notify()` and shows
+ * nothing, so it counts as disabled.
+ */
+fun notificationsAllowed(context: Context, quiet: Boolean = false): Boolean {
+    val manager = NotificationManagerCompat.from(context)
+    if (!manager.areNotificationsEnabled()) return false
+    val channel = context.getSystemService(NotificationManager::class.java)
+        ?.getNotificationChannel(messageChannelId(quiet))
+        ?: return true
+    return channel.importance != NotificationManager.IMPORTANCE_NONE
 }
 
 private fun openSessionIntent(
@@ -119,21 +172,30 @@ fun buildAnswerNotification(
     context: Context,
     sessionId: String,
     title: String,
-    answer: Message,
+    messages: List<Message>,
     kind: SessionKind? = null,
+    onlyAlertOnce: Boolean = false,
+    quiet: Boolean = false,
+    fingerprint: String? = null,
 ): Notification {
     ensureMessageChannel(context)
-    val timestamp = if (answer.time > 0) answer.time else System.currentTimeMillis()
     val style = NotificationCompat.MessagingStyle(selfPerson)
         .setConversationTitle(title)
-        .addMessage(markdownToPlainText(answer.text), timestamp, agentPerson)
-    val builder = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
+    answerLines(messages).forEach { line ->
+        style.addMessage(
+            line.text,
+            if (line.time > 0) line.time else System.currentTimeMillis(),
+            if (line.fromUser) selfPerson else agentPerson,
+        )
+    }
+    val builder = NotificationCompat.Builder(context, messageChannelId(quiet))
         .setSmallIcon(R.drawable.ic_notification)
         .setStyle(style)
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
         .addAction(replyAction(context, sessionId, title, kind))
-        .addAction(markReadAction(context, sessionId))
+        .addAction(markReadAction(context, sessionId, fingerprint))
         .setAutoCancel(true)
+        .setOnlyAlertOnce(onlyAlertOnce)
     if (kind != null) {
         openSessionPendingIntent(context, sessionId, title, kind)?.let { builder.setContentIntent(it) }
     }
@@ -144,15 +206,35 @@ fun postAnswerNotification(
     context: Context,
     sessionId: String,
     title: String,
-    answer: Message,
+    messages: List<Message>,
     kind: SessionKind? = null,
-) {
+    onlyAlertOnce: Boolean = false,
+    quiet: Boolean = false,
+    fingerprint: String? = null,
+): Boolean {
     val manager = NotificationManagerCompat.from(context)
-    if (!manager.areNotificationsEnabled()) return
-    manager.notify(
-        notificationId(sessionId),
-        buildAnswerNotification(context, sessionId, title, answer, kind),
-    )
+    if (!notificationsAllowed(context, quiet)) {
+        // The car session list shows a hint for this; never drop a post without a trace.
+        Log.w(TAG, "Answer notification for $sessionId not shown: notifications or the channel are disabled")
+        return false
+    }
+    return runCatching {
+        manager.notify(
+            notificationId(sessionId),
+            buildAnswerNotification(
+                context,
+                sessionId,
+                title,
+                messages,
+                kind,
+                onlyAlertOnce,
+                quiet,
+                fingerprint,
+            ),
+        )
+    }.onFailure {
+        Log.w(TAG, "Answer notification for $sessionId failed", it)
+    }.isSuccess
 }
 
 fun buildReplyFailureNotification(
@@ -176,7 +258,7 @@ fun buildReplyFailureNotification(
         .setStyle(style)
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
         .addAction(replyAction(context, sessionId, title, kind))
-        .addAction(markReadAction(context, sessionId))
+        .addAction(markReadAction(context, sessionId, null))
         .setAutoCancel(true)
     if (kind != null) {
         openSessionPendingIntent(context, sessionId, title, kind)?.let { builder.setContentIntent(it) }
@@ -193,7 +275,10 @@ fun postReplyFailureNotification(
     kind: SessionKind? = null,
 ) {
     val manager = NotificationManagerCompat.from(context)
-    if (!manager.areNotificationsEnabled()) return
+    if (!manager.areNotificationsEnabled()) {
+        Log.w(TAG, "Reply failure notification for $sessionId not shown: notifications are disabled")
+        return
+    }
     manager.notify(
         notificationId(sessionId),
         buildReplyFailureNotification(context, sessionId, title, error, replyText, kind),

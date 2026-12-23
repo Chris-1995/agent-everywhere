@@ -8,6 +8,12 @@ import androidx.car.app.Session
 import androidx.car.app.validation.HostValidator
 
 class AgentEverywhereCarAppService : CarAppService() {
+    override fun onCreate() {
+        super.onCreate()
+        // Car-only installs never open the phone activity; schedule the answer watch here.
+        scheduleAnswerWatch(this)
+    }
+
     override fun createHostValidator(): HostValidator {
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             return HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
