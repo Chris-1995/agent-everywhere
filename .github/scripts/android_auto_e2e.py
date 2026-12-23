@@ -651,7 +651,6 @@ def bridge_request_seen(requests_log: Path, timeout: float) -> bool:
 
 # Must match ANSWER_WATCH_JOB_ID in car/.../AnswerWatch.kt.
 ANSWER_WATCH_JOB_ID = 165
-ANSWER_TEXT = "Answer from the car bridge"
 
 
 def bridge_post(path: str, payload: dict) -> str:
@@ -715,7 +714,7 @@ def wait_for_answer_notification(
 
     A heads-up is gone after a few seconds while the shade entry stays, so a shot taken
     only after this returns can miss it. Every iteration keeps its numbered shot; the
-    earliest one (closest to the post) is also copied to `shot`."""
+    shot of the iteration that matched is also copied to `shot`."""
     deadline = time.time() + timeout
     dump = ""
     iteration = 0
@@ -729,7 +728,7 @@ def wait_for_answer_notification(
         dump = notification_dump()
         if "de.hohlbein.agenteverywhere" in dump and text in dump:
             if candidates:
-                shutil.copyfile(candidates[0], shot)
+                shutil.copyfile(candidates[-1], shot)
             return dump
         time.sleep(1)
     return dump
@@ -747,12 +746,15 @@ def check_answer_notification(dhu: Dhu, ui: Ui) -> Dhu:
     if not wait_for_answer_watch_seed():
         raise RuntimeError("the answer watch did not write its first fingerprints")
     seeded = answer_watch_state()
-    answer = bridge_post("/sessions/ses_car_1/say", {"text": "Is the car ready?"})
-    log(f"fake bridge answered: {answer}")
+    response = bridge_post("/sessions/ses_car_1/say", {"text": "Is the car ready?"})
+    log(f"fake bridge answered: {response}")
+    answer_text = json.loads(response).get("answer", "")
+    if not answer_text:
+        raise RuntimeError(f"the fake bridge returned no answer text: {response}")
     if not wait_for_answer_watch_update(seeded):
         raise RuntimeError("the answer watch did not poll after the answer")
     dump = wait_for_answer_notification(
-        ANSWER_TEXT,
+        answer_text,
         dhu=dhu,
         shot=OUT / "16-dhu-notification.png",
     )
@@ -760,7 +762,7 @@ def check_answer_notification(dhu: Dhu, ui: Ui) -> Dhu:
     checks = {
         "messaging style extras": "android.messages" in dump,
         "conversation title": "Road trip notes" in dump,
-        "answer text": ANSWER_TEXT in dump,
+        "answer text": answer_text in dump,
     }
     # dumpsys does not always print the action's RemoteInput; the phone E2E asserts
     # the reply action on the real Notification object.

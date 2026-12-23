@@ -122,6 +122,20 @@ fun ensureMessageChannel(context: Context) {
 fun messageChannelId(quiet: Boolean): String =
     if (quiet) OPEN_CHAT_CHANNEL_ID else MESSAGES_CHANNEL_ID
 
+/**
+ * Whether a card can actually appear: the app is allowed to notify and the channel
+ * it would use is not turned off. A blocked channel accepts `notify()` and shows
+ * nothing, so it counts as disabled.
+ */
+fun notificationsAllowed(context: Context, quiet: Boolean = false): Boolean {
+    val manager = NotificationManagerCompat.from(context)
+    if (!manager.areNotificationsEnabled()) return false
+    val channel = context.getSystemService(NotificationManager::class.java)
+        ?.getNotificationChannel(messageChannelId(quiet))
+        ?: return true
+    return channel.importance != NotificationManager.IMPORTANCE_NONE
+}
+
 private fun openSessionIntent(
     context: Context,
     sessionId: String,
@@ -199,9 +213,9 @@ fun postAnswerNotification(
     fingerprint: String? = null,
 ): Boolean {
     val manager = NotificationManagerCompat.from(context)
-    if (!manager.areNotificationsEnabled()) {
+    if (!notificationsAllowed(context, quiet)) {
         // The car session list shows a hint for this; never drop a post without a trace.
-        Log.w(TAG, "Answer notification for $sessionId not shown: notifications are disabled")
+        Log.w(TAG, "Answer notification for $sessionId not shown: notifications or the channel are disabled")
         return false
     }
     return runCatching {
@@ -222,16 +236,6 @@ fun postAnswerNotification(
         Log.w(TAG, "Answer notification for $sessionId failed", it)
     }.isSuccess
 }
-
-fun postAnswerNotification(
-    context: Context,
-    sessionId: String,
-    title: String,
-    answer: Message,
-    kind: SessionKind? = null,
-    fingerprint: String? = null,
-): Boolean =
-    postAnswerNotification(context, sessionId, title, listOf(answer), kind, fingerprint = fingerprint)
 
 fun buildReplyFailureNotification(
     context: Context,

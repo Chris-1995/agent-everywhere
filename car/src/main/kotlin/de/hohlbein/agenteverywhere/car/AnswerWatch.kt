@@ -7,7 +7,6 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.util.Log
-import androidx.core.app.NotificationManagerCompat
 import de.hohlbein.agenteverywhere.shared.AnswerSeenStore
 import de.hohlbein.agenteverywhere.shared.AnswerWatcher
 import de.hohlbein.agenteverywhere.shared.BridgeClient
@@ -77,7 +76,7 @@ fun pollAnswerWatch(
     client: BridgeClient = HttpBridgeClient(bridgeUrl(context)),
     watcher: AnswerWatcher = AnswerWatcher(answerWatchStore(context)),
 ): List<String> {
-    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+    if (!notificationsAllowed(context)) {
         // Keep the fingerprints as they are, so a later grant still reports the answers
         // that arrived meanwhile instead of losing them.
         Log.w(TAG, "Answer watch skipped: notifications are disabled")
@@ -89,7 +88,7 @@ fun pollAnswerWatch(
         Log.w(TAG, "Answer watch could not reach the bridge", it)
         return emptyList()
     }
-    return watcher.poll(sessions).mapNotNull { session ->
+    return watcher.poll(sessions) { client.pendingTurn(it) != null }.mapNotNull { session ->
         if (postBackgroundAnswer(context, session)) session.id else null
     }
 }
@@ -130,9 +129,17 @@ fun postAnswerAndRemember(
     kind: SessionKind? = null,
 ) {
     val fingerprint = answerFingerprint(answer)
-    if (postAnswerNotification(context, sessionId, title, answer, kind, fingerprint)) {
-        rememberHandledAnswer(context, sessionId, fingerprint)
-    }
+    val posted = postAnswerNotification(
+        context = context,
+        sessionId = sessionId,
+        title = title,
+        messages = listOf(answer),
+        kind = kind,
+        onlyAlertOnce = true,
+        quiet = VisibleChat.isOpen(sessionId),
+        fingerprint = fingerprint,
+    )
+    if (posted) rememberHandledAnswer(context, sessionId, fingerprint)
 }
 
 /** Runs one poll off the main thread and releases the job when it is done. */

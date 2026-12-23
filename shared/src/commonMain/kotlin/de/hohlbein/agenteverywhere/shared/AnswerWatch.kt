@@ -29,15 +29,18 @@ private const val MAX_SEEN_ANSWERS = 200
  *
  * A session seen for the first time is remembered without a notification: after a
  * fresh install the old answers are not news. Only a changed newest assistant message
- * counts, so repeated polls and reused timestamps stay quiet.
+ * counts, so repeated polls and reused timestamps stay quiet. A session whose turn is
+ * still running is skipped entirely: its newest assistant message is only a partial
+ * answer, and recording it would hide the finished one.
  */
 class AnswerWatcher(private val store: AnswerSeenStore) {
     /** Sessions with a new answer; their messages already carry the newest state. */
-    fun poll(sessions: List<Session>): List<Session> {
+    fun poll(sessions: List<Session>, isPending: (String) -> Boolean = { false }): List<Session> {
         val seen = runCatching { store.load() }.getOrDefault(AnswerSeen())
         val next = seen.answers.toMutableMap()
         val fresh = mutableListOf<Session>()
         for (session in sessions) {
+            if (isPending(session.id)) continue
             val answer = session.messages.lastOrNull { it.role == "assistant" && it.text.isNotBlank() }
                 ?: continue
             val fingerprint = answerFingerprint(answer)

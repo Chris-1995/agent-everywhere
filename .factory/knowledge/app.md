@@ -1122,7 +1122,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the platform minimum, network-any, persisted) with
   `sessionsWithMessages(limit=10, historyLimit=5)` and posts one `MessagingStyle` card
   per session through `postAnswerNotification`, with `setOnlyAlertOnce(true)` and the
-  session's recent messages. `scheduleAnswerWatch` runs from `MainActivity.onCreate` and
+  session's recent messages. `AnswerWatcher.poll(sessions, isPending)` skips a session
+  whose `client.pendingTurn(id)` is not null: its newest assistant message is only the
+  partial preview of a running turn, and recording it would hide the finished answer.
+  `scheduleAnswerWatch` runs from `MainActivity.onCreate` and
   `AgentEverywhereCarAppService.onCreate`, so car-only installs schedule it too, and it
   returns early while the job is already pending so opening the app cannot restart the
   15-minute period; `ANSWER_WATCH_JOB_ID = 165` is what the car E2E forces with
@@ -1140,14 +1143,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `AnswerWatcher.markHandled`, so the watch cannot post it again. In-app answer posts go
   through `postAnswerAndRemember`, which passes that fingerprint to the card and records
   it on `Dispatchers.IO`, so a later poll does not repeat the card and mark-as-read works
-  there too. A post that cannot be shown (permission or channel off) is logged instead of
-  dropped silently, and the car session list shows `NOTIFICATION_HINT` when
-  notifications are disabled.
+  there too; it also uses `setOnlyAlertOnce(true)` and the quiet channel while the chat is
+  open, like the background post. `notificationsAllowed(context, quiet)` counts a
+  channel at `IMPORTANCE_NONE` as disabled, not only the app-level switch: a post that
+  cannot be shown is logged instead of dropped silently, and the car session list shows
+  `NOTIFICATION_HINT` through the same check.
 - `POST_NOTIFICATIONS` is requested by `MainActivity` at first start and declared in the
   app manifest; `RECEIVE_BOOT_COMPLETED` keeps the persisted job alive across reboots.
-- Tests: shared `AnswerWatcherTest` (detection, mark-handled, cap) and desktop
-  `FileAnswerSeenStoreTest`; car `CarNotificationsTest` (plain-text lines, quiet channel,
-  stable id); phone E2E `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt`;
-  car E2E waits for `answer-watch.json` to be seeded and to change instead of sleeping,
-  writes `dumpsys-notification.txt` and screenshots the DHU on every poll iteration so
-  the short-lived HUN is kept.
+- Tests: shared `AnswerWatcherTest` (detection, pending-turn skip, mark-handled, cap) and
+  desktop `FileAnswerSeenStoreTest`; car `CarNotificationsTest` (plain-text lines, quiet
+  channel, stable id); phone E2E
+  `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt`; car E2E waits for
+  `answer-watch.json` to be seeded and to change instead of sleeping, takes the expected
+  answer text from the fake bridge's `/say` response, writes
+  `dumpsys-notification.txt` and screenshots the DHU on every poll iteration so the
+  short-lived HUN is kept (the shot of the matching iteration becomes
+  `16-dhu-notification.png`).

@@ -140,6 +140,37 @@ class AnswerWatcherTest {
     }
 
     @Test
+    fun aPendingTurnIsNeitherReportedNorRecorded() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(listOf(session("ses_one", answer("Old answer", 1))))
+
+        val pending = watcher.poll(
+            listOf(session("ses_one", answer("Old answer", 1), answer("Half an answer", 2))),
+        ) { it == "ses_one" }
+
+        assertTrue(pending.isEmpty())
+        assertEquals(
+            answerFingerprint(answer("Old answer", 1)),
+            store.seen.answers["ses_one"],
+        )
+
+        val finished = watcher.poll(
+            listOf(
+                session(
+                    "ses_one",
+                    answer("Old answer", 1),
+                    answer("Half an answer", 2),
+                    answer("The finished answer", 3),
+                ),
+            ),
+        )
+
+        assertEquals(listOf("ses_one"), finished.map { it.id })
+        assertEquals("The finished answer", finished.single().messages.last().text)
+    }
+
+    @Test
     fun markHandledDoesNotReplaceANewerAnswer() {
         val newer = answer("Newer answer", 20)
         val store = MemorySeenStore(AnswerSeen(mapOf("ses_one" to answerFingerprint(newer))))

@@ -3,7 +3,6 @@ package de.hohlbein.agenteverywhere.car
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Template
-import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -271,8 +270,7 @@ class SessionsScreen(
             onSelected = ::openSession,
             onDelete = ::requestDelete,
             context = carContext,
-            notificationsEnabled = NotificationManagerCompat.from(carContext)
-                .areNotificationsEnabled(),
+            notificationsEnabled = notificationsAllowed(carContext),
         )
     }
 }
