@@ -1128,12 +1128,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the platform minimum, network-any, persisted) with
   `sessionsWithMessages(limit=10, historyLimit=5)` and posts one `MessagingStyle` card
   per session through `postAnswerNotification`, with `setOnlyAlertOnce(true)` and the
-  session's recent messages. `AnswerWatcher.poll(sessions, isPending)` skips a session
-  whose `client.pendingTurn(id)` is not null: its newest assistant message is only the
-  partial preview of a running turn, and recording it would hide the finished answer.
-  A pending check that throws (the bridge answers 502 while a failed turn is stored) is
-  caught per session and treated as pending, so one broken turn cannot kill the whole
-  watch.
+  session's recent messages. `AnswerWatcher.pollAndDeliver(sessions, isPending,
+  deliver)` (the plain `poll` delegates with an always-successful delivery) skips a
+  session whose `client.pendingTurn(id)` is not null: its newest assistant message is
+  only the partial preview of a running turn, and recording it would hide the finished
+  answer. A pending check that throws (the bridge answers 502 while a failed turn is
+  stored) is caught per session and treated as pending, so one broken turn cannot kill
+  the whole watch. `deliver` posts the card and returns whether it arrived; a failed or
+  throwing delivery keeps the old fingerprint, so the next poll retries the answer
+  instead of losing it (a blocked channel or a `notify` failure cannot swallow it).
   `scheduleAnswerWatch` runs from `MainActivity.onCreate` and
   `AgentEverywhereCarAppService.onCreate`, so car-only installs schedule it too, and it
   returns early while the job is already pending so opening the app cannot restart the
@@ -1142,8 +1145,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - The seen map is capped at 200 sessions (oldest fingerprints by answer time dropped),
   so `answer-watch.json` does not grow with every session ever seen.
 - Channel `messages` stays HIGH; `messages_open` (LOW) is used while
-  `VisibleChat.isOpen(sessionId)` is true. `VisibleChat` keeps one id per surface
-  (`carSessionId`, `phoneSessionId`): the car `ChatScreen` clears it on `ON_STOP`, the
+  `ChatVisibility.isOpen(sessionId)` is true. `VisibleChat` is the default
+  `ChatVisibility` adapter and keeps one id per surface (`carSessionId`,
+  `phoneSessionId`); `pollAnswerWatch`/`postAnswerAndRemember` take a
+  `ChatVisibility` so a test or another surface can pass its own. The car
+  `ChatScreen` clears it on `ON_STOP`, the
   phone `PhoneChatScreen` observes `LocalLifecycleOwner` (`ON_START`/`ON_STOP`) because
   its composition survives Home or a locked screen. An answer that arrives while its
   chat is open makes no heads-up. In the car the host provides play-aloud for a
@@ -1159,13 +1165,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `NOTIFICATION_HINT` through the same check.
 - `POST_NOTIFICATIONS` is requested by `MainActivity` at first start and declared in the
   app manifest; `RECEIVE_BOOT_COMPLETED` keeps the persisted job alive across reboots.
-- Tests: shared `AnswerWatcherTest` (detection, pending-turn skip, mark-handled, cap) and
-  desktop `FileAnswerSeenStoreTest`; car `CarNotificationsTest` (plain-text lines, quiet
-  channel, stable id); phone E2E
-  `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt`; car E2E waits for
-  `answer-watch.json` to be seeded and to change instead of sleeping, takes the expected
-  answer text from the fake bridge's `/say` response, writes
-  `dumpsys-notification.txt` and screenshots the DHU on every poll iteration so the
-  short-lived HUN is kept (the shot of the matching iteration becomes
-  `16-dhu-notification.png`; when no shot of a matching iteration could be captured, the
-  run fails instead of passing without it).
+- Tests: shared `AnswerWatcherTest` (detection, pending-turn skip, undelivered answer
+  retried, mark-handled, cap) and desktop `FileAnswerSeenStoreTest`; car
+  `CarNotificationsTest` (plain-text lines, quiet channel, stable id). Phone E2E
+  `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt` waits up to 5 s for
+  `activeNotifications` to contain the card (the notification service posts
+  asynchronously) and asserts the MessagingStyle content, the reply action,
+  `FLAG_ONLY_ALERT_ONCE`, the quiet channel while the chat is open and a content intent
+  (tapping opens the session). Car E2E waits for `answer-watch.json` to be seeded and to
+  change instead of sleeping, takes the expected answer text from the fake bridge's
+  `/say` response, writes `dumpsys-notification.txt` and screenshots the DHU only after
+  the shade entry matched, within `HUN_WINDOW = 8 s` of the first match so the
+  short-lived heads-up is kept: the first successful shot inside that window becomes
+  `16-dhu-notification.png`, and once the window has passed the run fails instead of
+  copying a stale frame that shows no heads-up.

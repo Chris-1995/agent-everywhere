@@ -196,6 +196,30 @@ class AnswerWatcherTest {
     }
 
     @Test
+    fun anUndeliveredAnswerIsReportedAgainOnTheNextPoll() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(listOf(session("ses_one", answer("Old answer", 1))))
+
+        val undelivered = watcher.pollAndDeliver(
+            listOf(session("ses_one", answer("Old answer", 1), answer("New answer", 2))),
+            deliver = { false },
+        )
+
+        assertTrue(undelivered.isEmpty())
+        assertEquals(
+            answerFingerprint(answer("Old answer", 1)),
+            store.seen.answers["ses_one"],
+        )
+
+        val delivered = watcher.poll(
+            listOf(session("ses_one", answer("Old answer", 1), answer("New answer", 2))),
+        )
+
+        assertEquals(listOf("ses_one"), delivered.map { it.id })
+    }
+
+    @Test
     fun markHandledDoesNotReplaceANewerAnswer() {
         val newer = answer("Newer answer", 20)
         val store = MemorySeenStore(AnswerSeen(mapOf("ses_one" to answerFingerprint(newer))))

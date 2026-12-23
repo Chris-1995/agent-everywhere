@@ -704,41 +704,56 @@ def notification_dump() -> str:
     return shell("dumpsys notification --noredact", timeout=60)
 
 
+# A heads-up is gone after a few seconds while its shade entry stays for minutes.
+HUN_WINDOW = 8.0
+
+
 def wait_for_answer_notification(
     text: str,
     dhu: Dhu | None = None,
     shot: Path | None = None,
     timeout: float = 60,
 ) -> str:
-    """Polls the notification shade, screenshotting the DHU on every iteration.
+    """Polls the notification shade and screenshots the DHU while the heads-up is fresh.
 
-    A heads-up is gone after a few seconds while the shade entry stays, so a shot taken
-    only after this returns can miss it. The shot is required: a matching iteration
-    whose DHU screenshot failed (no video focus, timeout) keeps polling instead of
-    returning, and the shot finally accepted always belongs to a matching iteration."""
+    A heads-up is gone after a few seconds while the shade entry stays for minutes, so a
+    screenshot is only accepted within a short window after the entry first matched. A
+    later retry would copy a frame without the heads-up although the entry still matches."""
     deadline = time.time() + timeout
     dump = ""
     iteration = 0
     wants_shot = dhu is not None and shot is not None
-    matched = False
+    first_match = None
     while time.time() < deadline:
-        iteration += 1
-        candidate = None
-        if wants_shot:
-            candidate = shot.with_name(f"{shot.stem}-{iteration:02d}{shot.suffix}")
-            if not dhu.screenshot(candidate):
-                candidate = None
         dump = notification_dump()
-        if "de.hohlbein.agenteverywhere" in dump and text in dump:
-            matched = True
-            if candidate is not None:
-                shutil.copyfile(candidate, shot)
-                return dump
-            if not wants_shot:
-                return dump
-            log(f"notification matched but DHU screenshot {iteration} failed; retrying")
+        if "de.hohlbein.agenteverywhere" not in dump or text not in dump:
+            time.sleep(1)
+            continue
+        now = time.time()
+        if first_match is None:
+            first_match = now
+        if not wants_shot:
+            return dump
+        if now - first_match > HUN_WINDOW:
+            raise RuntimeError(
+                "the answer notification matched only after its heads-up faded; "
+                "no DHU screenshot of it can be taken"
+            )
+        iteration += 1
+        candidate = shot.with_name(f"{shot.stem}-{iteration:02d}{shot.suffix}")
+        dhu.send("focus video")
+        captured = dhu.screenshot(candidate, timeout=15)
+        if captured and time.time() - first_match <= HUN_WINDOW:
+            shutil.copyfile(candidate, shot)
+            return dump
+        if time.time() - first_match > HUN_WINDOW:
+            raise RuntimeError(
+                "the answer notification matched only after its heads-up faded; "
+                "no DHU screenshot of it can be taken"
+            )
+        log(f"notification matched but DHU screenshot {iteration} failed; retrying")
         time.sleep(1)
-    if matched:
+    if first_match is not None:
         raise RuntimeError(
             "the answer notification was posted but no DHU screenshot could be captured"
         )

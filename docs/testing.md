@@ -90,7 +90,7 @@ Cases in `PhoneE2ETest`:
 | `statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision` | Connected session list, chat and decision screens show both status icons without state labels and capture screenshots |
 | `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
-| `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt` | The background answer watch seeds on its first poll, then an answer appended on the bridge posts one `MessagingStyle` card with the answer text and a reply action (`FLAG_ONLY_ALERT_ONCE`); an unchanged poll posts nothing, and an answer whose chat is open uses the quiet channel |
+| `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt` | The background answer watch seeds on its first poll, then an answer appended on the bridge posts one `MessagingStyle` card with the answer text, a reply action, a content intent that opens the session (`FLAG_ONLY_ALERT_ONCE`); an unchanged poll posts nothing, and an answer whose chat is open uses the quiet channel |
 | `sessionLoadTiming_comparesLegacySerialWithAggregate` | Compares legacy serial list/history with the aggregate load and records emulator/phone timings to `session-load-timings.txt` |
 | `chatReopensFromCache_andFetchesOnlyNewTailAfterHashCheck` | Reopen a cached chat: cached messages show immediately, a matching hash makes no history call, and a new answer fetches only the tail without duplicates |
 | `cachedLongChat_reopensAtNewestMessage_andShowsNewTail` | A long cached chat (more messages than fit on screen) reopens scrolled to the newest message and appends a new tail visibly without duplicates |
@@ -300,8 +300,9 @@ activity), clears `answer-watch.json` with `run-as`, forces the periodic watch o
 answers, posts an answer to `ses_car_1` through the fake bridge's `/say`, and forces it
 again. It then saves `dumpsys notification --noredact` as `dumpsys-notification.txt`,
 asserts the `MessagingStyle` extras (`android.messages`), the conversation title and the
-answer text, and takes DHU screenshots of the heads-up notification; the run fails when
-no screenshot of the matching poll iteration could be captured. The reply action is
+answer text, and takes a DHU screenshot of the heads-up notification within a few
+seconds of its first match; the run fails instead of accepting a frame from a later
+poll iteration, after the heads-up has already faded. The reply action is
 asserted on the real `Notification` object by the phone E2E test above, because the
 dumpsys format does not print the action's `RemoteInput` reliably.
 

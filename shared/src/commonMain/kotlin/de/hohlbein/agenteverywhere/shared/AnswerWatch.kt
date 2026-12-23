@@ -35,7 +35,19 @@ private const val MAX_SEEN_ANSWERS = 200
  */
 class AnswerWatcher(private val store: AnswerSeenStore) {
     /** Sessions with a new answer; their messages already carry the newest state. */
-    fun poll(sessions: List<Session>, isPending: (String) -> Boolean = { false }): List<Session> {
+    fun poll(sessions: List<Session>, isPending: (String) -> Boolean = { false }): List<Session> =
+        pollAndDeliver(sessions, isPending) { true }
+
+    /**
+     * Like [poll], but [deliver] posts the card for a new answer and returns whether it
+     * arrived. A failed or throwing delivery keeps the old fingerprint, so the next poll
+     * reports the answer again instead of losing it.
+     */
+    fun pollAndDeliver(
+        sessions: List<Session>,
+        isPending: (String) -> Boolean = { false },
+        deliver: (Session) -> Boolean,
+    ): List<Session> {
         val seen = runCatching { store.load() }.getOrDefault(AnswerSeen())
         val next = seen.answers.toMutableMap()
         val fresh = mutableListOf<Session>()
@@ -47,7 +59,9 @@ class AnswerWatcher(private val store: AnswerSeenStore) {
                 ?: continue
             val fingerprint = answerFingerprint(answer)
             val previous = seen.answers[session.id]
-            if (previous != null && previous != fingerprint) fresh += session
+            val changed = previous != null && previous != fingerprint
+            if (changed && !runCatching { deliver(session) }.getOrDefault(false)) continue
+            if (changed) fresh += session
             next[session.id] = fingerprint
         }
         if (next.size > MAX_SEEN_ANSWERS) {

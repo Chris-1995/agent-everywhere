@@ -32,15 +32,20 @@ private const val ANSWER_WATCH_LIMIT = 10
 private const val ANSWER_WATCH_HISTORY = 5
 private const val ANSWER_WATCH_FILE = "answer-watch.json"
 
-/** The chats on screen right now, one per surface; their answer cards stay on the low channel. */
-object VisibleChat {
+/** Which session chat is on screen, so its answer cards stay on the low channel. */
+fun interface ChatVisibility {
+    fun isOpen(sessionId: String): Boolean
+}
+
+/** The chats on screen right now, one per surface. */
+object VisibleChat : ChatVisibility {
     @Volatile
     var carSessionId: String? = null
 
     @Volatile
     var phoneSessionId: String? = null
 
-    fun isOpen(sessionId: String): Boolean =
+    override fun isOpen(sessionId: String): Boolean =
         carSessionId == sessionId || phoneSessionId == sessionId
 }
 
@@ -75,6 +80,7 @@ fun pollAnswerWatch(
     context: Context,
     client: BridgeClient = HttpBridgeClient(bridgeUrl(context)),
     watcher: AnswerWatcher = AnswerWatcher(answerWatchStore(context)),
+    visibility: ChatVisibility = VisibleChat,
 ): List<String> {
     if (!notificationsAllowed(context)) {
         // Keep the fingerprints as they are, so a later grant still reports the answers
@@ -88,22 +94,28 @@ fun pollAnswerWatch(
         Log.w(TAG, "Answer watch could not reach the bridge", it)
         return emptyList()
     }
-    return watcher.poll(sessions) { client.pendingTurn(it) != null }.mapNotNull { session ->
-        if (postBackgroundAnswer(context, session)) session.id else null
-    }
+    return watcher.pollAndDeliver(
+        sessions,
+        isPending = { client.pendingTurn(it) != null },
+        deliver = { postBackgroundAnswer(context, it, visibility) },
+    ).map { it.id }
 }
 
-private fun postBackgroundAnswer(context: Context, session: Session): Boolean {
+private fun postBackgroundAnswer(
+    context: Context,
+    session: Session,
+    visibility: ChatVisibility,
+): Boolean {
     val messages = session.messages.filter { it.text.isNotBlank() }
     val answer = messages.lastOrNull { it.role == "assistant" } ?: return false
     return postAnswerNotification(
         context = context,
         sessionId = session.id,
-        title = session.title,
+        title = sessionTitle(session.title),
         messages = messages,
         kind = session.kind,
         onlyAlertOnce = true,
-        quiet = VisibleChat.isOpen(session.id),
+        quiet = visibility.isOpen(session.id),
         fingerprint = answerFingerprint(answer),
     )
 }
@@ -127,6 +139,7 @@ fun postAnswerAndRemember(
     title: String,
     answer: Message,
     kind: SessionKind? = null,
+    visibility: ChatVisibility = VisibleChat,
 ) {
     val fingerprint = answerFingerprint(answer)
     val posted = postAnswerNotification(
@@ -136,7 +149,7 @@ fun postAnswerAndRemember(
         messages = listOf(answer),
         kind = kind,
         onlyAlertOnce = true,
-        quiet = VisibleChat.isOpen(sessionId),
+        quiet = visibility.isOpen(sessionId),
         fingerprint = fingerprint,
     )
     if (posted) rememberHandledAnswer(context, sessionId, fingerprint)

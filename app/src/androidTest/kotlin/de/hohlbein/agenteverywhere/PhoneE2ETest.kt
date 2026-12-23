@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Offset
@@ -51,7 +52,6 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -77,7 +77,9 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -1273,7 +1275,11 @@ class PhoneE2ETest {
     @Test
     fun backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
         File(context.filesDir, "answer-watch.json").delete()
+        // A card left over from an earlier failed run would satisfy the waits below.
+        manager.cancel(notificationId("watch-1"))
+        manager.cancel(notificationId("watch-2"))
         VisibleChat.phoneSessionId = null
         server.addSession(
             FakeSession(
@@ -1290,22 +1296,22 @@ class PhoneE2ETest {
         server.answer("watch-1", "Fresh answer", 2_000L)
         assertEquals(listOf("watch-1"), pollAnswerWatch(context, client = client))
 
-        val manager = context.getSystemService(NotificationManager::class.java)
-        val posted = manager.activeNotifications.single { it.id == notificationId("watch-1") }
+        val posted = waitForNotification(manager, notificationId("watch-1")).notification
         val style = NotificationCompat.MessagingStyle
-            .extractMessagingStyleFromNotification(posted.notification)!!
+            .extractMessagingStyleFromNotification(posted)!!
         assertEquals("Background watch", style.conversationTitle.toString())
         assertEquals("Fresh answer", style.messages.last().text.toString())
         assertTrue(
             "the card has no reply action",
-            posted.notification.actions.any { action ->
+            posted.actions.any { action ->
                 action.remoteInputs?.any { it.resultKey == REPLY_RESULT_KEY } == true
             },
         )
         assertTrue(
             "updates re-alert",
-            (posted.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0,
+            (posted.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0,
         )
+        assertNotNull("tapping the card does not open the session", posted.contentIntent)
 
         assertTrue(pollAnswerWatch(context, client = client).isEmpty())
 
@@ -1321,12 +1327,12 @@ class PhoneE2ETest {
         VisibleChat.phoneSessionId = "watch-2"
         server.answer("watch-2", "Quiet answer", 5_000L)
         assertEquals(listOf("watch-2"), pollAnswerWatch(context, client = client))
-        val quiet = manager.activeNotifications.single { it.id == notificationId("watch-2") }
-        assertEquals(messageChannelId(quiet = true), quiet.notification.channelId)
+        val quiet = waitForNotification(manager, notificationId("watch-2")).notification
+        assertEquals(messageChannelId(quiet = true), quiet.channelId)
         VisibleChat.phoneSessionId = null
 
-        NotificationManagerCompat.from(context).cancel(notificationId("watch-1"))
-        NotificationManagerCompat.from(context).cancel(notificationId("watch-2"))
+        manager.cancel(notificationId("watch-1"))
+        manager.cancel(notificationId("watch-2"))
         File(context.filesDir, "answer-watch.json").delete()
     }
 
@@ -1352,6 +1358,20 @@ class PhoneE2ETest {
         gate.countDown()
         waitForText("Loaded later")
         onNodeWithText("Loaded later").assertIsDisplayed()
+    }
+
+    // NotificationManagerService posts on its own worker, so an immediate query can
+    // miss a card that is already on its way.
+    private fun waitForNotification(
+        manager: NotificationManager,
+        id: Int,
+    ): StatusBarNotification {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (true) {
+            manager.activeNotifications.firstOrNull { it.id == id }?.let { return it }
+            if (System.currentTimeMillis() > deadline) fail("notification $id was not posted")
+            Thread.sleep(50)
+        }
     }
 
     private fun launchActivity(
