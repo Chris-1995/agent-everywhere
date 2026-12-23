@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -163,6 +164,33 @@ class ModelPickerTest {
     }
 
     @Test
+    fun variantLabelAndUniqueSearchMatch() {
+        assertEquals("Default", modelVariantLabel("default"))
+        assertEquals("High", modelVariantLabel("high"))
+        assertEquals("savant-free", uniqueModelMatch(catalog, "savant")?.id)
+        assertNull(uniqueModelMatch(catalog, "opencode"))
+        assertNull(uniqueModelMatch(catalog, "  "))
+    }
+
+    @Test
+    fun changeListenersAreNotifiedAndCanBeRemoved() = runBlocking {
+        val flow = ModelPickerFlow(ModelFlowFakeClient(), "ses_one", this)
+        var notifications = 0
+        val listener: () -> Unit = { notifications++ }
+        flow.addOnChangeListener(listener)
+
+        flow.load()
+        awaitModelUntil { !flow.state.loading }
+        assertTrue(notifications >= 2)
+
+        flow.removeOnChangeListener(listener)
+        val before = notifications
+        flow.select(catalog.first { it.id == "claude-sonnet" }, "high")
+        awaitModelUntil { flow.state.switching == null && flow.state.current?.id == "claude-sonnet" }
+        assertEquals(before, notifications)
+    }
+
+    @Test
     fun loadReadsCurrentModelAndCatalog() = runBlocking {
         val flow = ModelPickerFlow(ModelFlowFakeClient(), "ses_one", this)
 
@@ -176,6 +204,35 @@ class ModelPickerTest {
         assertEquals(catalog, flow.state.models)
         assertNull(flow.state.error)
         assertFalse(flow.state.unreachable)
+    }
+
+    @Test
+    fun staleLoadDoesNotOverwriteASwitchThatStartedAfterIt() = runBlocking {
+        val sessionModelStarted = CompletableDeferred<Unit>()
+        val releaseSessionModel = CompletableDeferred<Unit>()
+        val client = ModelFlowFakeClient(
+            sessionModelResult = {
+                sessionModelStarted.complete(Unit)
+                runBlocking { releaseSessionModel.await() }
+                ModelRef("glm-5.3-fast", "opencode-go", "high")
+            },
+        )
+        val flow = ModelPickerFlow(client, "ses_one", this)
+        flow.load()
+        sessionModelStarted.await()
+
+        val chosen = catalog.first { it.id == "claude-sonnet" }
+        var completed: Boolean? = null
+        flow.select(chosen, "high") { completed = it }
+        awaitModelUntil { completed != null }
+        releaseSessionModel.complete(Unit)
+        awaitModelUntil { !flow.state.loading }
+
+        assertEquals(true, completed)
+        assertEquals(
+            ModelRef("claude-sonnet", "anthropic", "high"),
+            flow.state.current,
+        )
     }
 
     @Test

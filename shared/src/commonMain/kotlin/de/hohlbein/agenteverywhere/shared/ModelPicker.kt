@@ -25,6 +25,15 @@ fun normalizedModelVariant(variant: String?): String =
 
 fun modelKey(providerID: String, id: String): String = "$providerID/$id"
 
+fun modelVariantLabel(variant: String): String {
+    val normalized = normalizedModelVariant(variant)
+    return if (normalized == DEFAULT_MODEL_VARIANT) {
+        "Default"
+    } else {
+        normalized.replaceFirstChar { it.uppercase() }
+    }
+}
+
 fun modelProviderLabel(providerID: String): String {
     val known = mapOf(
         "anthropic" to "Anthropic",
@@ -65,6 +74,12 @@ fun groupModels(models: List<ModelInfo>, query: String = ""): List<ModelGroup> {
                 models = listed,
             )
         }
+}
+
+/** The single enabled model matching [query], or null when zero or several match. */
+fun uniqueModelMatch(models: List<ModelInfo>, query: String): ModelInfo? {
+    if (query.isBlank()) return null
+    return groupModels(models, query).singleOrNull()?.models?.singleOrNull()
 }
 
 /** Recently used models still present in the enabled catalog and matching [query]. */
@@ -140,22 +155,34 @@ class ModelPickerFlow(
     private val sessionId: String,
     private val scope: CoroutineScope,
     private val recents: ModelRecentsStore = InMemoryModelRecentsStore(),
-    private val onChange: () -> Unit = {},
+    onChange: () -> Unit = {},
 ) {
     var state: ModelPickerState = ModelPickerState(
         recent = runCatching { recents.load() }.getOrDefault(emptyList()),
     )
         private set
     private var loadInFlight = false
+    // Bumped by every switch so a model load that started earlier cannot overwrite it.
+    private var changeEpoch = 0
+    private val listeners = mutableListOf(onChange)
+
+    fun addOnChangeListener(listener: () -> Unit) {
+        listeners += listener
+    }
+
+    fun removeOnChangeListener(listener: () -> Unit) {
+        listeners -= listener
+    }
 
     private fun update(next: ModelPickerState) {
         state = next
-        onChange()
+        listeners.toList().forEach { it() }
     }
 
     fun load() {
         if (loadInFlight) return
         loadInFlight = true
+        val startEpoch = changeEpoch
         val previous = state
         update(previous.copy(loading = true, error = null, unreachable = false))
         scope.launch {
@@ -180,8 +207,9 @@ class ModelPickerFlow(
             }
             val latest = state
             loadInFlight = false
+            val loadedCurrent = currentResult.getOrNull() ?: latest.current
             update(latest.copy(
-                current = currentResult.getOrNull() ?: latest.current,
+                current = if (changeEpoch == startEpoch) loadedCurrent else latest.current,
                 models = modelsResult.getOrNull() ?: latest.models,
                 loading = false,
                 error = error,
@@ -201,6 +229,7 @@ class ModelPickerFlow(
             providerID = model.providerID,
             variant = normalizedModelVariant(variant),
         )
+        changeEpoch++
         update(state.copy(switching = ref, switchError = null))
         scope.launch {
             val result = withContext(ioDispatcher) {
@@ -208,6 +237,7 @@ class ModelPickerFlow(
             }
             result.fold(
                 onSuccess = { switched ->
+                    changeEpoch++
                     val nextRecent = withRecentModel(state.recent, switched)
                     runCatching { recents.save(nextRecent) }
                     update(state.copy(

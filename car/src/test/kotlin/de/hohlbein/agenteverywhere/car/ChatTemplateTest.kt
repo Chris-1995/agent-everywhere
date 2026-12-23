@@ -220,6 +220,40 @@ class ChatTemplateTest {
     }
 
     @Test
+    fun modelRowOpensThePickerAndKeepsTheChatWithinSixItems() {
+        var opened = false
+        val template = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = listOf(Message("user", "Hello")),
+            modelLabel = "GLM-5.3 Fast · high",
+            onOpenModel = { opened = true },
+        )
+
+        val row = template.singleList!!.items.filterIsInstance<Row>()
+            .single { it.title.toString() == MODEL_ROW_TITLE }
+        assertEquals("GLM-5.3 Fast · high", row.texts.single().toString())
+        assertNotNull(row.onClickDelegate)
+        assertFalse(opened)
+
+        val crowded = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = (1..12).map { Message("user", "turn $it", it * 1000L) },
+            error = "Bridge down",
+            status = ConnectionStatus(BridgeStatus.OFFLINE, VpnStatus.OFFLINE),
+            activity = ActivityState.Running(ToolActivity("shell", "Shell", "running", "pytest -q")),
+            hasMoreOlder = true,
+            pageTitle = "Plan",
+            modelLabel = "GLM-5.3 Fast · high",
+        )
+        val items = crowded.singleList!!.items
+        assertTrue(items.size <= CHAT_MAX_ITEMS)
+        assertTrue(items.any { it is Row && it.title.toString() == MODEL_ROW_TITLE })
+        assertTrue(items.any { it is ConversationItem })
+    }
+
+    @Test
     fun showsLoadOlderMessagesRowAtTheTop() {
         val template = buildChatTemplate(
             sessionId = "ses_one",
