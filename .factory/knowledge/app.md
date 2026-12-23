@@ -395,8 +395,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (the same cache local removal cleans) so the history screen has loaded pages and cached
   history. The chat `ItemList` is selectable (a `ConversationItem` has no click listener
   and a selectable list cannot mix in row click listeners): index mapping in
-  `buildChatTemplate` routes the `ConversationItem`, the optional `History` row (shown
-  once more than ten messages are loaded) and the other action rows; the
+  `buildChatTemplate` routes the `ConversationItem`, the `History` row (shown
+  whenever the six-item budget allows) and the other action rows; tapping the
+  `ConversationItem` opens history regardless; the
   `ConversationItem` still shows the newest ten messages for replying and carries
   `chatCallback` for voice replies, plus a clickable `Load older messages` row that
   becomes disabled while loading. Both open the separate `ChatHistoryScreen` (sharing
@@ -408,9 +409,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`markdownToPlainText`, sender via `messageSenderLabel`) with a stable-format `Load
   older` row at the top (`Loading older messages…` secondary text and disabled while
   fetching, titles/count unchanged) that calls `ChatState.loadOlder()` through the
-  bridge `?before=` cursor and moves the window back one page (`skipped` count from the
-  newest end, no duplicates; `historySkippedAfterLoadOlder`/`historyWindow` are pure and
-  unit-tested). `Start of session` replaces the top row once no older page remains; an
+  bridge `?before=` cursor when the window reaches the oldest loaded message, or advances
+  locally through already loaded older messages without a bridge call, and moves the
+  window back one page (`skipped` count from the newest end, no duplicates; the skip
+  advances by the window length shown before the fetch so a partial window or a status
+  row changing the slot count does not skip messages;
+  `historySkippedAfterLoadOlder`/`historyWindow`/`historyVisibleMessages` are pure and
+  unit-tested). Messages whose `markdownToPlainText` is blank are filtered out of the
+  history window instead of rendering raw Markdown. `Start of session` replaces the top row once no older page remains; an
   error is attached as secondary text on the top row to keep row titles/count stable,
   status rows count against the same limit, and empty history shows `No messages yet`.
   `ChatScreen` and `ChatHistoryScreen` keep the list visible while `loadingOlder`.

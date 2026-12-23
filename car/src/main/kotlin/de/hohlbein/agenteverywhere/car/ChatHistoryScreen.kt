@@ -60,17 +60,23 @@ class ChatHistoryScreen(
     private fun messageSlots(): Int =
         historyMessageSlots(contentLimit, statusRows(currentStatus()).size)
 
-    private fun visibleCount(): Int = state.messages.orEmpty().count { it.text.isNotBlank() }
+    private fun visibleCount(): Int =
+        historyVisibleMessages(state.messages.orEmpty()).size
 
     private fun loadOlder() {
         if (state.loadingOlder || state.messages == null) return
-        val slots = messageSlots()
-        val canAdvanceLoaded =
-            historySkippedAfterLoadOlder(visibleCount(), skipped, slots) != skipped
-        if (!state.hasMoreOlder && !canAdvanceLoaded) return
+        val window = historyWindow(state.messages.orEmpty(), skipped, messageSlots())
+        val shownLength = window.messages.size
+        if (shownLength <= 0) return
+        val hasOlderLoaded = window.hasOlderLoaded
+        if (!hasOlderLoaded && !state.hasMoreOlder) return
+        val before = visibleCount()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (state.hasMoreOlder) state.loadOlder()
-            skipped = historySkippedAfterLoadOlder(visibleCount(), skipped, messageSlots())
+            if (!hasOlderLoaded) state.loadOlder()
+            val after = visibleCount()
+            if (hasOlderLoaded || after > before) {
+                skipped = historySkippedAfterLoadOlder(after, skipped, shownLength)
+            }
             invalidate()
         }
         invalidate()

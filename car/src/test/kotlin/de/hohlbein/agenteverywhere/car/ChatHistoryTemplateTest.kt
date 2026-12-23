@@ -112,7 +112,7 @@ class ChatHistoryTemplateTest {
         )
         assertEquals(HISTORY_LOAD_OLDER_TITLE, chatHistoryRows(newest).first().title.toString())
 
-        val nextSkip = historySkippedAfterLoadOlder(messages.size, skipped = 0, slots = slots)
+        val nextSkip = historySkippedAfterLoadOlder(messages.size, skipped = 0, shownLength = 5)
         assertEquals(5, nextSkip)
         val older = buildChatHistoryTemplate("Nightly run", messages, skipped = nextSkip)
         val olderTexts = historyMessageTexts(older)
@@ -123,7 +123,8 @@ class ChatHistoryTemplateTest {
         assertTrue(olderTexts.intersect(historyMessageTexts(newest)).isEmpty())
         assertEquals(HISTORY_LOAD_OLDER_TITLE, chatHistoryRows(older).first().title.toString())
 
-        val lastSkip = historySkippedAfterLoadOlder(messages.size, skipped = nextSkip, slots = slots)
+        val lastSkip =
+            historySkippedAfterLoadOlder(messages.size, skipped = nextSkip, shownLength = 5)
         assertEquals(10, lastSkip)
         val start = buildChatHistoryTemplate("Nightly run", messages, skipped = lastSkip)
         assertEquals(listOf("message 2", "message 1"), historyMessageTexts(start))
@@ -132,7 +133,7 @@ class ChatHistoryTemplateTest {
         assertNull(startRows.first().onClickDelegate)
         assertEquals(
             lastSkip,
-            historySkippedAfterLoadOlder(messages.size, skipped = lastSkip, slots = slots),
+            historySkippedAfterLoadOlder(messages.size, skipped = lastSkip, shownLength = 2),
         )
     }
 
@@ -148,7 +149,8 @@ class ChatHistoryTemplateTest {
             historyMessageTexts(before),
         )
 
-        val skipped = historySkippedAfterLoadOlder(combined.size, skipped = 0, slots = slots)
+        val skipped =
+            historySkippedAfterLoadOlder(combined.size, skipped = 0, shownLength = slots)
         val after = buildChatHistoryTemplate(
             title = "Nightly run",
             messages = combined,
@@ -186,6 +188,61 @@ class ChatHistoryTemplateTest {
         assertEquals(6, historyRowLimit(0))
         assertEquals(8, historyRowLimit(8))
         assertEquals(HISTORY_MAX_ITEMS, historyRowLimit(500))
+    }
+
+    @Test
+    fun partialWindowAdvancesByShownRowsInsteadOfSlotCount() {
+        val loaded = (21..122).map { Message("user", "message $it", it * 1000L) }
+        val older = (1..20).map { Message("user", "message $it", it * 1000L) }
+        val partial = buildChatHistoryTemplate("Nightly run", loaded, skipped = 100)
+        assertEquals(listOf("message 22", "message 21"), historyMessageTexts(partial))
+        assertEquals(HISTORY_LOAD_OLDER_TITLE, chatHistoryRows(partial).first().title.toString())
+
+        val shownLength = historyMessageTexts(partial).size
+        val combined = older + loaded
+        val nextSkip = historySkippedAfterLoadOlder(combined.size, 100, shownLength)
+        assertEquals(102, nextSkip)
+        val olderPage = buildChatHistoryTemplate("Nightly run", combined, skipped = nextSkip)
+        assertEquals(
+            listOf("message 20", "message 19", "message 18", "message 17", "message 16"),
+            historyMessageTexts(olderPage),
+        )
+    }
+
+    @Test
+    fun changedStatusRowCountDuringFetchDoesNotSkipMessages() {
+        val loaded = (21..40).map { Message("user", "message $it", it * 1000L) }
+        val older = (1..20).map { Message("user", "message $it", it * 1000L) }
+        val offlineSlots = historyMessageSlots(6, statusCount = 1)
+        val offline = buildChatHistoryTemplate(
+            title = "Nightly run",
+            messages = loaded,
+            status = ConnectionStatus(BridgeStatus.OFFLINE),
+        )
+        assertEquals(offlineSlots, chatHistoryRows(offline).size - 2)
+        val shownLength = historyMessageTexts(offline).size
+        assertEquals(4, shownLength)
+
+        val combined = older + loaded
+        val nextSkip = historySkippedAfterLoadOlder(combined.size, 0, shownLength)
+        assertEquals(4, nextSkip)
+        val online = buildChatHistoryTemplate("Nightly run", combined, skipped = nextSkip)
+        assertEquals(
+            listOf("message 36", "message 35", "message 34", "message 33", "message 32"),
+            historyMessageTexts(online),
+        )
+    }
+
+    @Test
+    fun markdownOnlyMessageIsNotRenderedAsRawMarkdown() {
+        val messages = listOf(
+            Message("user", "message 1", 1),
+            Message("assistant", "---", 2),
+            Message("assistant", "```\n```", 3),
+        )
+        val template = buildChatHistoryTemplate("Nightly run", messages)
+        assertEquals(listOf("message 1"), historyMessageTexts(template))
+        assertEquals(2, chatHistoryRows(template).size)
     }
 
     @Test

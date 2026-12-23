@@ -36,12 +36,16 @@ internal data class HistoryWindow(
     val hasOlderLoaded: Boolean,
 )
 
+/** Messages that render as a non-empty history row; Markdown-only text is skipped. */
+internal fun historyVisibleMessages(messages: List<Message>): List<Message> =
+    messages.filter { markdownToPlainText(it.text).isNotBlank() }
+
 internal fun historyWindow(
     messages: List<Message>,
     skipped: Int,
     slots: Int,
 ): HistoryWindow {
-    val visible = messages.filter { it.text.isNotBlank() }
+    val visible = historyVisibleMessages(messages)
     if (visible.isEmpty() || slots <= 0) return HistoryWindow(emptyList(), false)
     val safeSkipped = skipped.coerceIn(0, (visible.size - 1).coerceAtLeast(0))
     val windowLength = minOf(slots, visible.size - safeSkipped)
@@ -55,19 +59,20 @@ internal fun historyWindow(
 /**
  * Moves the window one page back after a load-older attempt. Prepending older
  * messages leaves the skip count relative to the newest end unchanged; adding the
- * current window length then lands exactly on the previous window.
+ * window length that was actually shown ([shownLength], captured before the fetch)
+ * lands exactly on the previous window. Using the pre-fetch length keeps a partial
+ * window or a status row changing the slot count during the fetch from skipping
+ * messages.
  */
 internal fun historySkippedAfterLoadOlder(
     messageCount: Int,
     skipped: Int,
-    slots: Int,
+    shownLength: Int,
 ): Int {
-    if (messageCount <= 0 || slots <= 0) return skipped
-    val safeSkipped = skipped.coerceIn(0, messageCount - 1)
-    val windowLength = minOf(slots, messageCount - safeSkipped)
-    val windowStart = messageCount - safeSkipped - windowLength
-    if (windowStart <= 0) return safeSkipped
-    return (safeSkipped + windowLength).coerceAtMost(messageCount - 1)
+    if (messageCount <= 0 || shownLength <= 0) return skipped
+    val safeSkipped = skipped.coerceAtLeast(0)
+    val advanced = safeSkipped + shownLength
+    return if (advanced >= messageCount) safeSkipped else advanced
 }
 
 fun buildChatHistoryTemplate(
@@ -91,7 +96,7 @@ fun buildChatHistoryTemplate(
     val offlineRows = statusRows(status).take(limit)
     offlineRows.forEach { list.addItem(it) }
     val remaining = limit - offlineRows.size
-    val visible = messages.filter { it.text.isNotBlank() }
+    val visible = historyVisibleMessages(messages)
     if (remaining > 0) {
         if (visible.isEmpty()) {
             val row = Row.Builder().setTitle(NO_MESSAGES_TITLE)
@@ -144,5 +149,5 @@ private fun historyStartRow(error: String?): Row {
 internal fun historyMessageRow(message: Message, kind: SessionKind = SessionKind.GENERAL): Row =
     Row.Builder()
         .setTitle(messageSenderLabel(message.role, message.agent, kind))
-        .addText(markdownToPlainText(message.text).ifBlank { message.text })
+        .addText(markdownToPlainText(message.text))
         .build()
