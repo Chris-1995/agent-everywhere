@@ -40,7 +40,9 @@ class AnswerWatcher(private val store: AnswerSeenStore) {
         val next = seen.answers.toMutableMap()
         val fresh = mutableListOf<Session>()
         for (session in sessions) {
-            if (isPending(session.id)) continue
+            // A pending check that fails (the bridge answers 502 while a failed turn is
+            // stored) must not kill the whole watch: skip the unknown turn, keep the rest.
+            if (runCatching { isPending(session.id) }.getOrDefault(true)) continue
             val answer = session.messages.lastOrNull { it.role == "assistant" && it.text.isNotBlank() }
                 ?: continue
             val fingerprint = answerFingerprint(answer)

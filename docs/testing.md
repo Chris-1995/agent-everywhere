@@ -300,7 +300,8 @@ activity), clears `answer-watch.json` with `run-as`, forces the periodic watch o
 answers, posts an answer to `ses_car_1` through the fake bridge's `/say`, and forces it
 again. It then saves `dumpsys notification --noredact` as `dumpsys-notification.txt`,
 asserts the `MessagingStyle` extras (`android.messages`), the conversation title and the
-answer text, and takes DHU screenshots of the heads-up notification. The reply action is
+answer text, and takes DHU screenshots of the heads-up notification; the run fails when
+no screenshot of the matching poll iteration could be captured. The reply action is
 asserted on the real `Notification` object by the phone E2E test above, because the
 dumpsys format does not print the action's `RemoteInput` reliably.
 

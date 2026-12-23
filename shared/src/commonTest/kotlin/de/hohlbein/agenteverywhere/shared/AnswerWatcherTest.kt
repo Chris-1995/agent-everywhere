@@ -171,6 +171,31 @@ class AnswerWatcherTest {
     }
 
     @Test
+    fun aFailingPendingCheckSkipsOnlyThatSession() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(
+            listOf(
+                session("ses_failed", answer("Old answer", 1)),
+                session("ses_two", answer("Two", 2)),
+            ),
+        )
+
+        val fresh = watcher.poll(
+            listOf(
+                session("ses_failed", answer("Newer answer", 3)),
+                session("ses_two", answer("Two", 2), answer("Two again", 4)),
+            ),
+        ) { id -> if (id == "ses_failed") error("HTTP 502") else false }
+
+        assertEquals(listOf("ses_two"), fresh.map { it.id })
+        assertEquals(
+            answerFingerprint(answer("Old answer", 1)),
+            store.seen.answers["ses_failed"],
+        )
+    }
+
+    @Test
     fun markHandledDoesNotReplaceANewerAnswer() {
         val newer = answer("Newer answer", 20)
         val store = MemorySeenStore(AnswerSeen(mapOf("ses_one" to answerFingerprint(newer))))

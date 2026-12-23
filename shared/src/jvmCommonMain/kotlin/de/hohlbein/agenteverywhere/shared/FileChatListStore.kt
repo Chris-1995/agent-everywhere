@@ -2,7 +2,6 @@ package de.hohlbein.agenteverywhere.shared
 
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -62,8 +61,6 @@ class FileChatListStore(private val file: Path) : ChatListStore {
         }
 
     override fun save(entries: List<ChatListEntry>) {
-        val parent = file.toAbsolutePath().parent
-        Files.createDirectories(parent)
         val array = JSONArray()
         entries.forEach { entry ->
             val item = JSONObject()
@@ -88,21 +85,6 @@ class FileChatListStore(private val file: Path) : ChatListStore {
             array.put(item)
         }
         val body = JSONObject().put("entries", array).toString()
-        val temp = Files.createTempFile(parent, file.fileName.toString(), ".tmp")
-        try {
-            Files.write(temp, body.toByteArray(Charsets.UTF_8))
-            runCatching {
-                Files.move(
-                    temp,
-                    file,
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            }.getOrElse {
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            runCatching { Files.deleteIfExists(temp) }
-        }
+        writeJsonAtomically(file, body)
     }
 }

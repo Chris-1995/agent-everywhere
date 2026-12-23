@@ -713,24 +713,35 @@ def wait_for_answer_notification(
     """Polls the notification shade, screenshotting the DHU on every iteration.
 
     A heads-up is gone after a few seconds while the shade entry stays, so a shot taken
-    only after this returns can miss it. Every iteration keeps its numbered shot; the
-    shot of the iteration that matched is also copied to `shot`."""
+    only after this returns can miss it. The shot is required: a matching iteration
+    whose DHU screenshot failed (no video focus, timeout) keeps polling instead of
+    returning, and the shot finally accepted always belongs to a matching iteration."""
     deadline = time.time() + timeout
     dump = ""
     iteration = 0
-    candidates: list[Path] = []
+    wants_shot = dhu is not None and shot is not None
+    matched = False
     while time.time() < deadline:
         iteration += 1
-        if dhu is not None and shot is not None:
+        candidate = None
+        if wants_shot:
             candidate = shot.with_name(f"{shot.stem}-{iteration:02d}{shot.suffix}")
-            if dhu.screenshot(candidate):
-                candidates.append(candidate)
+            if not dhu.screenshot(candidate):
+                candidate = None
         dump = notification_dump()
         if "de.hohlbein.agenteverywhere" in dump and text in dump:
-            if candidates:
-                shutil.copyfile(candidates[-1], shot)
-            return dump
+            matched = True
+            if candidate is not None:
+                shutil.copyfile(candidate, shot)
+                return dump
+            if not wants_shot:
+                return dump
+            log(f"notification matched but DHU screenshot {iteration} failed; retrying")
         time.sleep(1)
+    if matched:
+        raise RuntimeError(
+            "the answer notification was posted but no DHU screenshot could be captured"
+        )
     return dump
 
 

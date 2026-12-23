@@ -220,7 +220,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service
-  `PendingIntent`), a mark-as-read action that only cancels the notification and, when
+  `PendingIntent`), a mark-as-read action (cancels the notification and, when the card
+  carries `EXTRA_ANSWER_FINGERPRINT`, records the answer as handled through
+  `AnswerWatcher.markHandled`) and, when
   the session kind is passed, a content `PendingIntent` that launches the app with
   `session_id`, `session_title` and `session_kind`. Channel `messages` (high importance,
   category message) is created by `ensureMessageChannel`, also called from
@@ -551,7 +553,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `onNewIntent` updates an already running activity. A `session_id` without kind opens
   through `PhoneApp` as a decision session, so it is added to the local list like any
   other open. Notification replies use the same `NotificationReplyService` and
-  `sendReply` path as the car, and mark-as-read cancels the notification.
+  `sendReply` path as the car, and mark-as-read cancels the notification and records the
+  answer fingerprint, so the background watch does not repeat the card.
 - Phone local removal (#83, #113, #116): the pull-to-refresh overlay indicator is
   disabled (#71) and reloads show the content `Reloading sessions` row. Each row overflow
   opens `Remove from list` (test tag `session_remove_<id>`); confirming
@@ -823,6 +826,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the last preview/time; the server session stays the source of truth for the conversation.
 - `shared/jvmCommonMain/FileChatListStore.kt` stores one JSON file (`{"entries":[...]}`)
   atomically; missing or corrupt files load as an empty list (fresh install starts empty).
+  The atomic write is the shared `writeJsonAtomically` (`JsonFiles.kt`), used by all four
+  JSON file stores (`FileChatListStore`, `FileChatCacheStore`, `FileModelRecentsStore`,
+  `FileAnswerSeenStore`).
   Phone uses `filesDir/local-chats.json`, car `filesDir/local-chats.json`, desktop
   `$XDG_DATA_HOME/agent-everywhere/local-chats.json` (`defaultDesktopChatListFile`).
 - `SessionsFlow` takes `localList: ChatListStore`; `load()` fetches the server list and
@@ -1125,6 +1131,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   session's recent messages. `AnswerWatcher.poll(sessions, isPending)` skips a session
   whose `client.pendingTurn(id)` is not null: its newest assistant message is only the
   partial preview of a running turn, and recording it would hide the finished answer.
+  A pending check that throws (the bridge answers 502 while a failed turn is stored) is
+  caught per session and treated as pending, so one broken turn cannot kill the whole
+  watch.
   `scheduleAnswerWatch` runs from `MainActivity.onCreate` and
   `AgentEverywhereCarAppService.onCreate`, so car-only installs schedule it too, and it
   returns early while the job is already pending so opening the app cannot restart the
@@ -1158,4 +1167,5 @@ Application ID: `de.hohlbein.agenteverywhere`.
   answer text from the fake bridge's `/say` response, writes
   `dumpsys-notification.txt` and screenshots the DHU on every poll iteration so the
   short-lived HUN is kept (the shot of the matching iteration becomes
-  `16-dhu-notification.png`).
+  `16-dhu-notification.png`; when no shot of a matching iteration could be captured, the
+  run fails instead of passing without it).
