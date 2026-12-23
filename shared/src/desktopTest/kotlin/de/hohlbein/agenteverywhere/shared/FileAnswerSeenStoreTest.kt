@@ -24,6 +24,7 @@ class FileAnswerSeenStoreTest {
                 mapOf(
                     "ses_one" to "1700000000000:11:42",
                     "ses_two" to "1700000001000:4:-7",
+                    "ses_unanswered" to UNANSWERED_SESSION,
                 ),
             )
             FileAnswerSeenStore(dir.resolve("answer-watch.json")).save(seen)

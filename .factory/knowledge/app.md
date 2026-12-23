@@ -1120,10 +1120,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - `AnswerWatch.kt` in `shared/commonMain` finds agent answers that finished since the
   last poll: `AnswerSeen`/`AnswerSeenStore` keep one fingerprint per session
   (`answerFingerprint` = `time:length:hashCode`, because the bridge may reuse a
-  timestamp), the first poll of a session only remembers it, and a changed newest
-  assistant message is reported once. `markHandled` records a dismissed card but keeps a
-  newer stored answer. `FileAnswerSeenStore` (`jvmCommonMain`) persists it as
-  `filesDir/answer-watch.json`.
+  timestamp). A session seen for the first time with an answer already there only
+  remembers it (old answers after a fresh install are not news); a session seen without
+  an assistant answer is stored as `UNANSWERED_SESSION` (`"unanswered"`), so its first
+  answer is still reported. A changed newest assistant message is reported once.
+  `markHandled` records a dismissed card but keeps a newer stored answer.
+  `FileAnswerSeenStore` (`jvmCommonMain`) persists it as `filesDir/answer-watch.json`.
 - `AnswerWatchJobService` in the car module polls through `JobScheduler` (15 minutes,
   the platform minimum, network-any, persisted) with
   `sessionsWithMessages(limit=10, historyLimit=5)` and posts one `MessagingStyle` card
@@ -1134,7 +1136,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   only the partial preview of a running turn, and recording it would hide the finished
   answer. A pending check that throws (the bridge answers 502 while a failed turn is
   stored) is caught per session and treated as pending, so one broken turn cannot kill
-  the whole watch. `deliver` posts the card and returns whether it arrived; a failed or
+  the whole watch. The check runs only for a session that is new or whose answer changed,
+  so an unchanged poll costs no extra request. `deliver` posts the card and returns
+  whether it arrived; a failed or
   throwing delivery keeps the old fingerprint, so the next poll retries the answer
   instead of losing it (a blocked channel or a `notify` failure cannot swallow it).
   `scheduleAnswerWatch` runs from `MainActivity.onCreate` and
@@ -1165,7 +1169,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `NOTIFICATION_HINT` through the same check.
 - `POST_NOTIFICATIONS` is requested by `MainActivity` at first start and declared in the
   app manifest; `RECEIVE_BOOT_COMPLETED` keeps the persisted job alive across reboots.
-- Tests: shared `AnswerWatcherTest` (detection, pending-turn skip, undelivered answer
+- Tests: shared `AnswerWatcherTest` (detection, first answer of an unanswered session,
+  pending-turn skip, pending asked only for new/changed answers, undelivered answer
   retried, mark-handled, cap) and desktop `FileAnswerSeenStoreTest`; car
   `CarNotificationsTest` (plain-text lines, quiet channel, stable id). Phone E2E
   `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt` waits up to 5 s for

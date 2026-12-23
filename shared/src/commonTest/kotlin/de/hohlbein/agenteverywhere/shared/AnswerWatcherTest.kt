@@ -123,7 +123,7 @@ class AnswerWatcherTest {
     }
 
     @Test
-    fun sessionsWithoutAnAssistantMessageAreIgnored() {
+    fun sessionsWithoutAnAssistantMessageAreRememberedWithoutReporting() {
         val store = MemorySeenStore()
         val watcher = AnswerWatcher(store)
 
@@ -136,7 +136,50 @@ class AnswerWatcherTest {
                 ),
             ).isEmpty(),
         )
-        assertTrue(store.seen.answers.isEmpty())
+        assertEquals(
+            mapOf(
+                "ses_empty" to UNANSWERED_SESSION,
+                "ses_user_only" to UNANSWERED_SESSION,
+                "ses_blank" to UNANSWERED_SESSION,
+            ),
+            store.seen.answers,
+        )
+    }
+
+    @Test
+    fun theFirstAnswerOfAKnownUnansweredSessionIsReported() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(listOf(session("ses_one")))
+
+        val fresh = watcher.poll(listOf(session("ses_one", answer("First answer", 3))))
+
+        assertEquals(listOf("ses_one"), fresh.map { it.id })
+        assertEquals(answerFingerprint(answer("First answer", 3)), store.seen.answers["ses_one"])
+    }
+
+    @Test
+    fun pendingIsOnlyAskedForSessionsThatNeedIt() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(
+            listOf(
+                session("ses_unchanged", answer("Same", 1)),
+                session("ses_changed", answer("Old", 2)),
+            ),
+        )
+
+        val asked = mutableListOf<String>()
+        watcher.poll(
+            listOf(
+                session("ses_unchanged", answer("Same", 1)),
+                session("ses_changed", answer("Old", 2), answer("New", 3)),
+                session("ses_no_answer", answer("Just me", 4, role = "user")),
+                session("ses_new", answer("First sighting", 5)),
+            ),
+        ) { id -> asked += id; false }
+
+        assertEquals(listOf("ses_changed", "ses_new"), asked)
     }
 
     @Test
