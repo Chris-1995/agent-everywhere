@@ -1,6 +1,9 @@
 package de.hohlbein.agenteverywhere.car
 
+import androidx.car.app.OnDoneCallback
 import androidx.car.app.messaging.model.ConversationItem
+import androidx.car.app.model.Action
+import androidx.car.app.model.ItemList
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.ActivityState
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
@@ -18,6 +21,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private fun ItemList.select(index: Int) {
+    onSelectedDelegate!!.sendSelected(index, object : OnDoneCallback {})
+}
+
 class ChatTemplateTest {
     @Test
     fun loadingAndLoadedBlankTitleBuildWithoutHeaderTitle() {
@@ -29,6 +36,7 @@ class ChatTemplateTest {
         )
         assertTrue(loading.isLoading)
         assertNull(loading.header!!.title)
+        assertEquals(Action.BACK, loading.header!!.startHeaderAction)
 
         val loaded = buildChatTemplate(
             sessionId = "ses_new",
@@ -37,6 +45,13 @@ class ChatTemplateTest {
         )
         assertFalse(loaded.isLoading)
         assertNull(loaded.header!!.title)
+        assertEquals(Action.BACK, loaded.header!!.startHeaderAction)
+    }
+
+    @Test
+    fun chatHeaderShowsABackButton() {
+        val loaded = buildChatTemplate("ses_one", "Nightly run", listOf(Message("user", "Hello")))
+        assertEquals(Action.BACK, loaded.header!!.startHeaderAction)
     }
 
     @Test
@@ -59,7 +74,7 @@ class ChatTemplateTest {
     }
 
     @Test
-    fun showsNewestTenInConversationAndOlderPagesInHistorySurface() {
+    fun showsNewestTenInConversationAndNewestHistoryRowsFirst() {
         val messages = (1..12).map { index ->
             Message(if (index % 2 == 0) "assistant" else "user", "turn $index", index * 1000L)
         }
@@ -69,23 +84,71 @@ class ChatTemplateTest {
         val item = template.singleList!!.items.filterIsInstance<ConversationItem>().single()
         assertEquals("ses_one", item.id)
         assertEquals((3..12).map { "turn $it" }, item.messages.map { it.body.toString() })
-        val historyLink = template.singleList!!.items.filterIsInstance<Row>()
-            .single { it.title.toString() == "Message history" }
-        assertNotNull(historyLink.onClickDelegate)
+        assertTrue(
+            template.singleList!!.items.any {
+                it is Row && it.title.toString() == "History"
+            },
+        )
 
         val history = buildChatHistoryTemplate("Nightly run", messages)
         val historyRows = history.singleList!!.items.filterIsInstance<Row>()
             .filter { it.title.toString() == "Me" || it.title.toString() == "Agent" }
-        assertEquals((1..12).map { "turn $it" }, historyRows.map { it.texts.single().toString() })
         assertEquals(
-            (1..12).map { if (it % 2 == 0) "Agent" else "Me" },
+            (12 downTo 8).map { "turn $it" },
+            historyRows.map { it.texts.single().toString() },
+        )
+        assertEquals(
+            (12 downTo 8).map { if (it % 2 == 0) "Agent" else "Me" },
             historyRows.map { it.title.toString() },
         )
     }
 
     @Test
+    fun tappingConversationOrHistoryRowOpensHistory() {
+        var opened = 0
+        val short = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = listOf(Message("user", "Hello")),
+            onOpenHistory = { opened++ },
+        )
+        val shortList = short.singleList!!
+        assertTrue(shortList.items.any { it is Row && it.title.toString() == "History" })
+        shortList.select(shortList.items.indexOfFirst { it is ConversationItem })
+        assertEquals(1, opened)
+
+        val long = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = (1..12).map { Message("user", "turn $it", it * 1000L) },
+            onOpenHistory = { opened++ },
+        )
+        val longList = long.singleList!!
+        longList.select(longList.items.indexOfFirst {
+            it is Row && it.title.toString() == "History"
+        })
+        assertEquals(2, opened)
+        longList.select(longList.items.indexOfFirst { it is ConversationItem })
+        assertEquals(3, opened)
+    }
+
+    @Test
     fun loadOlderRowShowsProgressAndDisablesASecondTap() {
+        var loaded = 0
         val template = buildChatTemplate(
+            sessionId = "ses_one",
+            title = "Nightly run",
+            messages = listOf(Message("user", "Hello", 1)),
+            hasMoreOlder = true,
+            onLoadOlder = { loaded++ },
+        )
+        val readyList = template.singleList!!
+        assertEquals("Load older messages", (readyList.items.first() as Row).title.toString())
+        assertTrue(readyList.onSelectedDelegate != null)
+        readyList.select(0)
+        assertEquals(1, loaded)
+
+        val loading = buildChatTemplate(
             sessionId = "ses_one",
             title = "Nightly run",
             messages = listOf(Message("user", "Hello", 1)),
@@ -93,11 +156,12 @@ class ChatTemplateTest {
             loadingOlder = true,
             onLoadOlder = { error("second tap must not load") },
         )
-
-        val row = template.singleList!!.items.first() as Row
+        val loadingList = loading.singleList!!
+        val row = loadingList.items.first() as Row
         assertEquals("Loading older messages…", row.title.toString())
         assertFalse(row.isEnabled)
         assertNull(row.onClickDelegate)
+        loadingList.select(0)
     }
 
     @Test
@@ -113,7 +177,7 @@ class ChatTemplateTest {
 
         assertTrue(waiting.isLoading)
         assertFalse(answered.isLoading)
-        val item = answered.singleList!!.items.single() as ConversationItem
+        val item = answered.singleList!!.items.filterIsInstance<ConversationItem>().single()
         assertEquals(
             listOf("What was in the nightly run?", "Any failures?", "No failures."),
             item.messages.map { it.body.toString() },
@@ -149,21 +213,26 @@ class ChatTemplateTest {
             messages = messages,
             activity = ActivityState.None,
         )
-        assertTrue(none.singleList!!.items.none { it is Row })
+        assertTrue(
+            none.singleList!!.items.filterIsInstance<Row>().none {
+                it.title.toString() == "Denkt nach…" || it.title.toString().startsWith("Shell:")
+            },
+        )
     }
 
     @Test
     fun emptySessionStillOffersConversationItem() {
         val empty = buildChatTemplate("ses_one", "Nightly run", emptyList())
-        val item = empty.singleList!!.items.single() as ConversationItem
+        val item = empty.singleList!!.items.filterIsInstance<ConversationItem>().single()
         assertEquals("No messages yet", item.messages.single().body.toString())
+        assertTrue(empty.singleList!!.items.any { it is Row && it.title.toString() == "History" })
     }
 
     @Test
     fun showsErrorInsteadOfEmptyScreen() {
         val failed = buildChatTemplate("ses_one", "Nightly run", emptyList(), error = "Bridge down")
         val items = failed.singleList!!.items
-        assertTrue(items.first() is ConversationItem)
+        assertTrue(items.any { it is ConversationItem })
         assertEquals("Bridge down", (items.last() as Row).title.toString())
     }
 
@@ -178,45 +247,50 @@ class ChatTemplateTest {
     }
 
     @Test
-    fun historyTemplateStaysWithinListTemplateLimitAndPagesTheWindow() {
+    fun historyTemplateStaysWithinHostListLimitAndShowsStartOfSession() {
         val messages = (1..150).map { index -> Message("user", "turn $index", index * 1000L) }
 
-        val template = buildChatHistoryTemplate("Nightly run", messages, error = "Bridge down")
+        val template = buildChatHistoryTemplate("Nightly run", messages)
 
         val items = template.singleList!!.items
-        assertTrue(items.size <= HISTORY_MAX_ITEMS)
+        assertTrue(items.size <= HISTORY_FALLBACK_ROW_LIMIT)
         val rows = items.filterIsInstance<Row>()
+        assertEquals(HISTORY_LOAD_OLDER_TITLE, rows.first().title.toString())
         val messageTexts = rows.mapNotNull { row ->
             row.texts.singleOrNull()?.toString()?.takeIf { it.startsWith("turn ") }
         }
-        assertTrue(messageTexts.contains("turn 1"))
-        assertFalse(messageTexts.contains("turn 150"))
-        assertEquals("Bridge down", (items.last() as Row).title.toString())
-        assertTrue(rows.any { it.title.toString() == "Newer messages" })
-        assertTrue(rows.none { it.title.toString() == "Start of session" })
+        assertEquals(listOf("turn 150", "turn 149", "turn 148", "turn 147", "turn 146"), messageTexts)
 
-        val later = buildChatHistoryTemplate("Nightly run", messages, windowStart = 80)
-        val laterRows = later.singleList!!.items.filterIsInstance<Row>()
-        val laterTexts = laterRows.mapNotNull { row ->
+        val firstPage = buildChatHistoryTemplate("Nightly run", messages, skipped = 145)
+        val firstRows = firstPage.singleList!!.items.filterIsInstance<Row>()
+        assertEquals(HISTORY_START_OF_SESSION_TITLE, firstRows.first().title.toString())
+        val firstTexts = firstRows.mapNotNull { row ->
             row.texts.singleOrNull()?.toString()?.takeIf { it.startsWith("turn ") }
         }
-        assertFalse(laterTexts.contains("turn 1"))
-        assertTrue(laterTexts.contains("turn 150"))
-        assertTrue(laterRows.any { it.title.toString() == "Earlier messages" })
+        assertEquals(listOf("turn 5", "turn 4", "turn 3", "turn 2", "turn 1"), firstTexts)
     }
 
     @Test
-    fun startOfSessionOnlyShowsWhenAllLoadedMessagesFit() {
+    fun startOfSessionOnlyShowsWhenNoOlderPageRemains() {
         val short = (1..5).map { Message("user", "turn $it", it * 1000L) }
         val shortRows = buildChatHistoryTemplate("Nightly run", short).singleList!!.items
             .filterIsInstance<Row>()
-        assertTrue(shortRows.any { it.title.toString() == "Start of session" })
-        assertTrue(shortRows.none { it.title.toString() == "Newer messages" })
+        assertEquals(HISTORY_START_OF_SESSION_TITLE, shortRows.first().title.toString())
+        assertTrue(shortRows.none { it.title.toString() == HISTORY_LOAD_OLDER_TITLE })
 
         val long = (1..150).map { Message("user", "turn $it", it * 1000L) }
         val longRows = buildChatHistoryTemplate("Nightly run", long).singleList!!.items
             .filterIsInstance<Row>()
-        assertTrue(longRows.none { it.title.toString() == "Start of session" })
+        assertEquals(HISTORY_LOAD_OLDER_TITLE, longRows.first().title.toString())
+        assertTrue(longRows.none { it.title.toString() == HISTORY_START_OF_SESSION_TITLE })
+
+        val pendingOlder = buildChatHistoryTemplate(
+            "Nightly run",
+            short,
+            hasMoreOlder = true,
+        ).singleList!!.items.filterIsInstance<Row>()
+        assertEquals(HISTORY_LOAD_OLDER_TITLE, pendingOlder.first().title.toString())
+        assertTrue(pendingOlder.none { it.title.toString() == HISTORY_START_OF_SESSION_TITLE })
     }
 
     @Test
@@ -229,12 +303,15 @@ class ChatTemplateTest {
             modelLabel = "GLM-5.3 Fast · high",
             onOpenModel = { opened = true },
         )
-
-        val row = template.singleList!!.items.filterIsInstance<Row>()
-            .single { it.title.toString() == MODEL_ROW_TITLE }
+        val list = template.singleList!!
+        val index = list.items.indexOfFirst { it is Row && it.title.toString() == MODEL_ROW_TITLE }
+        assertTrue(index >= 0)
+        val row = list.items[index] as Row
         assertEquals("GLM-5.3 Fast · high", row.texts.single().toString())
-        assertNotNull(row.onClickDelegate)
+        assertNull(row.onClickDelegate)
         assertFalse(opened)
+        list.select(index)
+        assertTrue(opened)
 
         val crowded = buildChatTemplate(
             sessionId = "ses_one",
@@ -267,6 +344,7 @@ class ChatTemplateTest {
         assertEquals("Load older messages", (items.first() as Row).title.toString())
         assertTrue(items.last() is ConversationItem)
     }
+
     @Test
     fun pageRowOpensTheLavishPage() {
         var opened = false
@@ -277,17 +355,19 @@ class ChatTemplateTest {
             pageTitle = "Plan",
             onOpenPage = { opened = true },
         )
-
-        val row = template.singleList!!.items.filterIsInstance<Row>()
-            .single { it.title.toString() == OPEN_PAGE_TITLE }
+        val list = template.singleList!!
+        val index = list.items.indexOfFirst { it is Row && it.title.toString() == OPEN_PAGE_TITLE }
+        val row = list.items[index] as Row
         assertEquals("Plan", row.texts.single().toString())
-        assertNotNull(row.onClickDelegate)
+        assertNull(row.onClickDelegate)
         assertFalse(opened)
+        list.select(index)
+        assertTrue(opened)
     }
 
     @Test
     fun keepsErrorAndActivityRowsWithinSixItemLimit() {
-        val messages = (1..12).map { index -> Message("user", "turn $index", index * 1000L) }
+        val messages = (1..12).map { Message("user", "turn $it", it * 1000L) }
         val template = buildChatTemplate(
             sessionId = "ses_one",
             title = "Nightly run",

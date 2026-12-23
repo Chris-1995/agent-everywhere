@@ -502,3 +502,19 @@ recognition, no cached answers.
   or decision screen; local removal still never deletes server sessions. Rows stay within
   the host's six-item and text limits, with a search-to-narrow hint when the list is
   truncated.
+
+- Car read-only chat history (#164, 2026-12-23): the car chat stays a selectable
+  `ConversationItem` list for replying, but tapping the conversation or the `History`
+  row opens a separate read-only `ChatHistoryScreen`/`buildChatHistoryTemplate`
+  list of plain-text Rows (newest messages first, sender via `messageSenderLabel`;
+  Markdown stripped via `markdownToPlainText`). The window size comes from
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` with fallback 6 (cap 100),
+  and never sends more rows than the limit. A top `Load older` row (stable title and row
+  count while loading, disabled during fetch) calls `ChatState.loadOlder()` through the
+  bridge `?before=` cursor and replaces the window with the previous page without
+  duplicates; `Start of session` replaces it when no older page remains, and errors ride
+  as secondary text to keep refresh/template quota stable. `ChatScreen` lifts the car
+  ten-message fetch cap to `CHAT_HISTORY_LIMIT` and uses `FileChatCacheStore`. Back
+  returns history -> chat -> session overview; every template shows `Action.BACK` and
+  the root session list closes the car app via its `OnBackPressedCallback` (PR #154
+  behavior).

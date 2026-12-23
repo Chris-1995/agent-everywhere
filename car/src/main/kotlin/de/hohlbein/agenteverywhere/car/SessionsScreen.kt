@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.car
 
+import androidx.activity.OnBackPressedCallback
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Template
@@ -66,6 +67,20 @@ class SessionsScreen(
     }
 
     init {
+        // At the root of the stack the default back behavior (ScreenManager.pop) does
+        // nothing, so BACK leaves the car app instead. A pending delete takes back first.
+        carContext.onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (state.pendingDelete != null) {
+                        cancelDelete()
+                    } else {
+                        carContext.finishCarApp()
+                    }
+                }
+            },
+        )
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 when (event) {
