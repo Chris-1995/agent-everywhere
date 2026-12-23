@@ -95,6 +95,38 @@ class SessionListTemplateTest {
     }
 
     @Test
+    fun manySessionsStayWithinTheHostSixRowLimit() {
+        val template = buildSessionListTemplate((1..5).map { Session("ses_$it", "Session $it") })
+        val items = template.singleList!!.items
+        val rows = items.filterIsInstance<Row>().map { it.title.toString() }
+        val conversations = items.filterIsInstance<ConversationItem>()
+
+        assertEquals(SESSION_LIST_MAX_ITEMS, items.size)
+        assertEquals(listOf("New session", "Add Existing"), rows.take(2))
+        assertEquals(listOf("ses_1", "ses_2", "ses_3"), conversations.map { it.id })
+        assertEquals(SESSION_LIST_MORE, (items.last() as Row).title.toString())
+    }
+
+    @Test
+    fun statusRowsLeaveRoomForSessionsWithinTheLimit() {
+        val status = ConnectionStatus.of(BridgeStatus.CONNECTED, vpnConnected = false)
+        val template = buildSessionListTemplate(
+            sessions = (1..3).map { Session("ses_$it", "Session $it") },
+            status = status,
+        )
+        val items = template.singleList!!.items
+        val conversations = items.filterIsInstance<ConversationItem>()
+
+        assertEquals(
+            listOf("Bridge offline", "VPN offline"),
+            items.take(2).map { (it as Row).title.toString() },
+        )
+        assertEquals(SESSION_LIST_MAX_ITEMS, items.size)
+        assertEquals(listOf("ses_1"), conversations.map { it.id })
+        assertEquals(SESSION_LIST_MORE, (items.last() as Row).title.toString())
+    }
+
+    @Test
     fun blankCreatedTitleStaysBlank() {
         val template = buildSessionListTemplate(listOf(Session("ses_new", "")))
         val item = template.singleList!!.items.filterIsInstance<ConversationItem>().single()

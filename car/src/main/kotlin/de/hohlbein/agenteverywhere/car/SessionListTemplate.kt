@@ -17,6 +17,9 @@ private const val SESSIONS_TITLE = "Sessions"
 private const val NEW_SESSION_TITLE = "New session"
 internal const val ADD_EXISTING_TITLE = "Add Existing"
 private const val REMOVE_TITLE = "Remove from list?"
+// The car host drops list items past the sixth row.
+internal const val SESSION_LIST_MAX_ITEMS = 6
+internal const val SESSION_LIST_MORE = "More sessions — remove one to see the rest"
 
 internal sealed interface SessionSelection {
     data object Create : SessionSelection
@@ -133,7 +136,14 @@ fun buildSessionListTemplate(
             topRows.forEach { addItem(it) }
             addItem(newSessionRow())
             addItem(addExistingRow(enabled = !status.offline))
-            sessions.forEach { addItem(conversationItem(it, context, onDelete)) }
+            val capacity = (SESSION_LIST_MAX_ITEMS - topRows.size - 2).coerceAtLeast(0)
+            val needsMore = sessions.size > capacity
+            val showMore = needsMore && capacity > 1
+            val take = if (showMore) capacity - 1 else capacity
+            sessions.take(take).forEach { addItem(conversationItem(it, context, onDelete)) }
+            if (showMore) {
+                addItem(Row.Builder().setTitle(SESSION_LIST_MORE).build())
+            }
         }
         .build()
     return ListTemplate.Builder()

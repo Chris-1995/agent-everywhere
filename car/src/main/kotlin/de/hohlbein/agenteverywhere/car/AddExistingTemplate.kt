@@ -63,7 +63,7 @@ fun buildAddExistingTemplate(
         state.loading && state.sessions.isEmpty() -> rows += loadingRow()
         visible.isEmpty() && (state.loading || state.loadingMore) -> rows += loadingRow()
         showError && state.sessions.isEmpty() -> Unit
-        visible.isEmpty() && state.hasMore -> rows += loadingRow()
+        visible.isEmpty() && state.hasMore && !showError -> rows += loadingRow()
         visible.isEmpty() -> rows += Row.Builder()
             .setTitle(
                 if (query.isBlank()) ADD_EXISTING_NO_SESSIONS else ADD_EXISTING_NO_RESULTS,
@@ -71,7 +71,8 @@ fun buildAddExistingTemplate(
             .build()
         else -> {
             val capacity = (ADD_EXISTING_MAX_ITEMS - rows.size).coerceAtLeast(0)
-            val needsMore = visible.size > capacity || state.hasMore || state.loadingMore
+            val needsMore = visible.size > capacity ||
+                (!showError && (state.hasMore || state.loadingMore))
             val showMore = needsMore && capacity > 1
             val take = if (showMore) capacity - 1 else capacity
             visible.take(take).forEach { session ->

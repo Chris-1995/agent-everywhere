@@ -185,9 +185,43 @@ class AddExistingTemplateTest {
 
         assertEquals("garden", template.initialSearchText)
         val callback = template.searchCallbackDelegate!!
-        callback.sendSearchTextChanged("night")
-        callback.sendSearchSubmitted("night")
+        callback.sendSearchTextChanged("night", doneCallback)
+        callback.sendSearchSubmitted("night", doneCallback)
         assertEquals(listOf("night", "night"), changes)
+    }
+
+    @Test
+    fun errorOnFailedLoadMoreShowsNoLoadingOrMoreRows() {
+        val template = buildAddExistingTemplate(
+            loadedState(
+                sessions = listOf(session(1, "Garden plan")),
+                query = "night",
+                hasMore = true,
+                error = "model unavailable",
+            ),
+        )
+
+        val rowList = rows(template)
+        assertEquals(
+            listOf("model unavailable", ADD_EXISTING_NO_RESULTS),
+            rowList.map { it.title.toString() },
+        )
+    }
+
+    @Test
+    fun errorWithVisibleMatchesShowsNoMoreHint() {
+        val template = buildAddExistingTemplate(
+            loadedState(
+                sessions = listOf(session(1, "Garden plan")),
+                query = "garden",
+                hasMore = true,
+                error = "model unavailable",
+            ),
+        )
+
+        val titles = rows(template).map { it.title.toString() }
+        assertFalse(titles.contains(ADD_EXISTING_MORE))
+        assertEquals(listOf("model unavailable", "Garden plan"), titles)
     }
 
     @Test
