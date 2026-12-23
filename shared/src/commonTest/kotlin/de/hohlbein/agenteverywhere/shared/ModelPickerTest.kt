@@ -163,6 +163,33 @@ class ModelPickerTest {
     }
 
     @Test
+    fun variantLabelAndUniqueSearchMatch() {
+        assertEquals("Default", modelVariantLabel("default"))
+        assertEquals("High", modelVariantLabel("high"))
+        assertEquals("glm-5.3-fast", uniqueModelMatch(catalog, "savant")?.id)
+        assertNull(uniqueModelMatch(catalog, "opencode"))
+        assertNull(uniqueModelMatch(catalog, "  "))
+    }
+
+    @Test
+    fun changeListenersAreNotifiedAndCanBeRemoved() = runBlocking {
+        val flow = ModelPickerFlow(ModelFlowFakeClient(), "ses_one", this)
+        var notifications = 0
+        val listener: () -> Unit = { notifications++ }
+        flow.addOnChangeListener(listener)
+
+        flow.load()
+        awaitModelUntil { !flow.state.loading }
+        assertTrue(notifications >= 2)
+
+        flow.removeOnChangeListener(listener)
+        val before = notifications
+        flow.select(catalog.first { it.id == "claude-sonnet" }, "high")
+        awaitModelUntil { flow.state.switching == null && flow.state.current?.id == "claude-sonnet" }
+        assertEquals(before, notifications)
+    }
+
+    @Test
     fun loadReadsCurrentModelAndCatalog() = runBlocking {
         val flow = ModelPickerFlow(ModelFlowFakeClient(), "ses_one", this)
 

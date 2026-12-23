@@ -1039,3 +1039,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `commonTest/CarPageStateTest.kt`, `car/CarPageTemplateTest.kt`,
   `HttpBridgeClientTest` car page parse/request tests, `ChatTemplateTest` page row,
   and Python `CarPageHtmlTest` + `BridgeHttpTest` car-page routes.
+
+## Car model picker (#144, 2026-12-23)
+
+- `ChatTemplate` takes `modelLabel`/`onOpenModel` and shows a `Model` row (current
+  model label, within the six-item budget) that pushes `ModelPickerScreen`; `ChatScreen`
+  owns one shared `ModelPickerFlow` for the session with `FileModelRecentsStore`
+  (`model-recents.json` in car `filesDir`).
+- `ModelPickerTemplate.kt` builds a `SearchTemplate` (`Search models`, keyboard off by
+  default, back header action, `MODEL_PICKER_MAX_ITEMS = 100`): status/error/switching
+  and loading rows, recent models first (`Recently used`), provider groups below,
+  current model and variant marked `Current`, variant rows (model row selects the
+  default variant) and a voice-search callback that filters recents/groups, selects a
+  unique model match on submit (default variant) without resetting the current model.
+  `ModelPickerScreen` reloads on open and VPN reconnect, disables rows while switching
+  and pops on a successful switch; only the current session is switched through the
+  shared bridge flow.
+- Shared `ModelPicker.kt` adds `modelVariantLabel`, `uniqueModelMatch` and change
+  listeners on `ModelPickerFlow` so the chat and picker screens both refresh.
+- Tests: `car/ModelPickerTemplateTest.kt` (template rows, search, states, limits),
+  `car/ModelPickerBridgeTest.kt` (switch session call and recents),
+  `ChatTemplateTest` model row, shared `ModelPickerTest`.

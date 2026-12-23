@@ -24,6 +24,7 @@ internal const val LOAD_OLDER_TITLE = "Load older messages"
 internal const val LOADING_OLDER_TITLE = "Loading older messages…"
 internal const val MESSAGE_HISTORY_TITLE = "Message history"
 internal const val OPEN_PAGE_TITLE = "Open Lavish page"
+internal const val MODEL_ROW_TITLE = "Model"
 // The car host drops list items past the sixth row.
 internal const val CHAT_MAX_ITEMS = 6
 
@@ -53,6 +54,8 @@ fun buildChatTemplate(
     onOpenHistory: () -> Unit = {},
     pageTitle: String? = null,
     onOpenPage: () -> Unit = {},
+    modelLabel: String? = null,
+    onOpenModel: () -> Unit = {},
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
@@ -61,6 +64,13 @@ fun buildChatTemplate(
     val statusItems = statusRows(status)
     val activityRow = activityLine(activity)?.let { Row.Builder().setTitle(it).build() }
     val errorRow = error?.let { Row.Builder().setTitle(it).build() }
+    val modelRow = modelLabel?.let { label ->
+        val row = Row.Builder()
+            .setTitle(MODEL_ROW_TITLE)
+            .setOnClickListener { onOpenModel() }
+        row.addText(carRowText(label, CAR_PAGE_ROW_TEXT_MAX))
+        row.build()
+    }
     val olderRow = if (hasMoreOlder) loadOlderRow(loadingOlder, onLoadOlder) else null
     val pageRow = pageTitle?.let { title ->
         val row = Row.Builder()
@@ -83,13 +93,16 @@ fun buildChatTemplate(
         (if (activityRow != null) 1 else 0) +
         (if (errorRow != null) 1 else 0)
     val slots = (CHAT_MAX_ITEMS - reserved).coerceAtLeast(0)
-    val showPage = pageRow != null && slots >= 1
-    val afterPage = (slots - if (showPage) 1 else 0).coerceAtLeast(0)
+    val showModel = modelRow != null && slots >= 1
+    val afterModel = (slots - if (showModel) 1 else 0).coerceAtLeast(0)
+    val showPage = pageRow != null && afterModel >= 1
+    val afterPage = (afterModel - if (showPage) 1 else 0).coerceAtLeast(0)
     val showOlder = olderRow != null && afterPage >= 1
     val afterOlder = (afterPage - if (showOlder) 1 else 0).coerceAtLeast(0)
     val showHistory = historyRow != null && afterOlder >= 1
     val list = ItemList.Builder()
     statusItems.forEach { list.addItem(it) }
+    if (showModel) list.addItem(modelRow!!)
     if (showOlder) list.addItem(olderRow!!)
     if (showPage) list.addItem(pageRow!!)
     if (showHistory) list.addItem(historyRow!!)

@@ -43,6 +43,7 @@ import de.hohlbein.agenteverywhere.shared.ModelPickerState
 import de.hohlbein.agenteverywhere.shared.ModelRef
 import de.hohlbein.agenteverywhere.shared.groupModels
 import de.hohlbein.agenteverywhere.shared.modelChipLabel
+import de.hohlbein.agenteverywhere.shared.modelVariantLabel
 import de.hohlbein.agenteverywhere.shared.normalizedModelVariant
 import de.hohlbein.agenteverywhere.shared.recentModelEntries
 
@@ -339,7 +340,7 @@ private fun AeModelRow(
                 ) {
                     variants.forEach { variant ->
                         AeVariantChip(
-                            label = variantLabel(variant),
+                            label = modelVariantLabel(variant),
                             selected = currentHere && currentVariant == variant,
                             enabled = switching == null,
                             tag = "${tagPrefix}_variant_${model.providerID}_${model.id}_$variant",
@@ -388,10 +389,3 @@ private fun AeVariantChip(
         )
     }
 }
-
-private fun variantLabel(variant: String): String =
-    if (variant == DEFAULT_MODEL_VARIANT) {
-        "Default"
-    } else {
-        variant.replaceFirstChar { it.uppercase() }
-    }

@@ -25,6 +25,15 @@ fun normalizedModelVariant(variant: String?): String =
 
 fun modelKey(providerID: String, id: String): String = "$providerID/$id"
 
+fun modelVariantLabel(variant: String): String {
+    val normalized = normalizedModelVariant(variant)
+    return if (normalized == DEFAULT_MODEL_VARIANT) {
+        "Default"
+    } else {
+        normalized.replaceFirstChar { it.uppercase() }
+    }
+}
+
 fun modelProviderLabel(providerID: String): String {
     val known = mapOf(
         "anthropic" to "Anthropic",
@@ -65,6 +74,12 @@ fun groupModels(models: List<ModelInfo>, query: String = ""): List<ModelGroup> {
                 models = listed,
             )
         }
+}
+
+/** The single enabled model matching [query], or null when zero or several match. */
+fun uniqueModelMatch(models: List<ModelInfo>, query: String): ModelInfo? {
+    if (query.isBlank()) return null
+    return groupModels(models, query).singleOrNull()?.models?.singleOrNull()
 }
 
 /** Recently used models still present in the enabled catalog and matching [query]. */
@@ -140,17 +155,26 @@ class ModelPickerFlow(
     private val sessionId: String,
     private val scope: CoroutineScope,
     private val recents: ModelRecentsStore = InMemoryModelRecentsStore(),
-    private val onChange: () -> Unit = {},
+    onChange: () -> Unit = {},
 ) {
     var state: ModelPickerState = ModelPickerState(
         recent = runCatching { recents.load() }.getOrDefault(emptyList()),
     )
         private set
     private var loadInFlight = false
+    private val listeners = mutableListOf(onChange)
+
+    fun addOnChangeListener(listener: () -> Unit) {
+        listeners += listener
+    }
+
+    fun removeOnChangeListener(listener: () -> Unit) {
+        listeners -= listener
+    }
 
     private fun update(next: ModelPickerState) {
         state = next
-        onChange()
+        listeners.toList().forEach { it() }
     }
 
     fun load() {

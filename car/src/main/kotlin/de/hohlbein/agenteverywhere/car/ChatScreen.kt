@@ -11,12 +11,16 @@ import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.CHAT_TURNS
 import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.FileModelRecentsStore
+import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.modelChipLabel
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -33,11 +37,22 @@ class ChatScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val state = ChatState(client, session.id, historyLimit = CHAT_TURNS)
+    private val modelRecents by lazy {
+        FileModelRecentsStore(File(carContext.filesDir, "model-recents.json").toPath())
+    }
+    private val modelPicker = ModelPickerFlow(
+        client = client,
+        sessionId = session.id,
+        scope = scope,
+        recents = modelRecents,
+        onChange = { invalidate() },
+    )
     private var loadInFlight = false
     private var pendingPoll: Job? = null
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) load()
+            if (connected) modelPicker.reloadIfNeeded()
             invalidate()
         }
     }
@@ -57,6 +72,7 @@ class ChatScreen(
         })
         vpn.start()
         scope.launch {
+            modelPicker.load()
             client.syncChannel(session.id, "car")
             load()
             invalidate()
@@ -87,6 +103,10 @@ class ChatScreen(
     private fun openPage() {
         val url = latestPageButton(session, state.messages.orEmpty())?.url ?: return
         screenManager.push(CarPageScreen(carContext, session, client, pageUrl = url))
+    }
+
+    private fun openModel() {
+        screenManager.push(ModelPickerScreen(carContext, modelPicker))
     }
 
     private fun followPendingTurn() {
@@ -154,6 +174,12 @@ class ChatScreen(
             onOpenHistory = ::openHistory,
             pageTitle = page?.title,
             onOpenPage = ::openPage,
+            modelLabel = modelChipLabel(
+                modelPicker.state.current,
+                modelPicker.state.models,
+                modelPicker.state.loading,
+            ),
+            onOpenModel = ::openModel,
         )
     }
 }

@@ -485,3 +485,12 @@ recognition, no cached answers.
   car refreshes the model after the input screen returns. Text boxes use the host
   speech-to-text in `SearchTemplate` with the keyboard off by default, reached from a
   microphone entry row at the bottom of the page.
+
+- Car model picker (#144, 2026-12-23): Android Auto gets the model picker as a
+  `SearchTemplate` list reached from a `Model` row in the chat. The list shows recently
+  used models on top, provider groups below, marks the current model and variant, lists
+  variants as selectable rows (the model row picks the default variant), and uses the
+  host search field for voice filtering; a search submit with exactly one matching
+  model selects it unless it is already current. Switching goes through the shared
+  `ModelPickerFlow` for the current session only and keeps recents in the car's
+  `model-recents.json`, matching the phone picker; no global default change.
