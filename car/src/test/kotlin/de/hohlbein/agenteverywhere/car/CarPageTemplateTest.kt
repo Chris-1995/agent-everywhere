@@ -225,4 +225,67 @@ class CarPageTemplateTest {
         val template = buildCarPageTemplate("Read", textOnly) as PaneTemplate
         assertNotNull(template)
     }
+
+    @Test
+    fun sixOrSevenInputsKeepHeadingsRadioOptionsAndButtonsVisible() {
+        val inputsPage = CarPage(
+            title = "Decision",
+            blocks = listOf(
+                CarPageBlock.Text("text-1", "Question one", heading = 3),
+                CarPageBlock.Text("text-2", "Pick one option."),
+                CarPageBlock.Radio(
+                    id = "q1",
+                    label = "Question one",
+                    options = listOf(
+                        CarPageOption("A", "Choice A", selected = true),
+                        CarPageOption("B", "Choice B"),
+                    ),
+                ),
+                CarPageBlock.Buttons(
+                    "buttons-1",
+                    listOf(CarPageButton("b1", "Antwort vormerken")),
+                ),
+            ) + (1..7).map { index ->
+                CarPageBlock.Input("note-$index", "Notiz (optional)")
+            },
+        )
+
+        val template = buildCarPageTemplate("Decision", inputsPage) as ListTemplate
+        val rows = template.singleList!!.items.map { it as Row }
+        val titles = rows.map { it.title.toString() }
+
+        assertTrue(rows.size <= CAR_PAGE_MAX_ROWS)
+        assertTrue(titles.any { it.startsWith("Question one") })
+        assertTrue(titles.contains("Choice A"))
+        assertTrue(titles.contains("Choice B"))
+        assertTrue(titles.contains("Antwort vormerken"))
+        assertTrue(titles.contains(CAR_PAGE_MORE_INPUTS_TITLE))
+        assertEquals(1, titles.count { it == "Notiz (optional)" })
+    }
+
+    @Test
+    fun interactionErrorIsRenderedAboveTheLoadedPage() {
+        var retried = false
+        val template = buildCarPageTemplate(
+            title = "Session",
+            page = page,
+            error = "Lavish prompt failed",
+            onRetry = { retried = true },
+        )
+
+        assertTrue(template is ListTemplate)
+        val rows = (template as ListTemplate).singleList!!.items.map { it as Row }
+        val errorRow = rows.firstOrNull { it.title.toString().contains("Lavish prompt failed") }
+        assertNotNull(errorRow)
+        assertNotNull(errorRow!!.onClickDelegate)
+        assertTrue(rows.any { it.title.toString().startsWith("Choose a plan") })
+        assertTrue(!retried)
+    }
+
+    @Test
+    fun noErrorRowWithoutAnError() {
+        val template = buildCarPageTemplate("Session", page) as ListTemplate
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+        assertFalse(titles.any { it.contains("Lavish prompt failed") })
+    }
 }

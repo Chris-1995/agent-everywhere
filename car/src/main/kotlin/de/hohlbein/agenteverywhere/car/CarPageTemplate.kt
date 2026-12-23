@@ -20,6 +20,7 @@ import de.hohlbein.agenteverywhere.shared.CarPageBlock
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 
 internal const val CAR_PAGE_MAX_ROWS = 6
+internal const val CAR_PAGE_CONTENT_RESERVE = 4
 internal const val CAR_PAGE_ROW_TITLE_MAX = 80
 internal const val CAR_PAGE_ROW_TEXT_MAX = 120
 internal const val CAR_PAGE_SPEAK_TITLE = "Speak answer"
@@ -76,15 +77,20 @@ fun buildCarPageTemplate(
         )
     }
     if (page.blocks.isEmpty()) {
-        val fallback = page.fallbackText.ifBlank { CAR_PAGE_NO_CONTENT }
+        val message = listOfNotNull(
+            error?.trim()?.takeIf { it.isNotEmpty() },
+            page.fallbackText.ifBlank { CAR_PAGE_NO_CONTENT },
+        ).joinToString(" ")
         return buildCarPageMessageTemplate(
             title = headerTitle,
-            message = fallback,
+            message = message,
             status = status,
             context = context,
+            actionTitle = if (!error.isNullOrBlank()) "Retry" else null,
+            onAction = onRetry,
         )
     }
-    if (isShortPanePage(page)) {
+    if (error.isNullOrBlank() && isShortPanePage(page)) {
         return buildCarPagePaneTemplate(
             title = headerTitle,
             page = page,
@@ -97,11 +103,13 @@ fun buildCarPageTemplate(
     if (apiLevel >= 8 && page.blocks.any { it is CarPageBlock.Radio }) {
         val rows = carPageRows(
             page, status, context, imageFor, onSelect, onButton, onInput, onSpeak,
+            error = error, onRetry = onRetry,
         )
         return buildCarPageSectionedTemplate(headerTitle, rows, status, context)
     }
     val rows = carPageRows(
         page, status, context, imageFor, onSelect, onButton, onInput, onSpeak,
+        error = error, onRetry = onRetry,
     )
     if (rows.isEmpty()) {
         return buildCarPageMessageTemplate(
@@ -243,8 +251,18 @@ internal fun carPageRows(
     onButton: (String) -> Unit,
     onInput: (String) -> Unit,
     onSpeak: () -> Unit,
+    error: String? = null,
+    onRetry: () -> Unit = {},
 ): List<Row> {
-    val statusRows = statusRows(status)
+    val statusRows = statusRows(status).toMutableList()
+    if (!error.isNullOrBlank()) {
+        val errorText = error ?: ""
+        val errorRow = Row.Builder()
+            .setTitle(carRowText(errorText, CAR_PAGE_ROW_TITLE_MAX))
+            .addText("Tap to reload")
+        errorRow.setOnClickListener { onRetry() }
+        statusRows += errorRow.build()
+    }
     val candidates = mutableListOf<Row>()
     val textRun = StringBuilder()
 
@@ -325,9 +343,14 @@ internal fun carPageRows(
     val budget = (CAR_PAGE_MAX_ROWS - statusRows.size).coerceAtLeast(1)
     val fallback = page.fallback.trim()
     val hasContent = candidates.isNotEmpty() || fallback.isNotEmpty()
-    // The input list never eats the whole budget: one row stays for page text
-    // or the phone hint when the page has content of its own.
-    val inputBudget = if (hasContent) (budget - 1).coerceAtLeast(1) else budget
+    // Inputs collapse behind the More fields summary when the page has content
+    // of its own, leaving room for at least three content rows and the hint.
+    val contentReserve = if (hasContent) {
+        minOf(CAR_PAGE_CONTENT_RESERVE, (budget - 1).coerceAtLeast(1))
+    } else {
+        0
+    }
+    val inputBudget = if (hasContent) (budget - contentReserve).coerceAtLeast(1) else budget
     val inputs = page.inputs
     val inputRows = mutableListOf<Row>()
     var inputSummary: Row? = null
@@ -360,7 +383,7 @@ internal fun carPageRows(
             val value = if (input.value.isNotBlank()) input.value else input.placeholder
             val detail = listOfNotNull(
                 value.takeIf { it.isNotBlank() },
-                "$omitted more fields".takeIf { omitted > 0 && shown == 1 },
+                "$omitted more fields".takeIf { omitted > 0 && inputBudget <= 1 },
             ).joinToString(" · ")
             if (detail.isNotBlank()) row.addText(carRowText(detail, CAR_PAGE_ROW_TEXT_MAX))
             if (context != null && index == shown - 1) {
@@ -369,7 +392,7 @@ internal fun carPageRows(
             row.setOnClickListener { onInput(input.id) }
             inputRows += row.build()
         }
-        if (omitted > 0 && shown > 1) {
+        if (omitted > 0 && inputBudget > 1) {
             val hint = carRowText(
                 page.phoneHint.ifBlank { CAR_PAGE_PHONE_HINT },
                 CAR_PAGE_ROW_TEXT_MAX,

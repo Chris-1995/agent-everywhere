@@ -529,6 +529,171 @@ class CarPageHtmlTest(unittest.TestCase):
         self.assertEqual(prompt["selector"], "#note")
         self.assertIn("drive safely", prompt["prompt"])
 
+    def test_repeated_fields_and_buttons_keep_question_context_and_real_selectors(self):
+        html = """<h1>Offene Fragen</h1>
+        <form class="card q-card" data-lavish-question="q1">
+          <div class="q-head"><span class="q-num">Q1</span>
+            <h3>Erste Frage?</h3></div>
+          <label class="option"><input type="radio" name="q1" value="A">A</label>
+          <label class="note-label">Notiz (optional)
+            <textarea name="note" rows="2"></textarea></label>
+          <button class="primary" type="submit">Antwort vormerken</button>
+        </form>
+        <form class="card q-card" data-lavish-question="q2">
+          <div class="q-head"><span class="q-num">Q2</span>
+            <h3>Zweite Frage?</h3></div>
+          <label class="option"><input type="radio" name="q2" value="A">A</label>
+          <label class="note-label">Notiz (optional)
+            <textarea name="note" rows="2"></textarea></label>
+          <button class="primary" type="submit">Antwort vormerken</button>
+        </form>"""
+        url = "https://example.test:4387/session/abc"
+        page = self.bridge.lavish_html_to_car_page(html, url)
+        inputs = [b for b in page["blocks"] if b["type"] == "input"]
+        self.assertEqual([b["id"] for b in inputs], ["note", "note-2"])
+        self.assertEqual(inputs[1]["context"], "Zweite Frage?")
+        self.assertIn('data-lavish-question="q2"', inputs[1]["selector"])
+        self.assertIn('textarea[name="note"]', inputs[1]["selector"])
+
+        buttons = [b for b in page["blocks"] if b["type"] == "buttons"]
+        second_button = buttons[1]["items"][0]
+        self.assertEqual(second_button["context"], "Zweite Frage?")
+        self.assertIn('data-lavish-question="q2"', second_button["selector"])
+        self.assertIn('button[type="submit"]', second_button["selector"])
+
+        _, prompt, label = self.bridge.apply_car_page_interaction(
+            page, "note-2", "input", "meine Antwort")
+        self.assertIn("Zweite Frage?", prompt)
+        self.assertIn("Notiz (optional)", prompt)
+        self.assertIn("meine Antwort", prompt)
+        self.assertIn("Zweite Frage?", label)
+
+        _, prompt, label = self.bridge.apply_car_page_interaction(
+            page, "button-2", "button")
+        self.assertIn("Zweite Frage?", prompt)
+        self.assertIn("Antwort vormerken", prompt)
+        self.assertIn("Zweite Frage?", label)
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=html), \
+                unittest.mock.patch.object(
+                    self.bridge, "post_lavish_prompt", return_value={}) as post:
+            self.bridge.interact_with_car_page("ses_x", {
+                "url": url, "element": "note-2", "action": "input", "value": "x",
+            })
+        selector = post.call_args.kwargs.get("selector")
+        self.assertNotIn("#note-2", selector)
+        self.assertIn('data-lavish-question="q2"', selector)
+
+    def test_unidentified_repeated_fields_send_no_synthetic_selector(self):
+        html = (
+            "<form><textarea name=\"note\"></textarea></form>"
+            "<form><textarea name=\"note\"></textarea></form>"
+        )
+        url = "https://example.test:4387/session/abc"
+        page = self.bridge.lavish_html_to_car_page(html, url)
+        inputs = [b for b in page["blocks"] if b["type"] == "input"]
+        self.assertEqual([b.get("selector", "") for b in inputs], ["", ""])
+
+        seen = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return b"{}"
+
+        def fake_urlopen(request, timeout=0):
+            seen["body"] = json.loads(request.data.decode())
+            return Response()
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.bridge.post_lavish_prompt(
+                url, "Lavish page: Note = x", element="note-2",
+                label="Note", selector="")
+        prompt = seen["body"]["prompts"][0]
+        self.assertNotIn("selector", prompt)
+
+    def test_expired_artifact_fetch_raises_instead_of_returning_lavish_chrome(self):
+        url = "https://example.test:4387/session/expiredprobe"
+        wrapper = (
+            '<html><body><iframe data-artifact-src="/artifacts/expiredprobe/index.html">'
+            '</iframe><script>window.cfg={"initialArtifactLoadToken":"tok",'
+            '"initialArtifactRevision":3}</script></body></html>'
+        ).encode("utf-8")
+
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit=-1):
+                return self.body if limit < 0 else self.body[:limit]
+
+        calls = []
+
+        def fake_urlopen(request, timeout=0):
+            calls.append(request.full_url)
+            if len(calls) == 1:
+                return Response(wrapper)
+            raise urllib.error.HTTPError(
+                request.full_url, 409, "Conflict", {},
+                io.BytesIO(b"Artifact load expired"))
+
+        state_file = Path(self.tmp.name) / "missing-state.json"
+        with unittest.mock.patch.dict(
+                os.environ, {"LAVISH_STATE_FILE": str(state_file)}):
+            with unittest.mock.patch.object(
+                    self.bridge.urllib.request, "urlopen",
+                    side_effect=fake_urlopen):
+                with self.assertRaises(RuntimeError):
+                    self.bridge.fetch_lavish_html(url)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("artifact_load_token=tok", calls[1])
+
+    def test_expired_artifact_body_raises_runtime_error(self):
+        url = "https://example.test:4387/session/expiredbody"
+        wrapper = (
+            '<iframe data-artifact-src="/artifacts/expiredbody/index.html"></iframe>'
+        ).encode("utf-8")
+
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit=-1):
+                return self.body if limit < 0 else self.body[:limit]
+
+        bodies = iter([wrapper, b"<h1>Artifact load expired</h1>"])
+
+        def fake_urlopen(request, timeout=0):
+            return Response(next(bodies))
+
+        state_file = Path(self.tmp.name) / "missing-state.json"
+        with unittest.mock.patch.dict(
+                os.environ, {"LAVISH_STATE_FILE": str(state_file)}):
+            with unittest.mock.patch.object(
+                    self.bridge.urllib.request, "urlopen",
+                    side_effect=fake_urlopen):
+                with self.assertRaises(RuntimeError):
+                    self.bridge.fetch_lavish_html(url)
+
 
 class BridgeHttpTest(unittest.TestCase):
     def setUp(self):

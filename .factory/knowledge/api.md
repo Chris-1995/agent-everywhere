@@ -277,9 +277,16 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   long text is bounded (`CAR_PAGE_TEXT_MAX = 240`, `CAR_PAGE_HTML_LIMIT = 1000000`).
   `POST /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
   button|select|input|submit), "value"?}`, validates against the page, applies the
-  selected/value overlay, queues a Lavish prompt (`tag: car-interaction`, selector
-  `#element`, element target) at `POST <lavish-origin>/api/<key>/prompts` for the
-  agent, and returns the updated model. The prompt POST sends `Origin: <lavish-origin>`
+  selected/value overlay, queues a Lavish prompt (`tag: car-interaction`, element
+  target) at `POST <lavish-origin>/api/<key>/prompts` for the
+  agent, and returns the updated model. Interactive blocks/buttons/options carry the
+  enclosing form/fieldset/heading as `context` and an actual CSS `selector` only when
+  it identifies exactly one element in the artifact; prompts and target labels include
+  the context (so repeated `name="note"` fields and `Antwort vormerken` buttons say
+  which question they belong to), and a synthetic model id is never sent as `#id`.
+  A matched artifact iframe whose fetch fails (409 expired, URLError, empty or
+  `Artifact load expired` body) raises `RuntimeError` (502) instead of returning the
+  Lavish chrome page. The prompt POST sends `Origin: <lavish-origin>`
   because Lavish rejects prompt submissions without a same-origin Origin header (403).
   Unknown elements/actions/options/disabled buttons return 400; a missing page returns
   404; Lavish or fetch failure returns 502. When radio options, buttons or list items are

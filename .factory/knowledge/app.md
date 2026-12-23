@@ -1004,11 +1004,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   Templates keep at most `CAR_PAGE_MAX_ROWS = 6` rows (host default list limit),
   truncate titles/secondary text to 80/120 chars, never set loading spinners for page
   states, and append the fallback summary + phone hint when elements are unsupported
-  or pruned. Inputs render bottom-most within the same row budget; a single input is
-  one bottom `Speak answer` row (microphone icon), multiple inputs each open their own
-  `CarPageInputScreen`, and inputs beyond the budget collapse into a
-  `CAR_PAGE_MORE_INPUTS_TITLE` row (`More fields on the phone`) carrying the phone hint,
-  with the last visible input row keeping the microphone icon. `CarPageInputScreen`
+  or pruned. When inputs outnumber the room on a page with content, the input area is
+  capped to two rows (one visible input plus `CAR_PAGE_MORE_INPUTS_TITLE`) so at least
+  three content rows and the phone hint stay visible; inputs render bottom-most within
+  the same row budget, a single input is one bottom `Speak answer` row (microphone
+  icon), multiple inputs each open their own `CarPageInputScreen`, and inputs beyond
+  the budget collapse into the `More fields on the phone` row carrying the phone hint,
+  with the last visible input row keeping the microphone icon. An interaction error on
+  a loaded page is shown as a tappable reload row above the content; the next
+  successful interaction clears it. `CarPageState.interact` resets its lock in `finally`
+  and rethrows `CancellationException` without setting an error, so cancelling an input
+  screen cannot leave the page locked. `CarPageInputScreen`
   shares the parent's `CarPageState` and reports the updated page back through
   `onUpdated`; every draft change invalidates the template so the Send answer row
   enables as soon as speech recognition fills the field. It uses `SearchTemplate` with

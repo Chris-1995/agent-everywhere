@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 
 private val testPage = CarPage(
@@ -164,6 +165,35 @@ class CarPageStateTest {
         assertEquals("broken", state.error)
         assertTrue(state.unreachable)
         assertFalse(state.interacting)
+    }
+
+    @Test
+    fun cancelledInteractionReleasesTheLockWithoutAnError() = runBlocking {
+        var cancelled = false
+        val client = CarPageFakeClient(
+            interactionResult = { _, _, _, _ ->
+                if (!cancelled) {
+                    cancelled = true
+                    throw CancellationException("cancelled")
+                }
+                testPage
+            },
+        )
+        val state = CarPageState(client, "ses_x")
+        state.load()
+
+        var thrown = false
+        try {
+            state.interact("note", "input", "new text")
+        } catch (e: CancellationException) {
+            thrown = true
+        }
+
+        assertTrue(thrown)
+        assertFalse(state.interacting)
+        assertNull(state.error)
+        assertTrue(state.interact("note", "input", "next text"))
+        assertEquals(testPage, state.page)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.shared
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 
 private const val CAR_PAGE_ERROR = "Could not load the page"
@@ -55,24 +56,28 @@ class CarPageState(
         if (interacting) return false
         interacting = true
         error = null
-        val result = withContext(ioDispatcher) {
-            runCatching { client.interactCarPage(sessionId, elementId, action, value, url) }
-        }
-        result.onSuccess { updated ->
-            if (updated == null) {
-                error = "Page not found"
-                unreachable = false
-            } else {
-                page = updated
-                loaded = true
-                error = null
-                unreachable = false
+        return try {
+            val result = withContext(ioDispatcher) {
+                runCatching { client.interactCarPage(sessionId, elementId, action, value, url) }
             }
-        }.onFailure {
-            error = it.message ?: CAR_PAGE_INTERACTION_ERROR
-            unreachable = it.isBridgeUnreachable()
+            result.onSuccess { updated ->
+                if (updated == null) {
+                    error = "Page not found"
+                    unreachable = false
+                } else {
+                    page = updated
+                    loaded = true
+                    error = null
+                    unreachable = false
+                }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                error = it.message ?: CAR_PAGE_INTERACTION_ERROR
+                unreachable = it.isBridgeUnreachable()
+            }
+            result.isSuccess && result.getOrNull() != null
+        } finally {
+            interacting = false
         }
-        interacting = false
-        return result.isSuccess && result.getOrNull() != null
     }
 }
