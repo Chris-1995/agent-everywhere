@@ -128,7 +128,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           working-directory: ${{ github.workspace }}
-          disable-animations: true
+          disable-animations: false
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
             -no-snapshot -camera-back none -camera-front none

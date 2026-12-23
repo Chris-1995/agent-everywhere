@@ -773,6 +773,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   can drop the DHU connection; the driver checks the DHU process after onboarding and
   reconnects (restarting the head unit server if needed). DHU writes and screenshots
   raise a clear `DHU connection lost` / `DHU exited` error instead of a broken pipe.
+  The emulator action runs with `disable-animations: false`: its animation setup calls
+  `adb shell settings put` right after boot and an `error: closed` there failed the job
+  while the emulator was still alive (`adb emu kill` succeeded); `android_auto_e2e.py`
+  `wait_boot` already sets the three animation scales to 0 and tolerates an adb hiccup.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB
