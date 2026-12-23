@@ -3,8 +3,10 @@ package de.hohlbein.agenteverywhere.shared
 import kotlinx.coroutines.CancellationException
 
 const val WATCH_POLL_MS = 1_000L
+const val WATCH_IDLE_POLL_MS = 10_000L
 const val WATCH_ANSWER_TIMEOUT_MS = 5 * 60_000L
 private const val WATCH_HISTORY_LIMIT = 5
+private const val NO_ANSWER_BASELINE = "no-answer"
 
 enum class WatchConnection { WATCHING, BRIDGE_OFFLINE, VPN_OFFLINE }
 
@@ -45,9 +47,6 @@ data class WatchSnapshot(
 
 fun Message.watchAnswerKey(): String = "$time|${text.hashCode()}|${text.length}"
 
-private fun WatchSession.baselineKey(): String =
-    "$time|${preview.hashCode()}|${preview.length}"
-
 /**
  * Polls the bridge turn state of the phone's local sessions and reports an answer once
  * when a pending turn ends. [step] is synchronous and runs on the caller's IO thread.
@@ -55,7 +54,7 @@ private fun WatchSession.baselineKey(): String =
 class PhoneWatcher(
     private val client: BridgeClient,
     private val timeoutMs: Long = WATCH_ANSWER_TIMEOUT_MS,
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val clock: () -> Long = { currentTimeMillis() },
 ) {
     var snapshot: WatchSnapshot = WatchSnapshot()
         private set
@@ -77,9 +76,6 @@ class PhoneWatcher(
         val seen = snapshot.seen.filterKeys { it in known }.toMutableMap()
         val pendingSince = snapshot.pendingSince.filterKeys { it in known }.toMutableMap()
         val timedOut = snapshot.timedOut.filter { it in known }.toMutableSet()
-        for (session in sessions) {
-            if (session.id !in seen) seen[session.id] = session.baselineKey()
-        }
         var reachable = true
 
         fun checkTimeout(session: WatchSession) {
@@ -88,6 +84,30 @@ class PhoneWatcher(
                 timedOut.add(session.id)
                 onTimeout(session)
             }
+        }
+
+        // A BridgeResponseException is a definite answer from a reachable bridge; a 5xx
+        // or a broken 200 response can be transient and deserves another poll.
+        fun isDefinitiveRejection(failure: Throwable): Boolean =
+            failure is BridgeResponseException && failure.status in 400..499
+
+        fun seedBaseline(session: WatchSession): Boolean {
+            val history = try {
+                client.history(session.id, limit = WATCH_HISTORY_LIMIT)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (failure.isBridgeUnreachable()) {
+                    reachable = false
+                    return false
+                }
+                if (!isDefinitiveRejection(failure)) return false
+                seen[session.id] = NO_ANSWER_BASELINE
+                return true
+            }
+            val answer = history.lastOrNull { it.role == "assistant" && it.text.isNotBlank() }
+            seen[session.id] = answer?.watchAnswerKey() ?: NO_ANSWER_BASELINE
+            return true
         }
 
         fun finishTurn(session: WatchSession) {
@@ -101,6 +121,7 @@ class PhoneWatcher(
                     reachable = false
                     return
                 }
+                if (!isDefinitiveRejection(failure)) return
                 pendingSince.remove(session.id)
                 timedOut.remove(session.id)
                 return
@@ -112,11 +133,16 @@ class PhoneWatcher(
             val key = answer.watchAnswerKey()
             val previous = seen[session.id]
             seen[session.id] = key
-            if (previous != key) onAnswer(session, answer)
+            // Without a baseline the answer may be older than the turn we saw pending.
+            if (previous != null && previous != key) onAnswer(session, answer)
         }
 
         if (vpnConnected) {
             for (session in sessions) {
+                if (session.id !in seen && !seedBaseline(session)) {
+                    if (!reachable) break
+                    continue
+                }
                 val result = try {
                     Result.success(client.pendingTurn(session.id))
                 } catch (cancelled: CancellationException) {

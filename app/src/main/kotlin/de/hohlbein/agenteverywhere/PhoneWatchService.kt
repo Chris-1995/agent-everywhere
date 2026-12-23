@@ -21,9 +21,11 @@ import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.PhoneWatcher
 import de.hohlbein.agenteverywhere.shared.WATCH_ANSWER_TIMEOUT_MS
+import de.hohlbein.agenteverywhere.shared.WATCH_IDLE_POLL_MS
 import de.hohlbein.agenteverywhere.shared.WATCH_POLL_MS
 import de.hohlbein.agenteverywhere.shared.WatchSession
 import de.hohlbein.agenteverywhere.shared.WatchSnapshot
+import de.hohlbein.agenteverywhere.shared.WatchState
 import de.hohlbein.agenteverywhere.shared.isVpnConnected
 import de.hohlbein.agenteverywhere.shared.watchStatusText
 import java.io.File
@@ -124,7 +126,6 @@ class PhoneWatchService : Service() {
         ensureWatchChannel()
         ensureWatcher()
         showForeground(watchStatusText(watcher.state))
-        acquireWakeLock()
 
         val config = "$bridgeUrl|$vpnOverride"
         if (config != activeConfig || watchJob?.isActive != true) {
@@ -151,33 +152,46 @@ class PhoneWatchService : Service() {
         val override = vpnOverride
         watchJob = scope.launch {
             while (isActive) {
+                var nextDelay = WATCH_IDLE_POLL_MS
                 try {
                     val sessions = loadSessions()
-                    val vpn = override ?: isVpnConnected(applicationContext)
-                    val before = activeWatcher.snapshot
-                    val state = activeWatcher.step(
-                        sessions = sessions,
-                        vpnConnected = vpn,
-                        onAnswer = { session, answer ->
-                            postAnswerNotification(
-                                applicationContext,
-                                session.id,
-                                session.title,
-                                answer,
-                                session.kind,
-                            )
-                        },
-                        onTimeout = { session -> postTimeoutNotification(session) },
-                    )
-                    if (!isActive) break
-                    if (activeWatcher.snapshot != before) saveSnapshot(activeWatcher.snapshot)
-                    showForeground(watchStatusText(state))
+                    if (sessions.isEmpty()) {
+                        releaseWakeLock()
+                        showForeground(watchStatusText(WatchState()))
+                    } else {
+                        val vpn = override ?: isVpnConnected(applicationContext)
+                        val before = activeWatcher.snapshot
+                        val state = activeWatcher.step(
+                            sessions = sessions,
+                            vpnConnected = vpn,
+                            onAnswer = { session, answer ->
+                                postAnswerNotification(
+                                    applicationContext,
+                                    session.id,
+                                    session.title,
+                                    answer,
+                                    session.kind,
+                                )
+                            },
+                            onTimeout = { session -> postTimeoutNotification(session) },
+                        )
+                        if (!isActive) break
+                        if (activeWatcher.snapshot != before) saveSnapshot(activeWatcher.snapshot)
+                        showForeground(watchStatusText(state))
+                        if (state.pending.isNotEmpty()) {
+                            acquireWakeLock()
+                            nextDelay = WATCH_POLL_MS
+                        } else {
+                            releaseWakeLock()
+                        }
+                    }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
                     showForeground("Bridge unreachable")
+                    releaseWakeLock()
                 }
-                delay(WATCH_POLL_MS)
+                delay(nextDelay)
             }
         }
     }

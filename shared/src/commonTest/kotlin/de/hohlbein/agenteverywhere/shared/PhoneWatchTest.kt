@@ -10,6 +10,7 @@ private class WatchFakeClient : BridgeClient {
     val histories = mutableMapOf<String, List<Message>>()
     var pendingCalls = 0
     var pendingFailure: Throwable? = null
+    var historyFailure: Throwable? = null
 
     override fun sessions(limit: Int): List<Session> = emptyList()
 
@@ -20,8 +21,10 @@ private class WatchFakeClient : BridgeClient {
         agent: String,
     ): String = "ses_new"
 
-    override fun history(sessionId: String, limit: Int): List<Message> =
-        histories[sessionId].orEmpty()
+    override fun history(sessionId: String, limit: Int): List<Message> {
+        historyFailure?.let { throw it }
+        return histories[sessionId].orEmpty()
+    }
 
     override fun pendingTurn(sessionId: String): PendingTurn? {
         pendingCalls++
@@ -137,6 +140,55 @@ class PhoneWatchTest {
             onAnswer = { _, answer -> answers += answer },
         )
         assertTrue(answers.isEmpty())
+    }
+
+    @Test
+    fun failedTurnWithUserPreviewKeepsPreviousAnswerUnnotified() {
+        val client = WatchFakeClient()
+        // The local list preview is the user's message while a turn has no answer yet.
+        val session = WatchSession(id = "s1", preview = "User question", time = 150L)
+        client.pending["s1"] = PendingTurn()
+        client.histories["s1"] = listOf(Message("assistant", "Old answer", 100L))
+        val watcher = PhoneWatcher(client)
+        watcher.step(listOf(session), vpnConnected = true)
+        client.pending.remove("s1")
+        val answers = mutableListOf<Message>()
+        watcher.step(
+            listOf(session),
+            vpnConnected = true,
+            onAnswer = { _, answer -> answers += answer },
+        )
+        assertTrue(answers.isEmpty())
+    }
+
+    @Test
+    fun transientHistoryFailureKeepsPendingTurnForNextPoll() {
+        val client = WatchFakeClient()
+        val session = WatchSession(id = "s1", preview = "User question", time = 150L)
+        client.pending["s1"] = PendingTurn()
+        client.histories["s1"] = listOf(Message("assistant", "Old answer", 100L))
+        var now = 1_000L
+        val watcher = PhoneWatcher(client, timeoutMs = 5_000L) { now }
+        val answers = mutableListOf<String>()
+        val onAnswer = { _: WatchSession, answer: Message -> answers += answer.text }
+
+        watcher.step(listOf(session), vpnConnected = true, onAnswer = onAnswer)
+        client.pending.remove("s1")
+        client.historyFailure = BridgeResponseException(502, "bad gateway")
+        now += 1_000L
+        val failed = watcher.step(listOf(session), vpnConnected = true, onAnswer = onAnswer)
+        assertEquals(setOf("s1"), failed.pending)
+        assertTrue(answers.isEmpty())
+
+        client.historyFailure = null
+        client.histories["s1"] = listOf(
+            Message("assistant", "Old answer", 100L),
+            Message("assistant", "New answer", 200L),
+        )
+        now += 1_000L
+        val done = watcher.step(listOf(session), vpnConnected = true, onAnswer = onAnswer)
+        assertEquals(listOf("New answer"), answers)
+        assertTrue(done.pending.isEmpty())
     }
 
     @Test
