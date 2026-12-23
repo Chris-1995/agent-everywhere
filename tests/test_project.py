@@ -1,4 +1,5 @@
 import contextlib
+import base64
 import gzip
 import importlib.util
 import io
@@ -7,6 +8,7 @@ import os
 import re
 import shlex
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ import unittest
 import unittest.mock
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -717,6 +720,156 @@ class CarPageHtmlTest(unittest.TestCase):
                     self.bridge.fetch_lavish_html(url)
 
 
+class AudioHelpersTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_pcm_to_wav_wraps_the_frames(self):
+        pcm = b"\x01\x00\x02\x00"
+        with wave.open(io.BytesIO(self.bridge.pcm_to_wav(pcm)), "rb") as wav:
+            self.assertEqual(
+                (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()),
+                (1, 2, 16000))
+            self.assertEqual(wav.readframes(wav.getnframes()), pcm)
+
+    def test_pcm_chunks_split_at_the_configured_seconds(self):
+        with unittest.mock.patch.object(self.bridge, "AUDIO_CHUNK_SECONDS", 1):
+            chunks = self.bridge.pcm_chunks(b"\x00\x00" * 40000)
+        self.assertEqual([len(chunk) for chunk in chunks], [32000, 32000, 16000])
+
+    def test_audio_pcm_reads_wav_and_rejects_other_formats(self):
+        pcm = b"\x00\x00" * 100
+        self.assertEqual(
+            self.bridge.audio_pcm(self.bridge.pcm_to_wav(pcm), "audio/wav"), pcm)
+
+        stereo = io.BytesIO()
+        with wave.open(stereo, "wb") as wav:
+            wav.setnchannels(2)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(pcm)
+        with self.assertRaises(ValueError):
+            self.bridge.audio_pcm(stereo.getvalue(), "audio/wav")
+        with self.assertRaises(ValueError):
+            self.bridge.audio_pcm(b"\x00", "audio/l16")
+
+    def test_go_transcribe_reads_content_parts(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return json.dumps({"choices": [{"message": {"content": [
+                    {"type": "text", "text": "Hallo "},
+                    {"type": "text", "text": "Welt"},
+                ]}}]}).encode()
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", return_value=Response()):
+            status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
+        self.assertEqual((status, text), (200, "Hallo Welt"))
+
+    def test_go_transcribe_sends_audio_with_session_header(self):
+        calls = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return json.dumps(
+                    {"choices": [{"message": {"content": "Hallo Welt"}}]}).encode()
+
+        def fake_urlopen(request, timeout=0):
+            calls.append(request)
+            return Response()
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            status, text = self.bridge.go_transcribe(b"RIFF", "sk-test", "ses_x")
+
+        self.assertEqual((status, text), (200, "Hallo Welt"))
+        request = calls[0]
+        self.assertEqual(request.full_url, self.bridge.GO_INFERENCE_URL)
+        self.assertEqual(request.get_header("Authorization"), "Bearer sk-test")
+        self.assertEqual(request.get_header("X-opencode-session"), "ses_x")
+        sent = json.loads(request.data.decode())
+        self.assertEqual(sent["model"], self.bridge.AUDIO_MODEL)
+        self.assertIn("Transkribiere", sent["messages"][0]["content"][0]["text"])
+        audio = sent["messages"][0]["content"][1]["input_audio"]
+        self.assertEqual(audio, {"data": base64.b64encode(b"RIFF").decode(),
+                                 "format": "wav"})
+
+    def test_go_transcribe_reports_http_error(self):
+        def fake_urlopen(request, timeout=0):
+            raise urllib.error.HTTPError(
+                request.full_url, 429, "slow down", {},
+                io.BytesIO(b'{"error":"rate limited"}'))
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
+        self.assertEqual(status, 502)
+        self.assertIn("HTTP 429", text)
+        self.assertIn("rate limited", text)
+
+    def test_go_transcribe_reports_timeout(self):
+        def fake_urlopen(request, timeout=0):
+            raise TimeoutError("timed out")
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
+        self.assertEqual(status, 504)
+        self.assertIn("timed out", text)
+
+    def test_transcribe_pcm_sends_one_request_per_chunk(self):
+        sent = []
+
+        def fake(wav, key, session):
+            sent.append(session)
+            return 200, f"teil{len(sent)}"
+
+        with unittest.mock.patch.dict(
+                os.environ, {"OPENCODE_GO_API_KEY": "key"}), \
+                unittest.mock.patch.object(self.bridge, "AUDIO_CHUNK_SECONDS", 1), \
+                unittest.mock.patch.object(
+                    self.bridge, "go_transcribe", side_effect=fake):
+            status, text = self.bridge.transcribe_pcm(b"\x00\x00" * 40000, "ses_x")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(sent, ["ses_x", "ses_x", "ses_x"])
+        self.assertEqual(text, "teil1 teil2 teil3")
+
+    def test_go_api_key_reads_the_auth_store(self):
+        db = Path(self.tmp.name) / "auth.db"
+        con = sqlite3.connect(db)
+        try:
+            con.execute(
+                "create table credential (integration_id text, value text, active integer)")
+            con.execute(
+                "insert into credential values ('opencode-go', ?, 1)",
+                (json.dumps({"type": "api", "key": "stored-key"}),))
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "OPENCODE_GO_API_KEY"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(self.bridge, "GO_AUTH_DB", db), \
+                unittest.mock.patch.object(self.bridge, "_GO_KEY", None):
+            self.assertEqual(self.bridge.go_api_key(), "stored-key")
+
+
 class BridgeHttpTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -763,6 +916,42 @@ class BridgeHttpTest(unittest.TestCase):
                 return res.status, json.loads(res.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def _post_raw(self, path: str, body: bytes, content_type: str):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=body,
+            headers={"Content-Type": content_type},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def _turn_run(self, answer: str = "Hi"):
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                user = {
+                    "id": "msg_u", "type": "user", "time": {"created": 1000},
+                    "payload": {"text": json.loads(cmd[-1])["text"]},
+                }
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user", "payload": {"text": "voice"},
+                 "time": {"created": 1000}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": answer}]},
+                {"id": "msg_idle", "type": "idle", "outcome": "succeeded",
+                 "time": {"created": 2001}},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        return run
 
     def test_say_waits_and_returns_answer(self):
         self.bridge.set_channel("ses_x", {"channel": "car"})
@@ -3696,6 +3885,103 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertFalse(page_file.exists())
         self.assertEqual(self.bridge.get_pages("ses_x"), [])
 
+    def test_audio_route_transcribes_pcm_and_starts_turn(self):
+        pcm = b"\x01\x00" * 16000
+        seen = []
+
+        def transcribe(data, session):
+            seen.append((data, session))
+            return 200, "Hallo Welt"
+
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm", side_effect=transcribe), \
+                unittest.mock.patch.object(
+                    self.bridge.subprocess, "run", side_effect=self._turn_run()):
+            code, body = self._post_raw("/sessions/ses_x/audio", pcm, "audio/l16")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["answer"], "Hi")
+        self.assertEqual(body["user"]["text"], "Hallo Welt")
+        self.assertEqual(seen, [(pcm, "ses_x")])
+
+    def test_audio_route_accepts_multipart_wav(self):
+        pcm = b"\x02\x00" * 800
+        wav = self.bridge.pcm_to_wav(pcm)
+        boundary = "ae-boundary"
+        body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="voice.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode() + wav + f"\r\n--{boundary}--\r\n".encode()
+        seen = []
+
+        def transcribe(data, session):
+            seen.append(data)
+            return 200, "Hallo Welt"
+
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm", side_effect=transcribe), \
+                unittest.mock.patch.object(
+                    self.bridge.subprocess, "run", side_effect=self._turn_run()):
+            code, _ = self._post_raw(
+                "/sessions/ses_x/audio", body,
+                f"multipart/form-data; boundary={boundary}")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(seen, [pcm])
+
+    def test_audio_route_rejects_oversize_body(self):
+        with unittest.mock.patch.object(self.bridge, "AUDIO_MAX_BYTES", 8):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00" * 10, "audio/l16")
+        self.assertEqual(code, 413)
+        self.assertIn("larger than", body["error"])
+
+    def test_audio_route_rejects_busy_session(self):
+        lock = self.bridge._session_lock("ses_x", "turn")
+        lock.acquire()
+        try:
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+        finally:
+            lock.release()
+        self.assertEqual(code, 409)
+        self.assertFalse(body["accepted"])
+
+    def test_audio_route_reports_transcription_error(self):
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm",
+                return_value=(502, "OpenCode Go HTTP 500: model overloaded")):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        self.assertEqual(code, 502)
+        self.assertIn("transcription failed", body["error"])
+        self.assertIn("model overloaded", body["error"])
+
+    def test_audio_route_reports_timeout(self):
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm",
+                return_value=(504, "OpenCode Go timed out after 120 s")):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        self.assertEqual(code, 504)
+        self.assertIn("timed out", body["error"])
+
+    def test_audio_route_reports_missing_key(self):
+        env = {k: v for k, v in os.environ.items() if k != "OPENCODE_GO_API_KEY"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(
+                    self.bridge, "GO_AUTH_DB",
+                    Path(self.tmp.name) / "missing.db"), \
+                unittest.mock.patch.object(self.bridge, "_GO_KEY", None):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        self.assertEqual(code, 503)
+        self.assertIn("key missing", body["error"])
+
 
 class ModelApiTest(unittest.TestCase):
     MODELS = [
@@ -4368,6 +4654,12 @@ class DeploymentConfigTest(unittest.TestCase):
         self.assertEqual(
             environment.get("AGENT_EVERYWHERE_SESSION_DIRECTORY"),
             "/home/pi/code",
+        )
+
+    def test_bridge_unit_reads_the_optional_go_key_file(self):
+        self.assertEqual(
+            self._service().get("EnvironmentFile"),
+            ["-/etc/agent-everywhere.env"],
         )
 
     def test_bridge_session_directory_works_from_unit_environment(self):

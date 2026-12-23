@@ -296,3 +296,19 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   input screen shares the page state with its parent, hands the updated model back and
   the parent skips the immediate ON_START reload so the submitted value is not
   overwritten by the old artifact HTML.
+
+- Voice messages (#166): `POST /sessions/<id>/audio` takes raw 16 kHz mono signed-16-bit
+  little-endian PCM (`audio/l16`), WAV (`audio/wav`) or multipart, capped at
+  `AUDIO_MAX_BYTES` (16 MB). It wraps and splits the PCM with `wave`
+  (`AUDIO_CHUNK_SECONDS`, 60 s), transcribes each chunk through OpenCode Go chat
+  completions (`GO_INFERENCE_URL`,
+  `https://opencode.ai/inference/go/openai/v1/chat/completions`) with the audio-capable
+  model `opencode-go/mimo-v2.6-flash` (`AUDIO_MODEL`), an `input_audio` part
+  (`format: wav`), the German transcription instruction and the Go-required
+  `x-opencode-session` header. The joined transcript runs through the same turn pipeline
+  as `/say` (`_say_locked`), so the response and turn polling are identical. The key comes
+  from `OPENCODE_GO_API_KEY` or the opencode SQLite credential `opencode-go`
+  (`~/.local/share/opencode/opencode.db`); the service unit reads
+  `/etc/agent-everywhere.env` optionally (`EnvironmentFile=-`). Audio is never written to
+  state or history. Errors: 503 (no key), 400 (empty/invalid body), 413 (oversize),
+  409 (turn lock), 502 (Go error), 504 (timeout).

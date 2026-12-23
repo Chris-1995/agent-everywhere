@@ -91,6 +91,56 @@ file: it posts a prompt with the channel's context card in front and a sentence
 a prompt, a different option returns 409. With `end: true` the card is closed after the
 answer; later `GET .../card` and decisions return 404.
 
+### Voice messages (audio)
+
+`POST /sessions/<id>/audio` takes a recorded voice message, transcribes it with OpenCode
+Go and starts a normal turn with the transcript. The context card, the turn polling and
+the answer work exactly like `/say`, and the transcript is returned as `user.text`.
+Unlike `/say` it takes a raw body, not JSON:
+
+- `audio/l16` (also `audio/pcm`, `application/octet-stream`): raw 16 kHz mono signed
+  16-bit little-endian PCM.
+- `audio/wav`: a WAV file with the same format (16 kHz, mono, 16-bit).
+- `multipart/form-data` with one audio part (content type `audio/*` or a file name
+  ending in `.wav`, `.pcm`, `.raw` or `.l16`).
+
+```bash
+curl -X POST localhost:8787/sessions/<id>/audio \
+  -H 'Content-Type: audio/l16' --data-binary @voice.pcm
+curl -X POST localhost:8787/sessions/<id>/audio \
+  -H 'Content-Type: audio/wav' --data-binary @voice.wav
+curl -X POST localhost:8787/sessions/<id>/audio \
+  -F 'file=@voice.wav;type=audio/wav'
+```
+
+The body cap is `AUDIO_MAX_BYTES` (16 MB, about 8 minutes of PCM). Longer recordings are
+split into `AUDIO_CHUNK_SECONDS` (60 s) chunks with `wave`, one request each, and the
+transcripts are joined. Audio lives only in the request memory; nothing is written to the
+state directory or into history, only the transcript enters the session.
+
+Transcription goes through OpenCode Go:
+`POST https://opencode.ai/inference/go/openai/v1/chat/completions` with the audio-capable
+chat model `opencode-go/mimo-v2.6-flash` (one constant `AUDIO_MODEL` in `bridge.py`; the
+catalog also lists `mimo-v2.6-pro` and `gemini-4-argon` if German quality is weak). The
+request carries the `input_audio` part (`format: wav`) and the German instruction
+"Transkribiere die Sprachnachricht wortgetreu auf Deutsch. Gib nur den Text zurück.",
+plus `x-opencode-session` with the session id, which Go requires.
+
+The key comes from `OPENCODE_GO_API_KEY` or, when unset, from the opencode auth store in
+`~/.local/share/opencode/opencode.db` (credential `opencode-go`). For the service, put it in
+`/etc/agent-everywhere.env`; the unit reads that file optionally (`EnvironmentFile=-`):
+
+```bash
+printf 'OPENCODE_GO_API_KEY=%s\n' "$KEY" | sudo tee /etc/agent-everywhere.env
+sudo chmod 600 /etc/agent-everywhere.env
+sudo systemctl daemon-reload && sudo systemctl restart agent-everywhere
+```
+
+Errors: a missing key returns 503, an empty or invalid body 400, an oversize body 413, a
+busy session 409 (same turn lock as `/say`), a Go error 502 and a timeout 504; the body's
+`error` carries the reason. The Go endpoint is not exercised in CI, only a fake one in
+`tests/test_project.py`.
+
 ## Access from outside
 
 The bridge listens on `127.0.0.1` only. For the phone it comes to the edge through Tailscale:

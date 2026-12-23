@@ -15,11 +15,15 @@ Start:  python3 bridge.py [--port 8787] [--host 127.0.0.1]
 from __future__ import annotations
 
 import argparse
+import base64
+import contextlib
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -28,7 +32,9 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import wave
 from concurrent.futures import ThreadPoolExecutor
+from email.parser import BytesParser
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
@@ -41,6 +47,23 @@ TURNS = STATE / "turns"
 PAGES = STATE / "pages"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
 SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "").strip() or "/home/pi/code"
+
+# Voice messages: the car records 16 kHz mono signed-16-bit little-endian PCM.
+# OpenCode Go transcribes them with an audio-capable chat model; Go has no
+# /audio/transcriptions endpoint (that one is Console pay-as-you-go).
+AUDIO_RATE = 16000
+AUDIO_MAX_BYTES = 16 * 1024 * 1024  # about 8 minutes of PCM, held in memory only
+AUDIO_CHUNK_SECONDS = 60            # one Go request per chunk
+AUDIO_TIMEOUT = 120
+AUDIO_MODEL = "mimo-v2.6-flash"     # catalog: opencode-go/mimo-v2.6-flash
+AUDIO_INSTRUCTION = (
+    "Transkribiere die Sprachnachricht wortgetreu auf Deutsch. "
+    "Gib nur den Text zurück."
+)
+GO_INFERENCE_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+GO_KEY_ENV = "OPENCODE_GO_API_KEY"
+GO_AUTH_DB = Path(os.environ.get(
+    "OPENCODE_AUTH_DB", Path.home() / ".local/share/opencode/opencode.db"))
 
 # Software-factory worktrees live under this root; sessions run there come from
 # `opencode run` with no agent set on the session.
@@ -2588,6 +2611,172 @@ def start_turn_monitor(sid: str, turn: dict,
     thread.start()
 
 
+# ---------------------------------------------------------------- audio
+
+_GO_KEY: str | None = None
+
+
+def go_api_key() -> str:
+    """OpenCode Go key: the environment first, then the opencode auth store."""
+    global _GO_KEY
+    key = os.environ.get(GO_KEY_ENV, "").strip()
+    if key:
+        return key
+    if _GO_KEY is None:
+        _GO_KEY = ""
+        try:
+            # shortcut: opencode keeps its logins in the SQLite credential table;
+            # upgrade this read if that schema ever changes.
+            with contextlib.closing(sqlite3.connect(
+                    f"file:{GO_AUTH_DB}?mode=ro", uri=True)) as db:
+                row = db.execute(
+                    "select value from credential "
+                    "where integration_id = 'opencode-go' and active = 1"
+                ).fetchone()
+            stored = json.loads(row[0]) if row else None
+            if isinstance(stored, dict):
+                _GO_KEY = str(stored.get("key") or "").strip()
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+    return _GO_KEY
+
+
+def pcm_to_wav(pcm: bytes, rate: int = AUDIO_RATE) -> bytes:
+    """Wrap mono s16le PCM in a WAV container with the stdlib wave module."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def pcm_chunks(pcm: bytes) -> list[bytes]:
+    """Split PCM into AUDIO_CHUNK_SECONDS pieces, one Go request each."""
+    # shortcut: a fixed boundary can cut a word; upgrade to silence detection
+    # if long dictations show it.
+    step = AUDIO_RATE * 2 * AUDIO_CHUNK_SECONDS
+    return [pcm[start:start + step] for start in range(0, len(pcm), step)]
+
+
+def _audio_payload(body: bytes, content_type: str) -> tuple[str, bytes]:
+    """(kind, bytes) of a raw PCM or WAV upload; multipart is unwrapped."""
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if ctype == "multipart/form-data":
+        message = BytesParser().parsebytes(
+            b"Content-Type: " + content_type.encode("utf-8", "replace")
+            + b"\r\n\r\n" + body)
+        for part in message.walk():
+            name = (part.get_filename() or "").lower()
+            ptype = part.get_content_type()
+            if not (ptype.startswith("audio/")
+                    or name.endswith((".wav", ".pcm", ".raw", ".l16"))):
+                continue
+            payload = part.get_payload(decode=True)
+            if payload:
+                wav = (ptype in ("audio/wav", "audio/x-wav", "audio/wave")
+                       or name.endswith(".wav"))
+                return ("wav" if wav else "pcm"), payload
+        raise ValueError("multipart body has no audio part")
+    if ctype in ("audio/wav", "audio/x-wav", "audio/wave"):
+        return "wav", body
+    return "pcm", body
+
+
+def audio_pcm(body: bytes, content_type: str) -> bytes:
+    """16 kHz mono s16le PCM from a raw or WAV upload."""
+    kind, payload = _audio_payload(body, content_type)
+    if kind == "pcm":
+        if len(payload) % 2:
+            raise ValueError("PCM must be signed 16-bit samples")
+        return payload
+    try:
+        with wave.open(io.BytesIO(payload), "rb") as wav:
+            params = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
+            if params != (1, 2, AUDIO_RATE):
+                raise ValueError(
+                    f"WAV must be {AUDIO_RATE} Hz mono 16-bit, got "
+                    f"{params[2]} Hz, {params[0]} channels, {8 * params[1]}-bit")
+            return wav.readframes(wav.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"invalid WAV: {exc}") from exc
+
+
+def go_transcribe(wav: bytes, key: str, session: str) -> tuple[int, str]:
+    """One transcription request; returns (status, transcript or error)."""
+    body = {
+        "model": AUDIO_MODEL,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": AUDIO_INSTRUCTION},
+                {"type": "input_audio", "input_audio": {
+                    "data": base64.b64encode(wav).decode("ascii"),
+                    "format": "wav",
+                }},
+            ],
+        }],
+    }
+    request = urllib.request.Request(
+        GO_INFERENCE_URL,
+        data=json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            # Go rejects requests without a stable session header.
+            "x-opencode-session": session,
+            "User-Agent": "agent-everywhere/0.1",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=AUDIO_TIMEOUT) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace").strip()
+        return 502, f"OpenCode Go HTTP {exc.code}: {detail[:300] or exc.reason}"
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError):
+            return 504, f"OpenCode Go timed out after {AUDIO_TIMEOUT} s"
+        return 502, f"OpenCode Go unreachable: {reason}"
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return 502, "OpenCode Go returned no JSON"
+    message = {}
+    if isinstance(data, dict):
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message") or {}
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text") or "" for part in content
+            if isinstance(part, dict) and part.get("type") in ("text", "output_text"))
+    text = content.strip() if isinstance(content, str) else ""
+    if not text:
+        error = data.get("error") if isinstance(data, dict) else None
+        return 502, f"OpenCode Go returned no transcript: {_error_text(error, 'empty answer')}"
+    return 200, text
+
+
+def transcribe_pcm(pcm: bytes, session: str) -> tuple[int, str]:
+    """Transcript of 16 kHz mono PCM through OpenCode Go, chunk by chunk."""
+    key = go_api_key()
+    if not key:
+        return 503, (f"OpenCode Go key missing: set {GO_KEY_ENV} or store it "
+                     "with `opencode auth`")
+    texts = []
+    for chunk in pcm_chunks(pcm):
+        status, text = go_transcribe(pcm_to_wav(chunk), key, session)
+        if status != 200:
+            return status, text
+        texts.append(text)
+    return 200, " ".join(texts).strip()
+
+
 # ---------------------------------------------------------------- HTTP
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
@@ -2677,6 +2866,116 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             raise ValueError("body must be a JSON object")
         return data
+
+    def _read_body(self, limit: int) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("invalid Content-Length")
+        if length < 0:
+            raise ValueError("invalid Content-Length")
+        if length > limit:
+            raise OverflowError(f"body larger than {limit} bytes")
+        return self.rfile.read(length) if length else b""
+
+    def _post_audio(self, sid: str) -> None:
+        try:
+            body = self._read_body(AUDIO_MAX_BYTES)
+        except OverflowError as exc:
+            return self._send(413, {"error": str(exc)})
+        except ValueError as exc:
+            return self._send(400, {"error": str(exc)})
+        turn_lock = _session_lock(sid, "turn")
+        if not turn_lock.acquire(blocking=False):
+            return self._send(409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+        try:
+            pending = get_turn(sid)
+            if pending and pending.get("state") == "pending":
+                return self._send(409, {
+                    "accepted": False,
+                    "error": "a turn is already running in this session",
+                })
+            try:
+                pcm = audio_pcm(body, self.headers.get("Content-Type") or "")
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            if not pcm:
+                return self._send(400, {"error": "audio body is empty"})
+            status, transcript = transcribe_pcm(pcm, sid)
+            if status != 200:
+                return self._send(status, {
+                    "accepted": False,
+                    "error": f"transcription failed: {transcript}",
+                })
+            return self._say_locked(sid, transcript)
+        finally:
+            turn_lock.release()
+
+    def _post_say(self, sid: str, text: str) -> None:
+        turn_lock = _session_lock(sid, "turn")
+        if not turn_lock.acquire(blocking=False):
+            return self._send(409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+        try:
+            pending = get_turn(sid)
+            if pending and pending.get("state") == "pending":
+                return self._send(409, {
+                    "accepted": False,
+                    "error": "a turn is already running in this session",
+                })
+            return self._say_locked(sid, text)
+        finally:
+            turn_lock.release()
+
+    def _say_locked(self, sid: str, text: str) -> None:
+        """Post a sentence as a turn; the caller holds the session turn lock."""
+        page_generation = _page_generation(sid)
+        card = context_card(sid)
+        prompt = f"{card}\n\n{text}" if card else text
+        status, response = send_sentence(sid, prompt)
+        if status not in (200, 201):
+            return self._send(status, {
+                "accepted": False,
+                "error": _error_text(response, "prompt failed"),
+            })
+        user = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(user, dict):
+            user = {}
+        user_time = _message_time(user)
+        user_id = user.get("id") if isinstance(user.get("id"), str) else None
+        user_text = user.get("text")
+        if user_text is None:
+            user_text = (user.get("payload") or {}).get("text") or prompt
+        _history_cache_invalidate(sid)
+        _write_title_from_history(sid)
+        user_body = {
+            "text": strip_context_card(user_text),
+            "time": user_time,
+        }
+        user_page = message_page(user_body["text"])
+        if user_page:
+            user_body["page"] = user_page
+        remember_pages(sid, extract_lavish_urls(user_body["text"]), user_time,
+                       page_generation)
+        turn = {
+            "id": uuid.uuid4().hex,
+            "state": "pending",
+            "created": int(time.time()),
+            "user": user_body,
+            "user_id": user_id,
+        }
+        set_turn(sid, turn)
+        done = threading.Event()
+        start_turn_monitor(sid, turn, done, page_generation)
+        done.wait(TURN_GRACE)
+        current = get_turn(sid)
+        return self._send_turn(
+            current if current and current.get("id") == turn["id"] else turn)
 
     def log_message(self, fmt, *args):  # stay quiet
         sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
@@ -2816,6 +3115,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "audio":
+            return self._post_audio(parts[1])
         try:
             data = self._read()
         except ValueError as exc:
@@ -2841,63 +3142,7 @@ class Handler(BaseHTTPRequestHandler):
             sid, text = parts[1], (data.get("text") or "").strip()
             if not text:
                 return self._send(400, {"error": "text missing"})
-            turn_lock = _session_lock(sid, "turn")
-            if not turn_lock.acquire(blocking=False):
-                return self._send(409, {
-                    "accepted": False,
-                    "error": "a turn is already running in this session",
-                })
-            try:
-                page_generation = _page_generation(sid)
-                pending = get_turn(sid)
-                if pending and pending.get("state") == "pending":
-                    return self._send(409, {
-                        "accepted": False,
-                        "error": "a turn is already running in this session",
-                    })
-                card = context_card(sid)
-                prompt = f"{card}\n\n{text}" if card else text
-                status, response = send_sentence(sid, prompt)
-                if status not in (200, 201):
-                    return self._send(status, {
-                        "accepted": False,
-                        "error": _error_text(response, "prompt failed"),
-                    })
-                user = response.get("data") if isinstance(response, dict) else None
-                if not isinstance(user, dict):
-                    user = {}
-                user_time = _message_time(user)
-                user_id = user.get("id") if isinstance(user.get("id"), str) else None
-                user_text = user.get("text")
-                if user_text is None:
-                    user_text = (user.get("payload") or {}).get("text") or prompt
-                _history_cache_invalidate(sid)
-                _write_title_from_history(sid)
-                user_body = {
-                    "text": strip_context_card(user_text),
-                    "time": user_time,
-                }
-                user_page = message_page(user_body["text"])
-                if user_page:
-                    user_body["page"] = user_page
-                remember_pages(sid, extract_lavish_urls(user_body["text"]), user_time,
-                               page_generation)
-                turn = {
-                    "id": uuid.uuid4().hex,
-                    "state": "pending",
-                    "created": int(time.time()),
-                    "user": user_body,
-                    "user_id": user_id,
-                }
-                set_turn(sid, turn)
-                done = threading.Event()
-                start_turn_monitor(sid, turn, done, page_generation)
-                done.wait(TURN_GRACE)
-                current = get_turn(sid)
-                return self._send_turn(
-                    current if current and current.get("id") == turn["id"] else turn)
-            finally:
-                turn_lock.release()
+            return self._post_say(sid, text)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, set_channel(parts[1], data))
