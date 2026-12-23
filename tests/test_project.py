@@ -16,6 +16,7 @@ import unittest
 import unittest.mock
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -4306,6 +4307,35 @@ class DesignSystemTest(unittest.TestCase):
         for logo in ("ae_mark", "ae_mark_dark", "ae_wordmark", "ae_lockup"):
             self.assertTrue(
                 (ROOT / f"app/src/main/res/drawable/{logo}.xml").exists(), logo)
+
+    def test_network_security_permits_cleartext_for_the_lavish_host(self):
+        manifest = (ROOT / "app/src/main/AndroidManifest.xml").read_text()
+        self.assertIn(
+            'android:networkSecurityConfig="@xml/network_security_config"',
+            manifest,
+        )
+        config = ET.parse(
+            ROOT / "app/src/main/res/xml/network_security_config.xml"
+        ).getroot()
+        self.assertEqual(
+            config.find("base-config").get("cleartextTrafficPermitted"), "false")
+        permitted = {
+            domain.text.strip()
+            for domain_config in config.findall("domain-config")
+            if domain_config.get("cleartextTrafficPermitted") == "true"
+            for domain in domain_config.findall("domain")
+        }
+        bridge = (
+            ROOT / "shared/src/commonMain/kotlin/de/hohlbein/agenteverywhere/"
+            "shared/BridgeClient.kt"
+        ).read_text()
+        bridge_host = urlparse(
+            re.search(r'DEFAULT_BRIDGE_URL\s*=\s*"([^"]+)"', bridge).group(1)
+        ).hostname
+        # Lavish review pages are plain HTTP on the bridge host; loopback stays
+        # allowed for the local fake bridge of the phone E2E suite.
+        self.assertIn(bridge_host, permitted)
+        self.assertEqual(permitted - {"127.0.0.1", "localhost"}, {bridge_host})
 
 
 class SessionLoadTimingTest(unittest.TestCase):

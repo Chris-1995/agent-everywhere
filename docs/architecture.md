@@ -78,7 +78,11 @@ fetch, so the phone's two-step list (`GET /sessions` followed by
 session a second time.
 
 `GET /sessions` returns `page` (the latest URL or `null`) and `pages` (all stored and
-extracted entries, newest last) per session. Chat messages whose text contains a Lavish URL carry an
+extracted entries, newest last) per session. The phone opens a page URL in its WebView
+overlay; because Lavish is served as plain HTTP on port 4387,
+`app/src/main/res/xml/network_security_config.xml` permits cleartext for the bridge host
+(and loopback for the E2E fake bridge) in release builds. Chat messages whose text
+contains a Lavish URL carry an
 extra `page` field next to `role`, `text` and `time`; messages without one keep their
 old shape. Turn responses carry `page` on the answer when it contains a URL and on the
 `user` object when the prompt does. Deleting a session removes its page file along with
