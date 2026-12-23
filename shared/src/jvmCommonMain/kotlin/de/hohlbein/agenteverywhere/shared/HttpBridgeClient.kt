@@ -160,6 +160,27 @@ class HttpBridgeClient(
         return PendingTurn(parseToolActivity(response.optJSONObject("activity")))
     }
 
+    override fun inbox(sessionId: String): List<PendingMessage> {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/inbox") ?: return emptyList()
+        val array = parseObject(raw).optJSONArray("items") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.optString("id").trim()
+            if (id.isEmpty()) return@mapNotNull null
+            PendingMessage(
+                id = id,
+                text = item.optString("text"),
+                delivery = item.optString("delivery").ifBlank { "steer" },
+            )
+        }
+    }
+
+    override fun cancelInbox(sessionId: String, itemId: String): Boolean =
+        requestOrNull(
+            "DELETE",
+            "/sessions/$sessionId/inbox/" + URLEncoder.encode(itemId, "UTF-8"),
+        ) != null
+
     override fun say(sessionId: String, text: String): Reply =
         say(sessionId, text) {}
 

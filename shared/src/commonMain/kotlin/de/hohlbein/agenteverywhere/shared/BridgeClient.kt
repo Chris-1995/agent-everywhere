@@ -31,6 +31,12 @@ interface BridgeClient {
     /** The turn still pending for this session, or null when no turn runs. */
     fun pendingTurn(sessionId: String): PendingTurn? = null
 
+    /** Prompts opencode still holds in the session inbox, oldest first. */
+    fun inbox(sessionId: String): List<PendingMessage> = emptyList()
+
+    /** Cancels one undelivered inbox prompt; true when it is gone. */
+    fun cancelInbox(sessionId: String, itemId: String): Boolean = false
+
     fun say(sessionId: String, text: String): Reply
 
     /** Same as [say], reporting growing answer text while the bridge turn is pending. */

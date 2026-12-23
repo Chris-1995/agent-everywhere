@@ -76,6 +76,8 @@ _HISTORY_CACHE_LOCK = threading.Lock()
 # cannot write the file back after the delete.
 _PAGE_GEN: dict[str, int] = {}
 TURN_GRACE = 1.0
+# How long a second prompt waits for the prompt call of the first to finish.
+TURN_LOCK_WAIT = 10.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
 # The opencode model catalog changes rarely; a short cache keeps repeated
@@ -2474,6 +2476,37 @@ def set_turn(sid: str, turn: dict) -> dict:
     return turn
 
 
+def session_inbox(sid: str) -> tuple[int, dict]:
+    """Prompts opencode still holds for a session, oldest first.
+
+    These are undelivered inbox items: opencode steers or queues them into the
+    running turn, so they are exactly the messages that are still pending.
+    """
+    status, response = _api("GET", f"/api/session/{sid}/inbox")
+    if status != 200:
+        return status, response if isinstance(response, dict) else {"error": str(response)}
+    raw = response.get("data") if isinstance(response, dict) else response
+    items = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+        items.append({
+            "id": entry["id"],
+            "text": payload.get("text") or "",
+            "delivery": entry.get("delivery") or "steer",
+        })
+    return 200, {"items": items}
+
+
+def cancel_inbox(sid: str, item: str) -> tuple[int, dict]:
+    """Cancels one undelivered inbox prompt."""
+    status, response = _api("DELETE", f"/api/session/{sid}/inbox/{item}")
+    if status not in (200, 204):
+        return status, response if isinstance(response, dict) else {"error": str(response)}
+    return 200, {"cancelled": True}
+
+
 def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
                  **fields) -> bool:
     """Update a stored turn; False when it was deleted or belongs to another turn."""
@@ -2735,6 +2768,10 @@ class Handler(BaseHTTPRequestHandler):
                 start_turn_monitor(parts[1], turn)
             return self._send_turn(turn)
 
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "inbox":
+            status, payload = session_inbox(parts[1])
+            return self._send(status, payload)
+
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "history" and parts[3] == "hash":
             status, response, raw = history_window(parts[1])
             if status != 200:
@@ -2842,27 +2879,31 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._send(400, {"error": "text missing"})
             turn_lock = _session_lock(sid, "turn")
-            if not turn_lock.acquire(blocking=False):
+            if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
                 return self._send(409, {
                     "accepted": False,
                     "error": "a turn is already running in this session",
                 })
             try:
                 page_generation = _page_generation(sid)
-                pending = get_turn(sid)
-                if pending and pending.get("state") == "pending":
-                    return self._send(409, {
-                        "accepted": False,
-                        "error": "a turn is already running in this session",
-                    })
+                running = get_turn(sid)
                 card = context_card(sid)
                 prompt = f"{card}\n\n{text}" if card else text
+                # Every prompt goes to opencode. While a turn runs, opencode
+                # steers or queues it into that run (delivery "steer" by default)
+                # and the bridge keeps its one turn for every client to poll.
                 status, response = send_sentence(sid, prompt)
                 if status not in (200, 201):
                     return self._send(status, {
                         "accepted": False,
                         "error": _error_text(response, "prompt failed"),
                     })
+                current = get_turn(sid)
+                if running and running.get("state") == "pending" and current \
+                        and current.get("id") == running["id"] \
+                        and current.get("state") == "pending":
+                    _history_cache_invalidate(sid)
+                    return self._send_turn(current)
                 user = response.get("data") if isinstance(response, dict) else None
                 if not isinstance(user, dict):
                     user = {}
@@ -3008,6 +3049,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "inbox":
+            status, payload = cancel_inbox(parts[1], parts[3])
+            return self._send(status, payload)
         if len(parts) == 2 and parts[0] == "sessions":
             status, response = delete_session(parts[1])
             _history_cache_invalidate(parts[1])

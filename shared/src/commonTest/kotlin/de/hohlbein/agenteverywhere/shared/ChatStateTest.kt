@@ -16,8 +16,11 @@ private class ChatFakeBridgeClient(
     var updateResult: (String, String?) -> HistoryUpdate? = { _, _ -> null },
     var historyPageResult: (String?) -> HistoryPage? = { null },
     var pendingTurnResult: () -> PendingTurn? = { null },
+    var inboxResult: () -> List<PendingMessage> = { emptyList() },
+    var cancelResult: (String) -> Boolean = { true },
 ) : BridgeClient {
     val said = mutableListOf<String>()
+    val cancelled = mutableListOf<String>()
     var onSay: () -> Unit = {}
     var historyCalls = 0
     var hashCalls = 0
@@ -65,6 +68,13 @@ private class ChatFakeBridgeClient(
     override fun pendingTurn(sessionId: String): PendingTurn? {
         pendingTurnCalls++
         return pendingTurnResult()
+    }
+
+    override fun inbox(sessionId: String): List<PendingMessage> = inboxResult()
+
+    override fun cancelInbox(sessionId: String, itemId: String): Boolean {
+        cancelled += itemId
+        return cancelResult(itemId)
     }
 
     override fun say(sessionId: String, text: String): Reply = say(sessionId, text) {}
@@ -145,7 +155,7 @@ class ChatStateTest {
     }
 
     @Test
-    fun sendWaitsInvalidatesAndAppendsAnswer() = runBlocking {
+    fun sendWhileWaitingIsAcceptedAndAppendsTheTurn() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
         )
@@ -155,9 +165,13 @@ class ChatStateTest {
         val changed = mutableListOf<Boolean>()
         var waitingDuringSay = false
         var secondReply: Boolean? = null
+        var nested = false
         client.onSay = {
-            waitingDuringSay = state.waiting
-            secondReply = runBlocking { state.send("second") }
+            waitingDuringSay = waitingDuringSay || state.waiting
+            if (!nested) {
+                nested = true
+                secondReply = runBlocking { state.send("second") }
+            }
         }
 
         val handled = state.send("  Any failures? ") { changed += state.waiting }
@@ -165,16 +179,70 @@ class ChatStateTest {
         assertTrue(handled)
         assertEquals(listOf(true, false), changed)
         assertTrue(waitingDuringSay)
-        assertEquals(listOf("  Any failures? "), client.said)
-        assertFalse(secondReply!!)
+        assertEquals(listOf("  Any failures? ", "second"), client.said)
+        assertTrue(secondReply!!)
         assertFalse(state.waiting)
         assertNull(state.error)
+        // Both sends stay visible even when the bridge reuses a timestamp; the
+        // repeated answer of the same combined turn is not added twice.
         assertEquals(
-            listOf("user", "user", "assistant"),
+            listOf("user", "user", "user", "assistant"),
             state.messages!!.map { it.role },
+        )
+        assertEquals(
+            listOf("Hello", "second", "  Any failures? ", "Answer"),
+            state.messages!!.map { it.text },
         )
         assertEquals("Answer", state.messages!!.last().text)
         assertEquals(3L, state.messages!!.last().time)
+    }
+
+    @Test
+    fun turnConflictIsRetriedWithoutAnErrorRow() = runBlocking {
+        var attempts = 0
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = {
+                attempts++
+                if (attempts == 1) {
+                    throw BridgeResponseException(
+                        409,
+                        "a turn is already running in this session",
+                    )
+                }
+                Reply("Answer", Message("user", it, 2), 3)
+            },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Again")
+
+        assertEquals(2, attempts)
+        assertNull(state.error)
+        assertFalse(state.waiting)
+    }
+
+    @Test
+    fun pendingInboxIsListedCancelledAndKeptAcrossReopen() = runBlocking {
+        val one = PendingMessage("msg_1", "first")
+        val two = PendingMessage("msg_2", "second", delivery = "queue")
+        val client = ChatFakeBridgeClient(inboxResult = { listOf(one, two) })
+        val state = ChatState(client, "ses_one")
+
+        state.refreshInbox()
+        assertEquals(listOf(one, two), state.pending)
+
+        // Leaving the chat and coming back reads the inbox again.
+        val reopened = ChatState(client, "ses_one")
+        reopened.refreshInbox()
+        assertEquals(listOf(one, two), reopened.pending)
+
+        client.cancelResult = { it != "msg_2" }
+        assertTrue(reopened.cancelPending("msg_1"))
+        assertFalse(reopened.cancelPending("msg_2"))
+        assertEquals(listOf(two), reopened.pending)
+        assertEquals(listOf("msg_1", "msg_2"), client.cancelled)
     }
 
     @Test

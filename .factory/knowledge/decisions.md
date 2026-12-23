@@ -502,3 +502,17 @@ recognition, no cached answers.
   or decision screen; local removal still never deletes server sessions. Rows stay within
   the host's six-item and text limits, with a search-to-narrow hint when the list is
   truncated.
+
+- Non-blocking composer (#201, 2026-12-23): decision #195 chose option C, every message
+  goes to opencode immediately and opencode decides. `ChatState.send` no longer refuses
+  while `waiting`; `sending` counts concurrent sends and `waiting` is derived from it, so
+  send and microphone stay enabled and five or more messages can be in flight. The bridge
+  keeps its one turn per session: a prompt during a pending turn is forwarded to
+  `/api/session/<id>/prompt` and answered 202 with that turn (opencode steers by default
+  or queues). A second prompt waits up to 10 s for the turn lock instead of failing; the
+  app still retries a 409 twice without an error row. The pending list is opencode's inbox mirrored
+  through `GET /sessions/<id>/inbox`: `ChatState.pending` refreshes on chat open and every
+  second while a turn runs, Edit cancels the inbox item and puts its text back into the
+  composer, Cancel deletes it (`DELETE /sessions/<id>/inbox/<item>`). Because the list
+  lives in opencode, leaving the chat and coming back shows the same pending messages.
+  The optimistic bubble and its states are #202.

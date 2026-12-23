@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 const val CHAT_TURNS = 10
@@ -15,6 +16,10 @@ const val CHAT_OLDER_PAGE = 20
 const val CHAT_HISTORY_LIMIT = 100
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
+
+/** Retries of a send the bridge's turn lock rejected for a moment. */
+private const val SEND_CONFLICT_RETRIES = 2
+private const val SEND_CONFLICT_RETRY_MS = 500L
 
 private sealed interface SendUpdate {
     data class Partial(val text: String) : SendUpdate
@@ -37,7 +42,14 @@ class ChatState(
 ) {
     var messages: List<Message>? = null
         private set
-    var waiting: Boolean = false
+    var sending: Int = 0
+        private set
+
+    /** True while at least one own send runs; it never blocks another send. */
+    val waiting: Boolean get() = sending > 0
+
+    /** Prompts opencode still holds in the inbox, mirrored from the bridge. */
+    var pending: List<PendingMessage> = emptyList()
         private set
     var error: String? = null
         private set
@@ -250,14 +262,92 @@ class ChatState(
         )
     }
 
+    /** Reads the undelivered prompts from the bridge; a failure keeps the last list. */
+    suspend fun refreshInbox() {
+        val items = withContext(ioDispatcher) {
+            runCatching { client.inbox(sessionId) }.getOrNull()
+        } ?: return
+        pending = items
+    }
+
+    /** Drops one pending prompt from opencode's inbox; false keeps it in the list. */
+    suspend fun cancelPending(itemId: String): Boolean {
+        val result = withContext(ioDispatcher) {
+            runCatching { client.cancelInbox(sessionId, itemId) }
+        }
+        result.exceptionOrNull()?.let { error = it.message ?: FALLBACK_ERROR }
+        if (!result.getOrDefault(false)) return false
+        pending = pending.filterNot { it.id == itemId }
+        return true
+    }
+
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
-        if (waiting || messages == null || text.isBlank()) return false
-        waiting = true
+        if (messages == null || text.isBlank()) return false
+        sending++
         partialAnswer = ""
         activity = null
         error = null
         onChanged()
-        val result = coroutineScope {
+        try {
+            var result = postMessage(text, onChanged)
+            var conflicts = 0
+            // The bridge's turn lock is held for a moment while the first prompt
+            // starts; the message is not lost, it is posted again.
+            while (result.exceptionOrNull().isTurnConflict() && conflicts < SEND_CONFLICT_RETRIES) {
+                conflicts++
+                delay(SEND_CONFLICT_RETRY_MS)
+                result = postMessage(text, onChanged)
+            }
+            if (result.isSuccess) {
+                val reply = result.getOrThrow()
+                partialAnswer = ""
+                applyPending(null)
+                messages = appendSent(
+                    messages.orEmpty(),
+                    listOf(
+                        reply.user,
+                        Message("assistant", reply.answer, reply.time, page = reply.page),
+                    ),
+                )
+                unreachable = false
+            } else {
+                val failure = result.exceptionOrNull()!!
+                partialAnswer = ""
+                // A 409 means a turn still runs elsewhere; keep its activity visible.
+                applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
+                error = failure.message ?: FALLBACK_ERROR
+                unreachable = failure.isBridgeUnreachable()
+            }
+            if (result.isSuccess && cache != null) {
+                // Keep the old hash: the next open fetches the new tail and merges it,
+                // including other channels' messages sent around this turn. No hash
+                // round trip on the answer/notification path.
+                withContext(ioDispatcher) { saveCache() }
+            }
+            if (!unreachable) refreshInbox()
+            return true
+        } finally {
+            sending--
+            onChanged()
+        }
+    }
+
+    private fun Throwable?.isTurnConflict(): Boolean =
+        this is BridgeResponseException && status == 409
+
+    /**
+     * Appends sent messages, dropping only exact repeats: several sends can return
+     * the same combined turn, while distinct turns may reuse a timestamp.
+     */
+    private fun appendSent(known: List<Message>, sent: List<Message>): List<Message> {
+        val existing = known.map { Triple(it.role, it.time, it.text) }.toMutableSet()
+        return known + sent.filter {
+            it.text.isNotBlank() && existing.add(Triple(it.role, it.time, it.text))
+        }
+    }
+
+    private suspend fun postMessage(text: String, onChanged: () -> Unit): Result<Reply> =
+        coroutineScope {
             val updates = Channel<SendUpdate>(Channel.UNLIMITED)
             val reply = async(ioDispatcher) {
                 runCatching {
@@ -284,35 +374,6 @@ class ChatState(
             }
             reply.await()
         }
-        if (result.isSuccess) {
-            val reply = result.getOrThrow()
-            partialAnswer = ""
-            applyPending(null)
-            // A sent turn is always newer than the cached list; append it even when
-            // the bridge reuses timestamps for several turns.
-            messages = (messages.orEmpty() + listOf(
-                reply.user,
-                Message("assistant", reply.answer, reply.time, page = reply.page),
-            )).filter { it.text.isNotBlank() }
-            unreachable = false
-        } else {
-            val failure = result.exceptionOrNull()!!
-            partialAnswer = ""
-            // A 409 means a turn still runs elsewhere; keep its activity visible.
-            applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
-            error = failure.message ?: FALLBACK_ERROR
-            unreachable = failure.isBridgeUnreachable()
-        }
-        waiting = false
-        onChanged()
-        if (result.isSuccess && cache != null) {
-            // Keep the old hash: the next open fetches the new tail and merges it,
-            // including other channels' messages sent around this turn. No hash
-            // round trip on the answer/notification path.
-            withContext(ioDispatcher) { saveCache() }
-        }
-        return true
-    }
 
     /**
      * Drops the boundary messages an older raw page repeats from the accumulated window.

@@ -41,8 +41,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`DecisionState.kt`) hold the conversation and decision state shared by phone and car
   renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
   decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
-  and a second send while waiting, and load/send drop blank messages while keeping all
-  loaded pages. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  but never a second send while a turn runs (`sending` counts concurrent sends and
+  `waiting` is derived), and load/send drop blank messages while keeping all loaded pages.
+  A sent reply is appended, dropping only exact repeats (role, time, text): parallel sends
+  can return the same combined turn while distinct turns may reuse a timestamp.
+  `pending` mirrors opencode's inbox for the pending list (`refreshInbox`, `cancelPending`). `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain
@@ -152,7 +155,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `reply.user` plus assistant message with `reply.time` or sets `error`, drops blank
   entries and trims `messages` to the latest ten, then clears `waiting` and calls the
   callback again. `waiting`
-  ignores a second reply while a turn is pending. Empty history
+  counts own sends and no longer blocks a second reply; the shared state forwards it to
+  opencode. Empty history
   and errors still build one `ConversationItem` with placeholder message `No messages yet`
   and the chat callback, so the reply affordance stays available; a history or send error
   adds a `Row` with the error text below it. `buildChatTemplate` in `ChatTemplate.kt` shows
@@ -163,7 +167,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   sender as a `Bundle` and `Person` reads it back through `Bundle`; JVM unit tests stub
   `Bundle`, so the sender name is asserted through the pure `senderNameFor`, not through
   `CarMessage.sender`. Shared `shared/src/commonTest/.../ChatStateTest.kt` covers load,
-  error, waiting/invalidate order, unchanged say text, the second-reply guard, the answer
+  error, waiting/invalidate order, unchanged say text, a second send while waiting, the answer
   time and the bounded five-message list; `ChatTemplateTest.kt` covers the template
   states and `chatCallback` pass-through.
 - Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message,
@@ -420,8 +424,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `FakeBridgeServer.streamingSay` with `partialAnswer` / `finishStreamedTurn` and the
   `/sessions/<id>/turn` fake route.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
-  `CHAT_TURNS = 10`, oldest first, waiting spinner and answer time, blank send ignored in
-  both UI and state, second send ignored while waiting) and maps it through shared
+  `CHAT_TURNS = 10`, oldest first, answer time, blank send ignored in
+  both UI and state, a second send while a turn runs accepted) and maps it through shared
   `phoneChatUi` (`PhoneChat.kt`, unit-tested in `PhoneChatUiTest.kt`): an unreachable
   failure suppresses the error row and exposes `bridgeOffline` (which hides the empty
   placeholder); the status indicators (#48) render `Bridge offline` via

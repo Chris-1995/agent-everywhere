@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +75,7 @@ import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.MessagePageButton
 import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
 import de.hohlbein.agenteverywhere.shared.ModelRecentsStore
+import de.hohlbein.agenteverywhere.shared.PendingMessage
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
@@ -159,13 +163,18 @@ fun AeChatScreen(
         if (focusInputOnOpen) focusRequester.requestFocus()
         load()
         modelPicker.load()
+        state.refreshInbox()
+        revision++
     }
 
-    val remotePending = remember(state, revision, loadInFlight) { state.pendingElsewhere }
-    LaunchedEffect(session.id, remotePending) {
-        while (state.pendingElsewhere) {
+    val turnRunning = remember(state, revision, loadInFlight) {
+        state.waiting || state.pendingElsewhere
+    }
+    LaunchedEffect(session.id, turnRunning) {
+        while (state.waiting || state.pendingElsewhere) {
             delay(ACTIVITY_POLL_MS)
             state.refreshPending()
+            state.refreshInbox()
             revision++
         }
     }
@@ -187,7 +196,7 @@ fun AeChatScreen(
     val messages = remember(state, state.messages, state.partialAnswer, state.waiting) {
         phoneChatMessages(state)
     }
-    val ui = remember(state, messages, revision, loadInFlight, input, state.activity) {
+    val ui = remember(state, messages, revision, loadInFlight, input, state.activity, state.pending) {
         phoneChatUi(messages, state, input)
     }
     val pageButtons = remember(ui.messages, session.pages, session.page) {
@@ -222,6 +231,7 @@ fun AeChatScreen(
             updateInput("")
             scope.launch {
                 val handled = state.send(text) { revision++ }
+                revision++
                 if (handled && state.error != null) {
                     updateInput(restoreFailedSend(text, draft.value))
                 } else if (handled) {
@@ -240,9 +250,10 @@ fun AeChatScreen(
             onControlEvent(event)
         } else if (event is MarkdownControlEvent.ButtonPressed) {
             val text = markdownControlPrompt(message.text, controlState, event.label).trim()
-            if (text.isNotEmpty() && !state.waiting && state.messages != null) {
+            if (text.isNotEmpty() && state.messages != null) {
                 scope.launch {
                     val handled = state.send(text) { revision++ }
+                    revision++
                     if (handled && state.error == null) {
                         state.messages?.lastOrNull()
                             ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
@@ -396,6 +407,25 @@ fun AeChatScreen(
                         onClick = { pickerOpen = true },
                     )
                 }
+                if (ui.pending.isNotEmpty()) {
+                    PendingList(
+                        items = ui.pending,
+                        onEdit = { item ->
+                            scope.launch {
+                                if (state.cancelPending(item.id)) {
+                                    updateInput(item.text)
+                                    revision++
+                                }
+                            }
+                        },
+                        onCancel = { item ->
+                            scope.launch {
+                                state.cancelPending(item.id)
+                                revision++
+                            }
+                        },
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -438,15 +468,7 @@ fun AeChatScreen(
                             disabledContentColor = AeTheme.colors.inkMuted,
                         ),
                     ) {
-                        if (ui.waiting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
-                                color = LocalContentColor.current,
-                                strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
-                            )
-                        } else {
-                            Text("Send", style = AeTheme.type.label)
-                        }
+                        Text("Send", style = AeTheme.type.label)
                     }
                 }
             }
@@ -571,6 +593,67 @@ private fun AeActivityBox(state: ActivityState) {
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingList(
+    items: List<PendingMessage>,
+    onEdit: (PendingMessage) -> Unit,
+    onCancel: (PendingMessage) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            // Twenty pending messages must not push the composer off the screen.
+            .heightIn(max = 200.dp)
+            .verticalScroll(rememberScrollState())
+            .testTag("chat_pending"),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+    ) {
+        Text(
+            "Pending · ${items.size}",
+            style = AeTheme.type.caption,
+            color = AeTheme.colors.inkMuted,
+        )
+        items.forEach { item ->
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("pending_row_${item.id}"),
+                shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+                color = AeTheme.colors.surfaceSunken,
+                contentColor = AeTheme.colors.ink,
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        start = DesignTokens.Spacing.Space3.dp,
+                        end = DesignTokens.Spacing.Space1.dp,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    Text(
+                        item.text,
+                        modifier = Modifier.weight(1f),
+                        style = AeTheme.type.body,
+                        color = AeTheme.colors.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = { onEdit(item) },
+                        modifier = Modifier.testTag("pending_edit_${item.id}"),
+                    ) {
+                        Text("Edit", style = AeTheme.type.label)
+                    }
+                    TextButton(
+                        onClick = { onCancel(item) },
+                        modifier = Modifier.testTag("pending_cancel_${item.id}"),
+                    ) {
+                        Text("Cancel", style = AeTheme.type.label)
+                    }
                 }
             }
         }

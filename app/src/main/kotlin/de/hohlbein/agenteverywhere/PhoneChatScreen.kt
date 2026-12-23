@@ -106,10 +106,10 @@ fun PhoneChatScreen(
         vpnConnected = vpnConnected,
         onPageClick = { url, title -> overlay = overlay.open(url, title) },
         focusInputOnOpen = true,
-        inputAccessory = { ui ->
+        inputAccessory = { _ ->
             MicButton(
                 listening = speech.listening,
-                enabled = speech.available && !ui.waiting,
+                enabled = speech.available,
                 onClick = speech.onClick,
             )
         },

@@ -470,6 +470,54 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun chat_sendsWhileTurnRuns_andPendingListKeepsEditAndCancel() {
+        server.addSession(FakeSession(id = "busy-1", title = "Busy chat"))
+        server.sayGate = CountDownLatch(1)
+        server.sayGateTimeoutSeconds = 60
+        launchActivity()
+        waitForTag("session_row_busy-1")
+        onNodeWithTag("session_row_busy-1").performClick()
+        waitForTag("chat_input")
+        waitForText("No messages yet")
+
+        onNodeWithTag("chat_input").performTextInput("one")
+        waitUntilTagEnabled("chat_send")
+        onNodeWithTag("chat_send").performClick()
+        waitForText("Denkt nach…")
+
+        // Five messages in flight: the composer stays usable during the turn.
+        for (text in listOf("two", "three", "four", "five")) {
+            onNodeWithTag("chat_input").performTextInput(text)
+            onNodeWithTag("chat_send").assertIsEnabled()
+            onNodeWithTag("chat_send").performClick()
+        }
+        waitUntil {
+            server.requests.count { it.method == "POST" && it.path.endsWith("/say") } >= 5
+        }
+        assertFalse(hasText("a turn is already running in this session"))
+
+        // The undelivered prompts are the pending list, each with edit and cancel.
+        waitForTag("pending_row_inbox-five")
+        waitForTag("pending_row_inbox-two")
+
+        onNodeWithTag("pending_cancel_inbox-five").performScrollTo().performClick()
+        waitUntil { !hasTag("pending_row_inbox-five") }
+
+        onNodeWithTag("pending_edit_inbox-four").performScrollTo().performClick()
+        waitUntil { !hasTag("pending_row_inbox-four") }
+        waitForInputText("four")
+
+        // Leaving the chat and coming back keeps the pending list.
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_busy-1")
+        onNodeWithTag("session_row_busy-1").performClick()
+        waitForTag("pending_row_inbox-three")
+        waitForTag("pending_row_inbox-one")
+
+        server.sayGate?.countDown()
+    }
+
+    @Test
     fun decision_selectsAnswers_andEndsCard() {
         server.addSession(
             FakeSession(id = "decision-1", title = "Choose the test setup", kind = "decision"),

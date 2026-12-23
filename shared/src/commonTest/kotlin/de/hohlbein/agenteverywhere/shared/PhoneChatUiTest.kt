@@ -100,7 +100,7 @@ class PhoneChatUiTest {
     }
 
     @Test
-    fun canSendNeedsTextAndIgnoresTurnsWhileWaiting() = runBlocking {
+    fun canSendNeedsTextAndStaysEnabledWhileWaiting() = runBlocking {
         val client = PhoneChatFakeClient()
         val state = ChatState(client, "ses_one")
 
@@ -116,7 +116,7 @@ class PhoneChatUiTest {
         assertTrue(state.send("Any failures?"))
 
         assertTrue(waitingUi!!.waiting)
-        assertFalse(waitingUi!!.canSend)
+        assertTrue(waitingUi!!.canSend)
         assertTrue(phoneChatUi(state, "next").canSend)
     }
 

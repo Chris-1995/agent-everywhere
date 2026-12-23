@@ -153,8 +153,11 @@ Existing routes:
   and tool parts never enter it. Done and failed turns clear `partial`, and the done/failed
   response shapes stay unchanged. Failed, timed-out or
   interrupted turns return 502 with an `error` text. A second `say` while a turn is
-  pending or running in the same session returns 409 with `{"accepted": false, "error":
-  "a turn is already running in this session"}`. The answer is anchored on the returned
+  pending is forwarded to opencode, which steers or queues it into the running turn
+  (`delivery: "steer"` by default); the bridge keeps its one turn and answers 202 with
+  that turn, so every client polls the same run to its end. Only a prompt that waits
+  more than `TURN_LOCK_WAIT` (10 s) for the turn lock gets 409 with `{"accepted": false,
+  "error": "a turn is already running in this session"}`. The answer is anchored on the returned
   user message `id` (falling back to the start time, never the whole history). Client
   disconnects during a response are swallowed (`BrokenPipeError`, `ConnectionResetError`),
   and the server `handle_error` ignores them instead of printing a traceback.
@@ -221,11 +224,17 @@ Existing routes:
 
 - User text returned by `say` and `history` has the internal `[context card ...]` prefix
   stripped; opencode still stores the card in front of the prompt.
-- `say` turns are serialized per session with a non-blocking lock: a second `POST
-  /sessions/<id>/say` or a new `POST /sessions/<id>/decision` answer while a turn runs
-  returns 409 `{"accepted": false, "error": ...}`; every prompt send on a session shares
-  the same turn lock. The answer is anchored on the prompt response's user message id
-  (falling back to the start time, never the whole history).
+- `say` prompts share a per-session turn lock held while a prompt starts: a second
+  `POST /sessions/<id>/say` waits for it (up to 10 s) and is then forwarded into
+  opencode's inbox (opencode decides steer or queue) instead of 409, and a new
+  `POST /sessions/<id>/decision` answer while a turn runs still returns 409
+  `{"accepted": false, "error": ...}`. Every prompt
+  send on a session shares the same turn lock. The answer is anchored on the prompt
+  response's user message id (falling back to the start time, never the whole history).
+- `GET /sessions/<id>/inbox` mirrors opencode's undelivered prompts as
+  `{"items": [{"id", "text", "delivery"}]}` (from `/api/session/<id>/inbox`);
+  `DELETE /sessions/<id>/inbox/<item>` cancels one and returns `{"cancelled": true}`.
+  Both pass opencode's status through on failure.
 - Card writes and channel meta writes are atomic (temp file + `os.replace`); card read,
   decision prompt and card write hold a per-session card lock so concurrent answers to one card
   are not lost, and a decision prompt also takes the session turn lock. `POST

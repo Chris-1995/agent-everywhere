@@ -51,6 +51,13 @@ data class PendingTurn(
     val activity: ToolActivity? = null,
 )
 
+/** One prompt opencode still holds in a session's inbox, not yet delivered. */
+data class PendingMessage(
+    val id: String,
+    val text: String,
+    val delivery: String = "steer",
+)
+
 /** One older-history page from `GET /sessions/<id>/history?before=<cursor>`. */
 data class HistoryPage(
     val messages: List<Message> = emptyList(),
