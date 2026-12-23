@@ -296,3 +296,16 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   input screen shares the page state with its parent, hands the updated model back and
   the parent skips the immediate ON_START reload so the submitted value is not
   overwritten by the old artifact HTML.
+
+## Bridge object and tests
+
+`bridge.py` keeps its state in a `Bridge` object: the injected state directory
+(default `AGENT_EVERYWHERE_STATE`), the `meta/`, `cards/`, `turns/` and `pages/` paths,
+the history, title and model caches and the per-session locks. HTTP routes map onto
+methods (`history_delta`, `say`, `decision`, `pages`, `delete`, `turn`, `card`, ...);
+`Handler` only parses the path and sends status and JSON. `ThreadingHTTPServer` carries
+the `Bridge` for its handlers (`bridge=` argument). A test builds `Bridge(tmp_path)` and
+calls the use cases synchronously, with no server thread and no module reload; the
+`_load_bridge` helper in `tests/test_project.py` returns a fresh `Bridge` over a temp
+dir and imports the module once. Module-level names such as `get_pages` or
+`_HISTORY_CACHE` are forwarded to one default instance by the module `__getattr__`.

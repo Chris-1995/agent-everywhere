@@ -166,6 +166,16 @@ boundaries are dropped. `next` and `has_more` are null/false at the start of the
 `?after=<hash>` tail, `/history/hash`, and plain `GET /sessions/<id>/history` routes keep
 their old response shapes.
 
+## Bridge object
+
+`bridge.py` keeps its state in a `Bridge` object: the state directory (injected,
+default from `AGENT_EVERYWHERE_STATE`), the meta, card, turn and page paths, the
+history, title and model caches and the per-session locks. Every HTTP route maps onto
+one method (`history_delta`, `say`, `decision`, `pages`, `delete`, ...), and `Handler`
+only parses the path and sends the status and JSON back. A test builds
+`Bridge(tmp_path)` and calls the use cases directly, without a server thread or a
+module reload; the script binds module-level names to one default instance.
+
 ## Building blocks
 
 | Block | Where | Language |
