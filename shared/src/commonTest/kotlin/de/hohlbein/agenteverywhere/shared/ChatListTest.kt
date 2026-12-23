@@ -105,6 +105,29 @@ class ChatListTest {
     }
 
     @Test
+    fun sessionWithSessionAddsNewSessionsAndMergesKnownOnes() {
+        val existing = listOf(Session("ses_one", "One", messages = listOf(Message("assistant", "Hi", 5)), updated = 5))
+
+        val added = existing.withSession(Session("ses_two", "Two"))
+        assertEquals(listOf("ses_one", "ses_two"), added.map { it.id })
+
+        val updated = added.withSession(
+            Session(
+                id = "ses_one",
+                title = "",
+                messages = emptyList(),
+                page = "https://example.test/page",
+            ),
+        )
+
+        assertEquals(listOf("ses_one", "ses_two"), updated.map { it.id })
+        assertEquals("One", updated.first().title)
+        assertEquals("https://example.test/page", updated.first().page)
+        assertEquals(listOf(Message("assistant", "Hi", 5)), updated.first().messages)
+        assertEquals(5, updated.first().updated)
+    }
+
+    @Test
     fun updatesWithoutAPageKeepTheCachedPage() {
         val cached = ChatListEntry(
             sessionId = "ses_one",

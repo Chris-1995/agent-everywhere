@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import android.content.ContextWrapper
 import android.content.res.Resources
+import androidx.car.app.OnDoneCallback
 import androidx.car.app.messaging.model.ConversationItem
 import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
@@ -105,6 +106,39 @@ class SessionListTemplateTest {
         assertEquals(listOf("New session", "Add Existing"), rows.take(2))
         assertEquals(listOf("ses_1", "ses_2", "ses_3"), conversations.map { it.id })
         assertEquals(SESSION_LIST_MORE, (items.last() as Row).title.toString())
+    }
+
+    @Test
+    fun tappingTheMoreSessionsHintDoesNotOpenAHiddenSession() {
+        var opened: String? = null
+        val template = buildSessionListTemplate(
+            sessions = (1..5).map { Session("ses_$it", "Session $it") },
+            onSelected = { opened = it.id },
+        )
+        val list = template.singleList!!
+        val hintIndex = list.items.indexOfLast {
+            it is Row && it.title.toString() == SESSION_LIST_MORE
+        }
+        assertEquals(5, hintIndex)
+
+        list.onSelectedDelegate!!.sendSelected(
+            hintIndex,
+            object : OnDoneCallback {},
+        )
+
+        assertEquals(null, opened)
+    }
+
+    @Test
+    fun selectionIgnoresIndicesPastTheVisibleSessions() {
+        assertEquals(
+            SessionSelection.Ignore,
+            sessionSelection(5, offlineRowCount = 0, hasErrorRow = false, visibleSessions = 3),
+        )
+        assertEquals(
+            SessionSelection.Open(2),
+            sessionSelection(4, offlineRowCount = 0, hasErrorRow = false, visibleSessions = 3),
+        )
     }
 
     @Test

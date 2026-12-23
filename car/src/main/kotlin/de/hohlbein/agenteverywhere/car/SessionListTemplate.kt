@@ -37,16 +37,19 @@ internal fun sessionSelection(
     offlineRowCount: Int,
     hasErrorRow: Boolean,
     hasLoadErrorRow: Boolean = false,
+    visibleSessions: Int = Int.MAX_VALUE,
 ): SessionSelection {
     val loadErrorRowCount = if (hasLoadErrorRow) 2 else 0
     val newSessionIndex = offlineRowCount + loadErrorRowCount + if (hasErrorRow) 1 else 0
     val addExistingIndex = newSessionIndex + 1
+    val sessionIndex = index - addExistingIndex - 1
     return when {
         index < 0 || index < offlineRowCount -> SessionSelection.Ignore
         hasLoadErrorRow && index == offlineRowCount + 1 -> SessionSelection.Retry
         index == newSessionIndex -> SessionSelection.Create
         index == addExistingIndex -> SessionSelection.AddExisting
-        index > addExistingIndex -> SessionSelection.Open(index - addExistingIndex - 1)
+        index > addExistingIndex && sessionIndex < visibleSessions ->
+            SessionSelection.Open(sessionIndex)
         else -> SessionSelection.Ignore
     }
 }
@@ -115,6 +118,10 @@ fun buildSessionListTemplate(
     }
     val createErrorRow = createError?.let { Row.Builder().setTitle(it).build() }
     val topRows = offlineRows + loadErrorRows + listOfNotNull(createErrorRow)
+    val capacity = (SESSION_LIST_MAX_ITEMS - topRows.size - 2).coerceAtLeast(0)
+    val needsMore = sessions.size > capacity
+    val showMore = needsMore && capacity > 1
+    val take = if (showMore) capacity - 1 else capacity
     val list = ItemList.Builder()
         .setOnSelectedListener { index ->
             when (
@@ -123,6 +130,7 @@ fun buildSessionListTemplate(
                     offlineRows.size,
                     hasErrorRow = createErrorRow != null,
                     hasLoadErrorRow = hasLoadErrorRow,
+                    visibleSessions = take,
                 )
             ) {
                 SessionSelection.Create -> onCreate()
@@ -136,10 +144,6 @@ fun buildSessionListTemplate(
             topRows.forEach { addItem(it) }
             addItem(newSessionRow())
             addItem(addExistingRow(enabled = !status.offline))
-            val capacity = (SESSION_LIST_MAX_ITEMS - topRows.size - 2).coerceAtLeast(0)
-            val needsMore = sessions.size > capacity
-            val showMore = needsMore && capacity > 1
-            val take = if (showMore) capacity - 1 else capacity
             sessions.take(take).forEach { addItem(conversationItem(it, context, onDelete)) }
             if (showMore) {
                 addItem(Row.Builder().setTitle(SESSION_LIST_MORE).build())
