@@ -920,9 +920,13 @@ class PhoneE2ETest {
         waitForText("Old preview")
         onNodeWithTag("chat_back").performClick()
         waitForTag("session_row_old-1")
+        // Back from the chat triggers a list reload while the composer's IME
+        // animates out. Opening the dialog inside that transition can leave the
+        // app without frames (15 s in run 51347602803), so let the reload settle.
+        waitUntil { !hasTag("sessions_reloading") }
 
         onNodeWithTag("add_existing").performClick()
-        waitForTag("add_existing_row_new-1")
+        waitForAddExistingRow("add_existing_row_new-1")
         onNodeWithTag("add_existing_row_new-1").performClick()
         waitForTag("chat_input")
         onNodeWithTag("chat_back").performClick()
@@ -1520,6 +1524,34 @@ class PhoneE2ETest {
 
     private fun waitForTag(tag: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
+    }
+
+    // The Add Existing list loads from the bridge again on every open. Wait with a
+    // bound the app can meet - the bridge read timeout is 30 s, plus the ~15 s frame
+    // stall measured in run 51347602803 - and report the dialog state when it fails,
+    // including the search text, so a real failure is not mistaken for a slow emulator.
+    private fun waitForAddExistingRow(tag: String) {
+        try {
+            compose.waitUntil(timeoutMillis = 60_000) { hasTag(tag) }
+        } catch (error: Throwable) {
+            val search = runCatching {
+                compose.onAllNodesWithTag("add_existing_search").fetchSemanticsNodes()
+                    .firstOrNull()?.config
+            }.getOrNull()
+            val query = if (search != null && SemanticsProperties.EditableText in search) {
+                search[SemanticsProperties.EditableText].text
+            } else {
+                null
+            }
+            Log.i(
+                "E2E",
+                "wait for $tag failed: dialog=${hasTag("add_existing_dialog")} " +
+                    "loading=${hasTag("add_existing_loading")} " +
+                    "empty=${hasTag("add_existing_empty")} " +
+                    "error=${hasTag("add_existing_error")} search='$query'",
+            )
+            throw error
+        }
     }
 
     private fun waitForText(text: String) {

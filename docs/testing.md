@@ -45,6 +45,14 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `IllegalStateException` as "not there yet" and retry until the 15 s timeout instead of
   failing the test. Waiting for a tag or text after an intent must always go through
   `waitForTag`/`waitForText`/`hasTag`/`hasText`, not a bare `fetchSemanticsNodes()` call.
+- The Add Existing reopen in `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator`
+  first waits for the list reload that returning from the chat starts, then for the dialog
+  row with a 60 s bound instead of the generic 15 s. In run 51347602803 the app's frame
+  pipeline stalled for about 15 s around the second dialog open (the IME inset
+  animations were only force-finished at 36.876 s and 38.362 s, a launcher frame lasted
+  14.9 s, and the 15 s wait expired at 43.42 s as the stall ended). The dialog state is
+  recreated on every open, so a leftover search text cannot explain the miss; when the
+  wait fails it logs the dialog state and the search field text.
 - `.github/scripts/emulator-e2e.sh` sets `hide_error_dialogs 1` before the suite. A
   Pixel Launcher ANR dialog takes window focus, and Android denies clipboard reads to an
   unfocused app, which otherwise breaks the composer paste semantics action. Compose
