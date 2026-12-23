@@ -157,6 +157,14 @@ internal class FakeBridgeServer {
         return this
     }
 
+    /** Appends an agent answer, as a turn finishing in the background would. */
+    @Synchronized
+    fun answer(sessionId: String, text: String, time: Long = System.currentTimeMillis()): FakeBridgeServer {
+        sessions.firstOrNull { it.id == sessionId }?.messages?.add(FakeMessage("assistant", text, time))
+        previewsWarmed = false
+        return this
+    }
+
     @Synchronized
     fun hasSession(sessionId: String): Boolean = sessions.any { it.id == sessionId }
 

@@ -22,6 +22,7 @@ import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_KIND
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_TITLE
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
 import de.hohlbein.agenteverywhere.car.ensureMessageChannel
+import de.hohlbein.agenteverywhere.car.scheduleAnswerWatch
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
             requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         ensureMessageChannel(this)
+        scheduleAnswerWatch(this)
         applyIntent(intent)
         val bridgeUrl = debugBridgeUrl(intent)
         NotificationReplyService.bridgeUrl = bridgeUrl ?: DEFAULT_BRIDGE_URL

@@ -61,8 +61,15 @@ class ChatScreen(
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 when (event) {
-                    Lifecycle.Event.ON_START -> invalidate()
+                    Lifecycle.Event.ON_START -> {
+                        VisibleChat.sessionId = session.id
+                        invalidate()
+                    }
+                    Lifecycle.Event.ON_STOP -> {
+                        if (VisibleChat.sessionId == session.id) VisibleChat.sessionId = null
+                    }
                     Lifecycle.Event.ON_DESTROY -> {
+                        if (VisibleChat.sessionId == session.id) VisibleChat.sessionId = null
                         vpn.stop()
                         scope.cancel()
                     }

@@ -1108,3 +1108,35 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Background answer notifications (#165, 2026-12-23)
+
+- `AnswerWatch.kt` in `shared/commonMain` finds agent answers that finished since the
+  last poll: `AnswerSeen`/`AnswerSeenStore` keep one fingerprint per session
+  (`answerFingerprint` = `time:length:hashCode`, because the bridge may reuse a
+  timestamp), the first poll of a session only remembers it, and a changed newest
+  assistant message is reported once. `markHandled` records a dismissed card but keeps a
+  newer stored answer. `FileAnswerSeenStore` (`jvmCommonMain`) persists it as
+  `filesDir/answer-watch.json`.
+- `AnswerWatchJobService` in the car module polls through `JobScheduler` (15 minutes,
+  the platform minimum, network-any, persisted) with
+  `sessionsWithMessages(limit=10, historyLimit=5)` and posts one `MessagingStyle` card
+  per session through `postAnswerNotification`, with `setOnlyAlertOnce(true)` and the
+  session's recent messages. `scheduleAnswerWatch` runs from `MainActivity.onCreate` and
+  `AgentEverywhereCarAppService.onCreate`, so car-only installs schedule it too;
+  `ANSWER_WATCH_JOB_ID = 165` is what the car E2E forces with `cmd jobscheduler run -f`.
+- Channel `messages` stays HIGH; `messages_open` (LOW) is used while
+  `VisibleChat.sessionId` (set by the phone and car chat screens) is that session, so an
+  answer that arrives while its chat is open makes no heads-up. In the car the host
+  provides play-aloud for a `MessagingStyle` notification; the app supplies reply and
+  mark-as-read.
+- Mark-as-read cancels the card and records its `EXTRA_ANSWER_FINGERPRINT` through
+  `AnswerWatcher.markHandled`, so the watch cannot post it again. A post that cannot be
+  shown (permission or channel off) is logged instead of dropped silently, and the car
+  session list shows `NOTIFICATION_HINT` when notifications are disabled.
+- `POST_NOTIFICATIONS` is requested by `MainActivity` at first start and declared in the
+  app manifest; `RECEIVE_BOOT_COMPLETED` keeps the persisted job alive across reboots.
+- Tests: shared `AnswerWatcherTest` and desktop `FileAnswerSeenStoreTest`; car
+  `CarNotificationsTest` (plain-text lines, quiet channel, stable id); phone E2E
+  `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt`; car E2E writes
+  `dumpsys-notification.txt` and DHU HUN screenshots.

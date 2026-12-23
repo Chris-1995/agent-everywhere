@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import de.hohlbein.agenteverywhere.car.VisibleChat
 import de.hohlbein.agenteverywhere.car.postAnswerNotification
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
@@ -92,6 +93,12 @@ fun PhoneChatScreen(
     }
 
     BackHandler(enabled = !overlay.isOpen, onBack = onBack)
+
+    // The background answer watch keeps this chat's cards on the quiet channel.
+    DisposableEffect(session.id) {
+        VisibleChat.sessionId = session.id
+        onDispose { if (VisibleChat.sessionId == session.id) VisibleChat.sessionId = null }
+    }
 
     LaunchedEffect(session.id) {
         client.syncChannel(session.id, "phone")

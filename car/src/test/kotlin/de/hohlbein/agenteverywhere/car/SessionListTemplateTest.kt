@@ -333,6 +333,41 @@ class SessionListTemplateTest {
     }
 
     @Test
+    fun notificationHintIsARowAndKeepsTheSelectionIndices() {
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            notificationsEnabled = false,
+        )
+        val items = template.singleList!!.items
+
+        assertEquals(NOTIFICATION_HINT, (items[0] as Row).title.toString())
+        assertEquals(
+            SessionSelection.Ignore,
+            sessionSelection(0, offlineRowCount = 0, hasErrorRow = false, hintRowCount = 1),
+        )
+        assertEquals(
+            SessionSelection.Create,
+            sessionSelection(1, offlineRowCount = 0, hasErrorRow = false, hintRowCount = 1),
+        )
+        assertEquals(
+            SessionSelection.AddExisting,
+            sessionSelection(2, offlineRowCount = 0, hasErrorRow = false, hintRowCount = 1),
+        )
+        assertEquals(
+            SessionSelection.Open(0),
+            sessionSelection(3, offlineRowCount = 0, hasErrorRow = false, hintRowCount = 1),
+        )
+    }
+
+    @Test
+    fun emptyListWithNotificationsOffStillOffersNewSession() {
+        val template = buildSessionListTemplate(emptyList(), notificationsEnabled = false)
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertEquals(listOf(NOTIFICATION_HINT, "New session", "Add Existing"), titles)
+    }
+
+    @Test
     fun offlineBridgeReplacesTheErrorRowWithTheStatus() {
         val status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true)
         val failed = buildSessionListTemplate(emptyList(), status = status)

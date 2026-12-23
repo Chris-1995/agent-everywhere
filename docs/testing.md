@@ -90,6 +90,7 @@ Cases in `PhoneE2ETest`:
 | `statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision` | Connected session list, chat and decision screens show both status icons without state labels and capture screenshots |
 | `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
+| `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt` | The background answer watch seeds on its first poll, then an answer appended on the bridge posts one `MessagingStyle` card with the answer text and a reply action (`FLAG_ONLY_ALERT_ONCE`); an unchanged poll posts nothing, and an answer whose chat is open uses the quiet channel |
 | `sessionLoadTiming_comparesLegacySerialWithAggregate` | Compares legacy serial list/history with the aggregate load and records emulator/phone timings to `session-load-timings.txt` |
 | `chatReopensFromCache_andFetchesOnlyNewTailAfterHashCheck` | Reopen a cached chat: cached messages show immediately, a matching hash makes no history call, and a new answer fetches only the tail without duplicates |
 | `cachedLongChat_reopensAtNewestMessage_andShowsNewTail` | A long cached chat (more messages than fit on screen) reopens scrolled to the newest message and appends a new tail visibly without duplicates |
@@ -291,6 +292,17 @@ screen, opens the Android Auto app grid and taps Agent Everywhere (pinned Androi
 the DHU connection; the driver reconnects before continuing when the DHU process exited. DHU screenshots, the emulator's
 `logcat` and UI dumps are uploaded under `build/outputs/car-e2e/` as artifact
 `car-e2e-results`.
+
+The same run checks the background answer notification. It grants
+`POST_NOTIFICATIONS` with `pm grant` (the car-only path, without opening the phone
+activity), clears `answer-watch.json` with `run-as`, forces the periodic watch once with
+`cmd jobscheduler run -f de.hohlbein.agenteverywhere 165` so it remembers the current
+answers, posts an answer to `ses_car_1` through the fake bridge's `/say`, and forces it
+again. It then saves `dumpsys notification --noredact` as `dumpsys-notification.txt`,
+asserts the `MessagingStyle` extras (`android.messages`), the conversation title and the
+answer text, and takes DHU screenshots of the heads-up notification. The reply action is
+asserted on the real `Notification` object by the phone E2E test above, because the
+dumpsys format does not print the action's `RemoteInput` reliably.
 
 Debug builds take the bridge URL from the global setting `ae_debug_bridge_url`
 (`DebugBridge.kt` in `shared/androidMain`); the car `SessionsScreen` uses it when the

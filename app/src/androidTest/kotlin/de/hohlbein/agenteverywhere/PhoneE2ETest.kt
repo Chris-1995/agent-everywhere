@@ -1,6 +1,8 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -48,12 +50,19 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
+import de.hohlbein.agenteverywhere.car.REPLY_RESULT_KEY
+import de.hohlbein.agenteverywhere.car.VisibleChat
+import de.hohlbein.agenteverywhere.car.messageChannelId
+import de.hohlbein.agenteverywhere.car.notificationId
+import de.hohlbein.agenteverywhere.car.pollAnswerWatch
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
@@ -1259,6 +1268,66 @@ class PhoneE2ETest {
         onNodeWithText("Proceed?").assertIsDisplayed()
         assertEquals(server.baseUrl, NotificationReplyService.bridgeUrl)
         screenshot("14-deep-link-decision")
+    }
+
+    @Test
+    fun backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        File(context.filesDir, "answer-watch.json").delete()
+        VisibleChat.sessionId = null
+        server.addSession(
+            FakeSession(
+                id = "watch-1",
+                title = "Background watch",
+                messages = mutableListOf(FakeMessage("assistant", "Old answer", 1_000L)),
+            ),
+        )
+        val client = HttpBridgeClient(server.baseUrl)
+
+        // The first poll only remembers the answers that are already there.
+        assertTrue(pollAnswerWatch(context, client = client).isEmpty())
+
+        server.answer("watch-1", "Fresh answer", 2_000L)
+        assertEquals(listOf("watch-1"), pollAnswerWatch(context, client = client))
+
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val posted = manager.activeNotifications.single { it.id == notificationId("watch-1") }
+        val style = NotificationCompat.MessagingStyle
+            .extractMessagingStyleFromNotification(posted.notification)!!
+        assertEquals("Background watch", style.conversationTitle.toString())
+        assertEquals("Fresh answer", style.messages.last().text.toString())
+        assertTrue(
+            "the card has no reply action",
+            posted.notification.actions.any { action ->
+                action.remoteInputs?.any { it.resultKey == REPLY_RESULT_KEY } == true
+            },
+        )
+        assertTrue(
+            "updates re-alert",
+            (posted.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0,
+        )
+
+        assertTrue(pollAnswerWatch(context, client = client).isEmpty())
+
+        // An answer that arrives while its chat is open goes to the quiet channel.
+        server.addSession(
+            FakeSession(
+                id = "watch-2",
+                title = "Second watch",
+                messages = mutableListOf(FakeMessage("assistant", "Seed", 4_000L)),
+            ),
+        )
+        assertTrue(pollAnswerWatch(context, client = client).isEmpty())
+        VisibleChat.sessionId = "watch-2"
+        server.answer("watch-2", "Quiet answer", 5_000L)
+        assertEquals(listOf("watch-2"), pollAnswerWatch(context, client = client))
+        val quiet = manager.activeNotifications.single { it.id == notificationId("watch-2") }
+        assertEquals(messageChannelId(quiet = true), quiet.notification.channelId)
+        VisibleChat.sessionId = null
+
+        NotificationManagerCompat.from(context).cancel(notificationId("watch-1"))
+        NotificationManagerCompat.from(context).cancel(notificationId("watch-2"))
+        File(context.filesDir, "answer-watch.json").delete()
     }
 
     @Test

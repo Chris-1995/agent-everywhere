@@ -111,6 +111,19 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/sessions/") and parsed.path.endswith("/channel"):
             self._send(200, {"channel": "car"})
             return
+        if parsed.path.startswith("/sessions/") and parsed.path.endswith("/say"):
+            session_id = parsed.path.split("/")[2]
+            session = next((s for s in SESSIONS if s["id"] == session_id), None)
+            if session is None:
+                self._send(404, {"error": "Unknown session"})
+                return
+            text = json.loads(body or b"{}").get("text", "")
+            now = int(time.time() * 1000)
+            answer = "Answer from the car bridge"
+            session["messages"].append({"role": "user", "text": text, "time": now})
+            session["messages"].append({"role": "assistant", "text": answer, "time": now + 1})
+            self._send(200, {"answer": answer, "time": now + 1, "user": {"text": text, "time": now}})
+            return
         self._send(404, {"error": "Not found"})
 
 

@@ -1,0 +1,163 @@
+package de.hohlbein.agenteverywhere.shared
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+private class MemorySeenStore(var seen: AnswerSeen = AnswerSeen()) : AnswerSeenStore {
+    override fun load(): AnswerSeen = seen
+
+    override fun save(seen: AnswerSeen) {
+        this.seen = seen
+    }
+}
+
+private fun session(id: String, vararg messages: Message): Session =
+    Session(id = id, title = "Title $id", messages = messages.toList())
+
+private fun answer(text: String, time: Long, role: String = "assistant"): Message =
+    Message(role = role, text = text, time = time)
+
+class AnswerWatcherTest {
+    @Test
+    fun firstPollRemembersAnswersWithoutReportingThem() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+
+        val fresh = watcher.poll(
+            listOf(
+                session("ses_one", answer("Old answer", 1)),
+                session("ses_two", answer("Older answer", 2)),
+            ),
+        )
+
+        assertTrue(fresh.isEmpty())
+        assertEquals(
+            mapOf(
+                "ses_one" to answerFingerprint(answer("Old answer", 1)),
+                "ses_two" to answerFingerprint(answer("Older answer", 2)),
+            ),
+            store.seen.answers,
+        )
+    }
+
+    @Test
+    fun changedAnswerIsReportedOnce() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(listOf(session("ses_one", answer("Old answer", 1))))
+
+        val first = watcher.poll(
+            listOf(
+                session(
+                    "ses_one",
+                    answer("Old answer", 1),
+                    answer("Question", 2, role = "user"),
+                    answer("New answer", 3),
+                ),
+            ),
+        )
+        val second = watcher.poll(
+            listOf(
+                session(
+                    "ses_one",
+                    answer("Old answer", 1),
+                    answer("Question", 2, role = "user"),
+                    answer("New answer", 3),
+                ),
+            ),
+        )
+
+        assertEquals(listOf("ses_one"), first.map { it.id })
+        assertEquals("New answer", first.single().messages.last().text)
+        assertTrue(second.isEmpty())
+    }
+
+    @Test
+    fun reusedTimestampWithNewTextIsStillANewAnswer() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(listOf(session("ses_one", answer("First", 7))))
+
+        val fresh = watcher.poll(listOf(session("ses_one", answer("Second", 7))))
+
+        assertEquals(listOf("ses_one"), fresh.map { it.id })
+    }
+
+    @Test
+    fun aNewSessionWithAnOldAnswerStaysSilent() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(listOf(session("ses_one", answer("Old answer", 1))))
+
+        val fresh = watcher.poll(
+            listOf(
+                session("ses_one", answer("Old answer", 1)),
+                session("ses_scrolled_into_view", answer("Ancient answer", 2)),
+            ),
+        )
+
+        assertTrue(fresh.isEmpty())
+    }
+
+    @Test
+    fun sessionsAreIndependent() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        watcher.poll(
+            listOf(
+                session("ses_one", answer("One", 1)),
+                session("ses_two", answer("Two", 2)),
+            ),
+        )
+
+        val fresh = watcher.poll(
+            listOf(
+                session("ses_one", answer("One", 1)),
+                session("ses_two", answer("Two", 2), answer("Two again", 3)),
+            ),
+        )
+
+        assertEquals(listOf("ses_two"), fresh.map { it.id })
+    }
+
+    @Test
+    fun sessionsWithoutAnAssistantMessageAreIgnored() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+
+        assertTrue(
+            watcher.poll(
+                listOf(
+                    session("ses_empty"),
+                    session("ses_user_only", answer("Just me", 1, role = "user")),
+                    session("ses_blank", answer("   ", 2)),
+                ),
+            ).isEmpty(),
+        )
+        assertTrue(store.seen.answers.isEmpty())
+    }
+
+    @Test
+    fun markHandledDoesNotReplaceANewerAnswer() {
+        val newer = answer("Newer answer", 20)
+        val store = MemorySeenStore(AnswerSeen(mapOf("ses_one" to answerFingerprint(newer))))
+        val watcher = AnswerWatcher(store)
+
+        watcher.markHandled("ses_one", answerFingerprint(answer("Older answer", 10)))
+
+        assertEquals(answerFingerprint(newer), store.seen.answers["ses_one"])
+    }
+
+    @Test
+    fun markHandledRecordsAnAnswerTheStoreDoesNotKnowYet() {
+        val store = MemorySeenStore()
+        val watcher = AnswerWatcher(store)
+        val handled = answer("Handled", 5)
+
+        watcher.markHandled("ses_one", answerFingerprint(handled))
+
+        assertEquals(answerFingerprint(handled), store.seen.answers["ses_one"])
+        assertTrue(watcher.poll(listOf(session("ses_one", handled))).isEmpty())
+    }
+}
