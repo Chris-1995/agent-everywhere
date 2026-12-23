@@ -20,8 +20,40 @@ const val EXTRA_SESSION_KIND = "session_kind"
 const val ACTION_REPLY = "de.hohlbein.agenteverywhere.action.REPLY"
 const val ACTION_MARK_READ = "de.hohlbein.agenteverywhere.action.MARK_READ"
 private const val MESSAGES_CHANNEL_ID = "messages"
+private const val ANSWER_LOG_PREFS = "answer-notifications"
+private const val ANSWER_LOG_KEY = "keys"
+private val answerLogLock = Any()
+private val answerLogFallback = AnswerLedger(object : AnswerLedgerStore {
+    private var keys: String? = null
+
+    override fun read(): String? = keys
+
+    override fun write(keys: String) {
+        this.keys = keys
+    }
+})
 
 fun notificationId(sessionId: String): Int = sessionId.hashCode()
+
+private fun prefsAnswerLedger(context: Context): AnswerLedger? {
+    val prefs = runCatching {
+        val app = context.applicationContext ?: context
+        app.getSharedPreferences(ANSWER_LOG_PREFS, Context.MODE_PRIVATE)
+    }.getOrNull() ?: return null
+    return AnswerLedger(object : AnswerLedgerStore {
+        override fun read(): String? = prefs.getString(ANSWER_LOG_KEY, "")
+
+        override fun write(keys: String) {
+            prefs.edit().putString(ANSWER_LOG_KEY, keys).apply()
+        }
+    })
+}
+
+/** Returns false when this exact answer was already posted on this device. */
+private fun rememberAnswerNotification(context: Context, key: String): Boolean =
+    synchronized(answerLogLock) {
+        (prefsAnswerLedger(context) ?: answerLogFallback).remember(key)
+    }
 
 fun replyRemoteInput(): RemoteInput =
     RemoteInput.Builder(REPLY_RESULT_KEY)
@@ -149,6 +181,7 @@ fun postAnswerNotification(
 ) {
     val manager = NotificationManagerCompat.from(context)
     if (!manager.areNotificationsEnabled()) return
+    if (!rememberAnswerNotification(context, answerNotificationKey(sessionId, answer))) return
     manager.notify(
         notificationId(sessionId),
         buildAnswerNotification(context, sessionId, title, answer, kind),

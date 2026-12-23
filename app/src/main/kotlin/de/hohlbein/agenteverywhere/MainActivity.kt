@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
 
     private var openSession by mutableStateOf<Session?>(null)
     private var openRequest by mutableStateOf(0)
+    private var vpnOverride: Boolean? = null
 
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -60,6 +61,8 @@ class MainActivity : ComponentActivity() {
         val bridgeUrl = debugBridgeUrl(intent)
         NotificationReplyService.bridgeUrl = bridgeUrl ?: DEFAULT_BRIDGE_URL
         val vpnConnected = debugVpnConnected(intent)
+        vpnOverride = vpnConnected
+        PhoneWatchService.start(this, bridgeUrl ?: DEFAULT_BRIDGE_URL, vpnConnected)
         setContent {
             AgentEverywhereTheme {
                 val client = remember { HttpBridgeClient(bridgeUrl ?: DEFAULT_BRIDGE_URL) }
@@ -78,6 +81,12 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         applyIntent(intent)
         debugBridgeUrl(intent)?.let { NotificationReplyService.bridgeUrl = it }
+        debugVpnConnected(intent)?.let { vpnOverride = it }
+        PhoneWatchService.start(
+            this,
+            debugBridgeUrl(intent) ?: NotificationReplyService.bridgeUrl,
+            vpnOverride,
+        )
     }
 
     private fun debugBridgeUrl(intent: Intent): String? {

@@ -1,6 +1,8 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -1259,6 +1261,30 @@ class PhoneE2ETest {
         onNodeWithText("Proceed?").assertIsDisplayed()
         assertEquals(server.baseUrl, NotificationReplyService.bridgeUrl)
         screenshot("14-deep-link-decision")
+    }
+
+    @Test
+    fun watchService_showsStandingNotification_withStopAction() {
+        launchActivity()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        waitUntil {
+            manager.activeNotifications.any { it.id == PhoneWatchService.NOTIFICATION_ID }
+        }
+        val notification = manager.activeNotifications
+            .first { it.id == PhoneWatchService.NOTIFICATION_ID }
+            .notification
+        assertEquals(
+            "Agent Everywhere läuft",
+            notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
+        )
+        val stop = notification.actions.orEmpty().firstOrNull { it.title.toString() == "Stop" }
+        assertTrue("standing notification offers a Stop action", stop != null)
+
+        stop!!.actionIntent.send()
+        waitUntil {
+            manager.activeNotifications.none { it.id == PhoneWatchService.NOTIFICATION_ID }
+        }
     }
 
     @Test
