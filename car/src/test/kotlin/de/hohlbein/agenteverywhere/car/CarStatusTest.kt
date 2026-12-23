@@ -51,7 +51,7 @@ class CarStatusTest {
         assertEquals(CarTheme.success, actions[1].icon!!.tint)
         assertEquals("Sessions", template.header!!.title.toString())
         assertEquals(
-            listOf("New session"),
+            listOf("New session", "Add Existing"),
             template.singleList!!.items.filterIsInstance<Row>().map { it.title.toString() },
         )
     }

@@ -238,4 +238,29 @@ class AddExistingTest {
         assertTrue(flow.state.visibleSessions.isEmpty())
         assertTrue(flow.state.empty)
     }
+
+    @Test
+    fun transportFailureIsUnreachableWhileHttpErrorIsNot() = runBlocking {
+        val transport = AddExistingFakeClient { _, _, _ -> throw IllegalStateException("timeout") }
+        lateinit var failed: AddExistingFlow
+        failed = AddExistingFlow(client = transport, scope = this)
+
+        failed.load()
+        awaitAddExisting { failed.state.loaded && !failed.state.loading }
+
+        assertEquals("timeout", failed.state.error)
+        assertTrue(failed.state.unreachable)
+
+        val http = AddExistingFakeClient { _, _, _ ->
+            throw BridgeResponseException(500, "model unavailable")
+        }
+        lateinit var reachable: AddExistingFlow
+        reachable = AddExistingFlow(client = http, scope = this)
+
+        reachable.load()
+        awaitAddExisting { reachable.state.loaded && !reachable.state.loading }
+
+        assertEquals("model unavailable", reachable.state.error)
+        assertFalse(reachable.state.unreachable)
+    }
 }

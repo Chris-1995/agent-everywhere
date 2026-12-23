@@ -15,17 +15,20 @@ import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 
 private const val SESSIONS_TITLE = "Sessions"
 private const val NEW_SESSION_TITLE = "New session"
+internal const val ADD_EXISTING_TITLE = "Add Existing"
 private const val REMOVE_TITLE = "Remove from list?"
 
 internal sealed interface SessionSelection {
     data object Create : SessionSelection
+    data object AddExisting : SessionSelection
     data object Retry : SessionSelection
     data class Open(val index: Int) : SessionSelection
     data object Ignore : SessionSelection
 }
 
 // Maps a list index to the row it points at: status rows, the load error with its Retry
-// row and the creation error sit above the New session row, sessions below it.
+// row and the creation error sit above the New session and Add Existing rows, sessions
+// below them.
 internal fun sessionSelection(
     index: Int,
     offlineRowCount: Int,
@@ -34,11 +37,13 @@ internal fun sessionSelection(
 ): SessionSelection {
     val loadErrorRowCount = if (hasLoadErrorRow) 2 else 0
     val newSessionIndex = offlineRowCount + loadErrorRowCount + if (hasErrorRow) 1 else 0
+    val addExistingIndex = newSessionIndex + 1
     return when {
         index < 0 || index < offlineRowCount -> SessionSelection.Ignore
         hasLoadErrorRow && index == offlineRowCount + 1 -> SessionSelection.Retry
         index == newSessionIndex -> SessionSelection.Create
-        index > newSessionIndex -> SessionSelection.Open(index - newSessionIndex - 1)
+        index == addExistingIndex -> SessionSelection.AddExisting
+        index > addExistingIndex -> SessionSelection.Open(index - addExistingIndex - 1)
         else -> SessionSelection.Ignore
     }
 }
@@ -58,6 +63,7 @@ fun buildSessionListTemplate(
     creating: Boolean = false,
     createError: String? = null,
     onCreate: () -> Unit = {},
+    onAddExisting: () -> Unit = {},
     onSelected: (BridgeSession) -> Unit = {},
     onDelete: (BridgeSession) -> Unit = {},
     context: Context? = null,
@@ -86,6 +92,7 @@ fun buildSessionListTemplate(
                     )
                 ) {
                     SessionSelection.Create -> onCreate()
+                    SessionSelection.AddExisting -> onAddExisting()
                     SessionSelection.Retry -> onRetry()
                     else -> Unit
                 }
@@ -94,6 +101,7 @@ fun buildSessionListTemplate(
         topRows.forEach { list.addItem(it) }
         if (showNewSession) {
             list.addItem(newSessionRow())
+            list.addItem(addExistingRow(enabled = !status.offline))
         } else if (topRows.isEmpty()) {
             list.addItem(Row.Builder().setTitle(error ?: "No sessions").build())
         }
@@ -115,6 +123,7 @@ fun buildSessionListTemplate(
                 )
             ) {
                 SessionSelection.Create -> onCreate()
+                SessionSelection.AddExisting -> onAddExisting()
                 SessionSelection.Retry -> onRetry()
                 is SessionSelection.Open -> sessions.getOrNull(selection.index)?.let(onSelected)
                 SessionSelection.Ignore -> Unit
@@ -123,6 +132,7 @@ fun buildSessionListTemplate(
         .apply {
             topRows.forEach { addItem(it) }
             addItem(newSessionRow())
+            addItem(addExistingRow(enabled = !status.offline))
             sessions.forEach { addItem(conversationItem(it, context, onDelete)) }
         }
         .build()
@@ -172,6 +182,12 @@ fun buildDeleteConfirmationTemplate(
 private fun newSessionRow(): Row =
     Row.Builder()
         .setTitle(NEW_SESSION_TITLE)
+        .build()
+
+private fun addExistingRow(enabled: Boolean): Row =
+    Row.Builder()
+        .setTitle(ADD_EXISTING_TITLE)
+        .setEnabled(enabled)
         .build()
 
 private fun conversationItem(

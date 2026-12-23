@@ -5,6 +5,7 @@ import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Reply
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -181,6 +182,41 @@ class CarSessionsStateTest {
             .created(Session("ses_new", ""))
 
         assertEquals(listOf("ses_new"), state.sessions!!.map { it.id })
+    }
+
+    @Test
+    fun addExistingAddsThePickedSessionAndRefreshesAKnownOne() {
+        val loaded = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .loadFailed("timeout", unreachable = true)
+            .loadStarted()
+            .loadFailed("timeout", unreachable = true)
+
+        val added = loaded.withSession(
+            Session(
+                id = "ses_two",
+                title = "Garden plan",
+                messages = listOf(Message("assistant", "Ready", 42)),
+                updated = 42,
+            ),
+        )
+
+        assertEquals(listOf("ses_one", "ses_two"), added.sessions!!.map { it.id })
+        assertFalse(added.unreachable)
+        assertTrue(added.loaded)
+        assertFalse(added.loading)
+        assertNull(added.error)
+
+        val refreshed = added.withSession(
+            Session(
+                id = "ses_one",
+                title = "Nightly run renamed",
+                kind = SessionKind.WORK,
+            ),
+        )
+
+        assertEquals(listOf("ses_one", "ses_two"), refreshed.sessions!!.map { it.id })
+        assertEquals("Nightly run renamed", refreshed.sessions!!.first().title)
+        assertEquals(SessionKind.WORK, refreshed.sessions!!.first().kind)
     }
 
     @Test

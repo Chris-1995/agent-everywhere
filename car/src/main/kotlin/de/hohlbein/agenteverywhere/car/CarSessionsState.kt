@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.lavishPageUrl
 
 // A car session starts on the car channel and the Android Auto head unit; the title stays
 // empty so opencode names it from the conversation.
@@ -67,6 +68,35 @@ data class CarSessionsState(
         creating = false,
         createError = null,
         unreachable = false,
+    )
+
+    /** Adds a session picked via Add Existing or refreshes one already in the local list. */
+    fun withSession(session: Session): CarSessionsState = copy(
+        sessions = sessions.orEmpty().let { list ->
+            if (list.any { it.id == session.id }) {
+                list.map { existing ->
+                    if (existing.id == session.id) {
+                        existing.copy(
+                            title = session.title.ifBlank { existing.title },
+                            kind = session.kind,
+                            page = session.lavishPageUrl() ?: existing.page,
+                            pages = session.pages.ifEmpty { existing.pages },
+                            updated = if (session.updated > 0) session.updated else existing.updated,
+                            messages = session.messages.ifEmpty { existing.messages },
+                        )
+                    } else {
+                        existing
+                    }
+                }
+            } else {
+                list + session
+            }
+        },
+        loading = false,
+        loaded = true,
+        unreachable = false,
+        error = null,
+        createError = null,
     )
 
     fun requestDelete(session: Session): CarSessionsState =

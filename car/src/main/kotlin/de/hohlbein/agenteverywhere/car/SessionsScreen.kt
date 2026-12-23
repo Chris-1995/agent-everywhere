@@ -170,6 +170,46 @@ class SessionsScreen(
         }
     }
 
+    private fun openSession(session: BridgeSession) {
+        if (session.kind == SessionKind.DECISION) {
+            screenManager.push(
+                DecisionScreen(carContext, session, onClosed = ::reload),
+            )
+        } else {
+            screenManager.push(ChatScreen(carContext, session))
+        }
+    }
+
+    private fun openAddExisting() {
+        screenManager.push(
+            AddExistingScreen(
+                carContext = carContext,
+                client = client,
+                onSelected = ::addExisting,
+            ),
+        )
+    }
+
+    private fun addExisting(session: BridgeSession) {
+        listGeneration++
+        state = state.withSession(session)
+        invalidate()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            listMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    val current = entries ?: runCatching { localList.load() }
+                        .getOrDefault(emptyList())
+                    val next = current.withSession(session)
+                    entries = next
+                    runCatching { localList.save(next) }
+                }
+            }
+        }
+        // The picker closes so back from the opened session returns to the session list.
+        screenManager.pop()
+        openSession(session)
+    }
+
     private fun requestDelete(session: BridgeSession) {
         state = state.requestDelete(session)
         invalidate()
@@ -228,15 +268,8 @@ class SessionsScreen(
             creating = state.creating,
             createError = state.createError,
             onCreate = ::create,
-            onSelected = { session ->
-                if (session.kind == SessionKind.DECISION) {
-                    screenManager.push(
-                        DecisionScreen(carContext, session, onClosed = ::reload),
-                    )
-                } else {
-                    screenManager.push(ChatScreen(carContext, session))
-                }
-            },
+            onAddExisting = ::openAddExisting,
+            onSelected = ::openSession,
             onDelete = ::requestDelete,
             context = carContext,
         )
