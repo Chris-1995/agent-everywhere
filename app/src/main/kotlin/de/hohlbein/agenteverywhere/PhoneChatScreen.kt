@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import de.hohlbein.agenteverywhere.car.postAnswerNotification
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.DesignTokens
@@ -111,15 +110,6 @@ fun PhoneChatScreen(
                 listening = speech.listening,
                 enabled = speech.available && !ui.waiting,
                 onClick = speech.onClick,
-            )
-        },
-        onAssistantAnswer = { answer ->
-            postAnswerNotification(
-                context,
-                session.id,
-                session.title,
-                answer,
-                session.kind,
             )
         },
         cache = cache,

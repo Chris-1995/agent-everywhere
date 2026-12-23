@@ -23,6 +23,26 @@ private const val MESSAGES_CHANNEL_ID = "messages"
 
 fun notificationId(sessionId: String): Int = sessionId.hashCode()
 
+/** The session whose chat is on screen right now; answers there stay out of the shade. */
+object VisibleChat {
+    @Volatile
+    private var phoneSessionId: String? = null
+
+    fun opened(sessionId: String) {
+        phoneSessionId = sessionId
+    }
+
+    fun closed(sessionId: String) {
+        if (phoneSessionId == sessionId) phoneSessionId = null
+    }
+
+    fun isOpen(sessionId: String): Boolean = phoneSessionId == sessionId
+}
+
+fun cancelAnswerNotification(context: Context, sessionId: String) {
+    NotificationManagerCompat.from(context).cancel(notificationId(sessionId))
+}
+
 fun replyRemoteInput(): RemoteInput =
     RemoteInput.Builder(REPLY_RESULT_KEY)
         .setLabel("Reply")
@@ -131,6 +151,8 @@ fun buildAnswerNotification(
         .setSmallIcon(R.drawable.ic_notification)
         .setStyle(style)
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+        // Show the answer text on the lock screen instead of "contents hidden".
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         .addAction(replyAction(context, sessionId, title, kind))
         .addAction(markReadAction(context, sessionId))
         .setAutoCancel(true)
@@ -147,6 +169,8 @@ fun postAnswerNotification(
     answer: Message,
     kind: SessionKind? = null,
 ) {
+    // The chat is on screen: its answer is already there, and a card would only repeat it.
+    if (VisibleChat.isOpen(sessionId)) return
     val manager = NotificationManagerCompat.from(context)
     if (!manager.areNotificationsEnabled()) return
     manager.notify(

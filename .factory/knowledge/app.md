@@ -544,14 +544,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `hide_error_dialogs 1` and broadcasts `CLOSE_SYSTEM_DIALOGS` to clear the boot-time
   launcher ANR dialog. The IME's own paste gesture stays a manual emulator/phone check in
   `docs/testing.md`.
-- Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
-  shared car helper with the session kind; tapping it launches `MainActivity` with
-  `session_id`, `session_title` and `session_kind`, which opens
-  `PhoneApp(initialSession = ...)` directly in the chat or decision screen, and
-  `onNewIntent` updates an already running activity. A `session_id` without kind opens
-  through `PhoneApp` as a decision session, so it is added to the local list like any
-  other open. Notification replies use the same `NotificationReplyService` and
-  `sendReply` path as the car, and mark-as-read cancels the notification.
+- Phone notifications (#52, #200): the answer card is the shared car notification
+  (`postAnswerNotification`): `MessagingStyle` with the full answer as plain text and
+  the session title, reply (`RemoteInput`) and mark-as-read actions, and
+  `VISIBILITY_PUBLIC` so the text stays readable on the lock screen. One notification
+  id per session, so a second answer updates the same card instead of stacking; every
+  answer re-alerts (no `FLAG_ONLY_ALERT_ONCE`) on the high-importance `messages`
+  channel. Tapping it launches `MainActivity` with `session_id`, `session_title` and
+  `session_kind`, which opens `PhoneApp(initialSession = ...)` directly in the chat or
+  decision screen, and `onNewIntent` updates an already running activity. A
+  `session_id` without kind opens through `PhoneApp` as a decision session, so it is
+  added to the local list like any other open. Notification replies use the same
+  `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
+  the notification. `VisibleChat` (car `CarNotifications.kt`) holds the resumed chat
+  session: `postAnswerNotification` skips it, and `SessionPresence` in `PhoneApp`
+  cancels the card when a session opens (chat or decision) and clears the gate on
+  pause; `MainActivity.applyIntent` cancels on a session intent too. The phone chat no
+  longer posts a card for its own answers.
 - Phone local removal (#83, #113, #116): the pull-to-refresh overlay indicator is
   disabled (#71) and reloads show the content `Reloading sessions` row. Each row overflow
   opens `Remove from list` (test tag `session_remove_<id>`); confirming

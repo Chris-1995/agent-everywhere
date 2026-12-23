@@ -88,6 +88,7 @@ fun PhoneApp(
         active
     }
     if (session != null) {
+        SessionPresence(session.id)
         val backToList = {
             openSession = null
             flow.load()

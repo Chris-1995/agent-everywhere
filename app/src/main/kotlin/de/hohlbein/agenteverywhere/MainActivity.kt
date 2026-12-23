@@ -21,6 +21,7 @@ import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_ID
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_KIND
 import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_TITLE
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
+import de.hohlbein.agenteverywhere.car.cancelAnswerNotification
 import de.hohlbein.agenteverywhere.car.ensureMessageChannel
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
@@ -93,6 +94,9 @@ class MainActivity : ComponentActivity() {
 
     private fun applyIntent(intent: Intent) {
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
+        // The session is being opened, so its answer card is read; the screen keeps it
+        // quiet while it stays resumed (SessionPresence).
+        cancelAnswerNotification(this, sessionId)
         // Older decision links carry only the id; route them through PhoneApp so the
         // session is added to the device-local list like any other open.
         val kind = intent.getStringExtra(EXTRA_SESSION_KIND) ?: SessionKind.DECISION.wire
