@@ -101,8 +101,11 @@ Unlike `/say` it takes a raw body, not JSON:
 - `audio/l16` (also `audio/pcm`, `application/octet-stream`): raw 16 kHz mono signed
   16-bit little-endian PCM.
 - `audio/wav`: a WAV file with the same format (16 kHz, mono, 16-bit).
-- `multipart/form-data` with one audio part (content type `audio/*` or a file name
-  ending in `.wav`, `.pcm`, `.raw` or `.l16`).
+- `multipart/form-data` with one audio part: content type `audio/wav`, `audio/x-wav`,
+  `audio/wave`, `audio/l16`, `audio/pcm` or `application/octet-stream`, or a file name
+  ending in `.wav`, `.pcm`, `.raw` or `.l16`. Other audio types (for example
+  `audio/mpeg`) are rejected with 400: the bridge cannot decode them and would send
+  noise to the model.
 
 ```bash
 curl -X POST localhost:8787/sessions/<id>/audio \

@@ -3962,6 +3962,25 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(seen, [pcm])
 
+    def test_audio_route_rejects_multipart_mp3(self):
+        # An MP3 part must be refused, not wrapped as PCM: the model would
+        # transcribe noise and start a turn with hallucinated text.
+        boundary = "ae-boundary"
+        body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="voice.mp3"\r\n'
+            "Content-Type: audio/mpeg\r\n\r\n"
+        ).encode() + b"ID3-not-pcm" + f"\r\n--{boundary}--\r\n".encode()
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm") as transcribe:
+            code, reply = self._post_raw(
+                "/sessions/ses_x/audio", body,
+                f"multipart/form-data; boundary={boundary}")
+
+        self.assertEqual(code, 400)
+        self.assertIn("unsupported audio type", reply["error"])
+        transcribe.assert_not_called()
+
     def test_audio_route_rejects_oversize_body(self):
         # 16 MB is past the socket buffers on both sides, so the client cannot
         # finish writing before it reads the answer: a 413 proves the handler

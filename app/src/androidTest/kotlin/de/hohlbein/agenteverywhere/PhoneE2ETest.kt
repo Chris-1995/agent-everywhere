@@ -444,9 +444,7 @@ class PhoneE2ETest {
         waitForTag("chat_input")
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What changed last night?")
-        waitUntilTagEnabled("chat_send")
-        onNodeWithTag("chat_send").performClick()
-        waitForText("Denkt nach…")
+        sendMessage()
 
         server.partialAnswer = partialOne
         waitForText(partialOne)
@@ -1580,9 +1578,9 @@ class PhoneE2ETest {
             "error=${hasTag("add_existing_error")} search='$query'"
     }
 
-    private fun waitForText(text: String) {
+    private fun waitForText(text: String, timeout: Long = 15_000) {
         try {
-            compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+            compose.waitUntil(timeoutMillis = timeout) { hasText(text) }
         } catch (error: Throwable) {
             val tree = runCatching {
                 compose.onRoot().printToString(maxDepth = 30)
@@ -1635,6 +1633,23 @@ class PhoneE2ETest {
             nodes.isNotEmpty() &&
                 SemanticsProperties.TextSelectionRange in nodes.first().config &&
                 nodes.first().config[SemanticsProperties.TextSelectionRange] == expected
+        }
+    }
+
+    // Taps Send and waits for the thinking row. The emulator can lose the touch while
+    // the IME window is still animating in (run 51433250121: the IME inset animation was
+    // force-finished 5 and 10 s after the composer opened and the click never reached the
+    // button - the input text stayed, Send stayed enabled, no turn started). One bounded
+    // wait and one retry ride that out; a second miss is a real failure.
+    private fun sendMessage() {
+        waitUntilTagEnabled("chat_send")
+        onNodeWithTag("chat_send").performClick()
+        try {
+            waitForText("Denkt nach…", timeout = 5_000)
+        } catch (_: ComposeTimeoutException) {
+            Log.i("E2E", "Send touch was lost, clicking once more")
+            onNodeWithTag("chat_send").performClick()
+            waitForText("Denkt nach…")
         }
     }
 

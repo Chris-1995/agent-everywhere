@@ -2662,6 +2662,34 @@ def pcm_chunks(pcm: bytes) -> list[bytes]:
     return [pcm[start:start + step] for start in range(0, len(pcm), step)]
 
 
+# What the bridge can read: WAV or raw 16 kHz mono s16le PCM.
+_AUDIO_TYPES = {
+    "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
+    "audio/l16": "pcm", "audio/pcm": "pcm", "application/octet-stream": "pcm",
+}
+_AUDIO_SUFFIXES = ((".wav", "wav"), (".pcm", "pcm"), (".raw", "pcm"), (".l16", "pcm"))
+
+
+def _audio_kind(content_type: str, filename: str = "") -> str | None:
+    """wav or pcm for an accepted upload, None for a non-audio part.
+
+    Raises ValueError for an audio part in a format the bridge cannot read
+    (for example MP3): wrapping it as PCM would send noise to the model.
+    """
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    name = (filename or "").lower()
+    for suffix, kind in _AUDIO_SUFFIXES:
+        if name.endswith(suffix):
+            return kind
+    if ctype in _AUDIO_TYPES:
+        return _AUDIO_TYPES[ctype]
+    if ctype.startswith("audio/"):
+        raise ValueError(
+            f"unsupported audio type {ctype}: send audio/l16, audio/wav "
+            "or multipart/form-data")
+    return None
+
+
 def _audio_payload(body: bytes, content_type: str) -> tuple[str, bytes]:
     """(kind, bytes) of a raw PCM or WAV upload; multipart is unwrapped."""
     ctype = (content_type or "").split(";")[0].strip().lower()
@@ -2670,21 +2698,16 @@ def _audio_payload(body: bytes, content_type: str) -> tuple[str, bytes]:
             b"Content-Type: " + content_type.encode("utf-8", "replace")
             + b"\r\n\r\n" + body)
         for part in message.walk():
-            name = (part.get_filename() or "").lower()
-            ptype = part.get_content_type()
-            if not (ptype.startswith("audio/")
-                    or name.endswith((".wav", ".pcm", ".raw", ".l16"))):
+            kind = _audio_kind(part.get_content_type(), part.get_filename() or "")
+            if kind is None:
                 continue
             payload = part.get_payload(decode=True)
             if payload:
-                wav = (ptype in ("audio/wav", "audio/x-wav", "audio/wave")
-                       or name.endswith(".wav"))
-                return ("wav" if wav else "pcm"), payload
+                return kind, payload
         raise ValueError("multipart body has no audio part")
-    if ctype in ("audio/wav", "audio/x-wav", "audio/wave"):
-        return "wav", body
-    if ctype in ("audio/l16", "audio/pcm", "application/octet-stream"):
-        return "pcm", body
+    kind = _audio_kind(ctype)
+    if kind is not None:
+        return kind, body
     raise ValueError(
         f"unsupported audio type {ctype or '(none)'}: send audio/l16, audio/wav "
         "or multipart/form-data")
