@@ -23,7 +23,8 @@ internal const val MODEL_PICKER_NO_RESULTS = "No models found"
 internal const val MODEL_PICKER_SWITCHING = "Switching model…"
 internal const val MODEL_PICKER_RETRY_HINT = "Tap to retry"
 internal const val MODEL_PICKER_MORE = "More models — search to narrow"
-internal const val MODEL_PICKER_MAX_ITEMS = 100
+// The car host drops list items past the sixth row.
+internal const val MODEL_PICKER_MAX_ITEMS = 6
 
 private sealed interface ModelEntry {
     data class Section(val label: String) : ModelEntry
@@ -49,8 +50,12 @@ private fun modelEntries(state: ModelPickerState, query: String): List<ModelEntr
     if (recent.isNotEmpty()) {
         entries += ModelEntry.Section(MODEL_PICKER_RECENT_SECTION)
         recent.forEach { entry ->
-            entries += modelChoices(
+            val variant = entry.ref.variant
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it != DEFAULT_MODEL_VARIANT }
+            entries += ModelEntry.Choice(
                 entry.model,
+                variant = variant,
                 providerLabel = modelProviderLabel(entry.model.providerID),
             )
         }

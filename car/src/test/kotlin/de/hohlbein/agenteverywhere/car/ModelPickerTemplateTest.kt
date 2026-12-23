@@ -55,7 +55,7 @@ private fun rows(template: SearchTemplate): List<Row> =
 
 class ModelPickerTemplateTest {
     @Test
-    fun buildsVoiceSearchTemplateWithRecentProviderGroupsAndVariants() {
+    fun buildsVoiceSearchTemplateWithRecentsProviderGroupAndSearchRow() {
         val template = buildModelPickerTemplate(loadedState())
 
         assertFalse(template.isShowKeyboardByDefault)
@@ -63,30 +63,51 @@ class ModelPickerTemplateTest {
         assertNotNull(template.searchCallbackDelegate)
         val rowList = rows(template)
         val titles = rowList.map { it.title.toString() }
-        val recentIndex = titles.indexOf(MODEL_PICKER_RECENT_SECTION)
-        val anthropicIndex = titles.indexOf("Anthropic")
-        val openCodeGoIndex = titles.indexOf("OpenCode Go")
-        val openCodeFreeIndex = titles.indexOf("OpenCode Free")
-        assertTrue(recentIndex >= 0)
-        assertTrue(anthropicIndex > recentIndex)
-        assertTrue(openCodeGoIndex > anthropicIndex)
-        assertTrue(openCodeFreeIndex > openCodeGoIndex)
-        assertTrue(titles.contains("Claude Sonnet"))
-        assertTrue(titles.contains("GLM-5.3 Fast"))
-        assertTrue(titles.contains("Savant Free"))
-        assertTrue(titles.contains("Claude Sonnet · Low"))
+        assertEquals(MODEL_PICKER_MAX_ITEMS, rowList.size)
+        assertEquals(MODEL_PICKER_RECENT_SECTION, titles[0])
         assertTrue(titles.contains("GLM-5.3 Fast · High"))
+        assertTrue(titles.contains("Claude Sonnet · High"))
+        assertTrue(titles.indexOf("Anthropic") > titles.indexOf(MODEL_PICKER_RECENT_SECTION))
+        assertTrue(titles.contains("Claude Sonnet"))
+        assertEquals(MODEL_PICKER_MORE, titles.last())
         assertFalse(titles.any { it.contains("Disabled") })
+        assertFalse(titles.any { it.contains("Savant Free") })
 
-        val currentModel = rowList.first { it.title.toString() == "GLM-5.3 Fast" }
-        assertEquals("Current · OpenCode Go", currentModel.texts.single().toString())
-        val currentVariant = rowList.first { it.title.toString() == "GLM-5.3 Fast · High" }
-        assertEquals(MODEL_PICKER_CURRENT, currentVariant.texts.single().toString())
-        val otherVariant = rowList.first { it.title.toString() == "GLM-5.3 Fast · Low" }
-        assertTrue(otherVariant.texts.isEmpty())
-        assertNotNull(otherVariant.onClickDelegate)
-        assertNotNull(currentModel.onClickDelegate)
+        val currentModel = rowList.first { it.title.toString() == "GLM-5.3 Fast · High" }
+        assertEquals(MODEL_PICKER_CURRENT, currentModel.texts.single().toString())
+        val recentRow = rowList.first { it.title.toString() == "Claude Sonnet · High" }
+        assertNotNull(recentRow.onClickDelegate)
         assertNull(rowList.first { it.title.toString() == MODEL_PICKER_RECENT_SECTION }.onClickDelegate)
+    }
+
+    @Test
+    fun recentRowSelectsTheStoredVariant() {
+        var picked: Pair<String, String?>? = null
+        val template = buildModelPickerTemplate(
+            loadedState(),
+            onSelect = { model, variant -> picked = model.id to variant },
+        )
+
+        val recentRow = rows(template).first { it.title.toString() == "Claude Sonnet · High" }
+        recentRow.onClickDelegate!!.onClick()
+
+        assertEquals("claude-sonnet" to "high", picked)
+    }
+
+    @Test
+    fun queryShowsProviderGroupsAndVariantsWithinTheRowBudget() {
+        val template = buildModelPickerTemplate(loadedState(), query = "sonnet")
+        val rowList = rows(template)
+        val titles = rowList.map { it.title.toString() }
+
+        assertTrue(titles.contains("Claude Sonnet"))
+        assertTrue(titles.contains("Claude Sonnet · Low"))
+        assertTrue(titles.contains("Claude Sonnet · High"))
+        assertTrue(titles.contains("Anthropic"))
+        assertTrue(titles.contains(MODEL_PICKER_RECENT_SECTION))
+        assertFalse(titles.any { it.contains("GLM-5.3 Fast") })
+        assertFalse(titles.any { it.contains("Savant Free") })
+        assertEquals(MODEL_PICKER_MAX_ITEMS, rowList.size)
     }
 
     @Test

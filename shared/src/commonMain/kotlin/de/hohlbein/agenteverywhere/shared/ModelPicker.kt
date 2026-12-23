@@ -162,6 +162,8 @@ class ModelPickerFlow(
     )
         private set
     private var loadInFlight = false
+    // Bumped by every switch so a model load that started earlier cannot overwrite it.
+    private var changeEpoch = 0
     private val listeners = mutableListOf(onChange)
 
     fun addOnChangeListener(listener: () -> Unit) {
@@ -180,6 +182,7 @@ class ModelPickerFlow(
     fun load() {
         if (loadInFlight) return
         loadInFlight = true
+        val startEpoch = changeEpoch
         val previous = state
         update(previous.copy(loading = true, error = null, unreachable = false))
         scope.launch {
@@ -204,8 +207,9 @@ class ModelPickerFlow(
             }
             val latest = state
             loadInFlight = false
+            val loadedCurrent = currentResult.getOrNull() ?: latest.current
             update(latest.copy(
-                current = currentResult.getOrNull() ?: latest.current,
+                current = if (changeEpoch == startEpoch) loadedCurrent else latest.current,
                 models = modelsResult.getOrNull() ?: latest.models,
                 loading = false,
                 error = error,
@@ -225,6 +229,7 @@ class ModelPickerFlow(
             providerID = model.providerID,
             variant = normalizedModelVariant(variant),
         )
+        changeEpoch++
         update(state.copy(switching = ref, switchError = null))
         scope.launch {
             val result = withContext(ioDispatcher) {
@@ -232,6 +237,7 @@ class ModelPickerFlow(
             }
             result.fold(
                 onSuccess = { switched ->
+                    changeEpoch++
                     val nextRecent = withRecentModel(state.recent, switched)
                     runCatching { recents.save(nextRecent) }
                     update(state.copy(

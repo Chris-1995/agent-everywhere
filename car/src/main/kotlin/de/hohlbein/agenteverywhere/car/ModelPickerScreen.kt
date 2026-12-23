@@ -24,6 +24,7 @@ class ModelPickerScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var query = ""
+    private var destroyed = false
     private val changeListener: () -> Unit = { invalidate() }
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
@@ -45,6 +46,7 @@ class ModelPickerScreen(
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 if (event == Lifecycle.Event.ON_DESTROY) {
+                    destroyed = true
                     vpn.stop()
                     flow.removeOnChangeListener(changeListener)
                     scope.cancel()
@@ -57,6 +59,7 @@ class ModelPickerScreen(
 
     private fun select(model: ModelInfo, variant: String?) {
         flow.select(model, variant) { switched ->
+            if (destroyed) return@select
             if (switched) screenManager.pop() else invalidate()
         }
     }

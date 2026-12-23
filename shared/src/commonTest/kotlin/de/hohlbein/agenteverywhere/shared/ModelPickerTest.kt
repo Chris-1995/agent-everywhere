@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -203,6 +204,35 @@ class ModelPickerTest {
         assertEquals(catalog, flow.state.models)
         assertNull(flow.state.error)
         assertFalse(flow.state.unreachable)
+    }
+
+    @Test
+    fun staleLoadDoesNotOverwriteASwitchThatStartedAfterIt() = runBlocking {
+        val sessionModelStarted = CompletableDeferred<Unit>()
+        val releaseSessionModel = CompletableDeferred<Unit>()
+        val client = ModelFlowFakeClient(
+            sessionModelResult = {
+                sessionModelStarted.complete(Unit)
+                runBlocking { releaseSessionModel.await() }
+                ModelRef("glm-5.3-fast", "opencode-go", "high")
+            },
+        )
+        val flow = ModelPickerFlow(client, "ses_one", this)
+        flow.load()
+        sessionModelStarted.await()
+
+        val chosen = catalog.first { it.id == "claude-sonnet" }
+        var completed: Boolean? = null
+        flow.select(chosen, "high") { completed = it }
+        awaitModelUntil { completed != null }
+        releaseSessionModel.complete(Unit)
+        awaitModelUntil { !flow.state.loading }
+
+        assertEquals(true, completed)
+        assertEquals(
+            ModelRef("claude-sonnet", "anthropic", "high"),
+            flow.state.current,
+        )
     }
 
     @Test
