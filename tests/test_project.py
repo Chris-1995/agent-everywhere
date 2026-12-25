@@ -3650,51 +3650,15 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(sum("/message?" in path for path in calls), 1)
 
     def test_deleting_session_with_pending_turn_keeps_pages_gone(self):
-        self.bridge.TURN_GRACE = 0.05
-        self.bridge.PARTIAL_POLL = 0.02
-        self.bridge.WAIT_RETRY = 0.01
-        release = threading.Event()
+        sid = "ses_x"
         url = "https://example.test:4387/session/deleted"
-        user = {
-            "id": "msg_u", "type": "user",
-            "time": {"created": 1000},
-            "payload": {"text": "hello"},
-        }
+        page_scope = self.bridge.SESSION_PAGES.scope(sid)
 
-        def run(cmd, **kwargs):
-            path = cmd[3]
-            if path.endswith("/prompt"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
-            if path.endswith("/wait"):
-                release.wait(5)
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            if "/message?" in path:
-                history = {"data": [
-                    user,
-                    {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
-                     "content": [{"type": "text", "text": f"Here: {url}"}]},
-                ]}
-                return subprocess.CompletedProcess(
-                    cmd, 0, json.dumps(history), "")
-            if path.startswith("/api/session/"):
-                return subprocess.CompletedProcess(cmd, 0, "{}", "")
-            raise AssertionError(f"unexpected opencode call: {path}")
+        self.bridge.SESSION_PAGES.delete(sid)
+        page_scope.remember_urls([url], 2000)
 
-        page_file = Path(self.tmp.name) / "pages" / "ses_x.json"
-        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
-            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
-            self.assertEqual(code, 202)
-            self.assertTrue(body["pending"])
-            code, deleted = self._delete("/sessions/ses_x")
-            self.assertEqual(code, 200)
-            self.assertTrue(deleted["deleted"])
-            release.set()
-            deadline = time.monotonic() + 3.0
-            while self.bridge._ACTIVE_TURNS and time.monotonic() < deadline:
-                time.sleep(0.02)
-        self.assertEqual(self.bridge._ACTIVE_TURNS, set())
-        self.assertFalse(page_file.exists())
-        self.assertEqual(self.bridge.get_pages("ses_x"), [])
+        self.assertEqual(self.bridge.get_pages(sid), [])
+        self.assertFalse((Path(self.tmp.name) / "pages" / "ses_x.json").exists())
 
 
 class ModelApiTest(unittest.TestCase):

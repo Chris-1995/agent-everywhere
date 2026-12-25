@@ -72,9 +72,6 @@ _TITLE_STATE: dict[str, dict] = {}
 # preview after a say, decision or delete landed.
 _HISTORY_CACHE_GEN: dict[str, int] = {}
 _HISTORY_CACHE_LOCK = threading.Lock()
-# Bumped when a session's page file is deleted, so an in-flight history fetch
-# cannot write the file back after the delete.
-_PAGE_GEN: dict[str, int] = {}
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
@@ -692,7 +689,7 @@ def _recent_turns(sid: str, limit: int = 50):
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
-    generation = _page_generation(sid)
+    page_scope = SESSION_PAGES.scope(sid)
     while True:
         status, response = session_history(sid, raw_limit, latest=True)
         if status != 200 or not isinstance(response, dict):
@@ -706,7 +703,7 @@ def _recent_turns(sid: str, limit: int = 50):
             while messages and messages[0].get("role") == "assistant":
                 messages.pop(0)
         if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
-            remember_page_entries(sid, pages_from_messages(messages), generation)
+            page_scope.remember(pages_from_messages(messages))
             return 200, response, messages, not truncated
         raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
 
@@ -745,7 +742,7 @@ def history_page(sid: str, limit: int = 50, before: str | None = None):
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
-    generation = _page_generation(sid)
+    page_scope = SESSION_PAGES.scope(sid)
     cursor = before or None
     raw: list = []
     seen_ids: set[str] = set()
@@ -780,7 +777,7 @@ def history_page(sid: str, limit: int = 50, before: str | None = None):
             cursor = next_cursor
             continue
         break
-    remember_page_entries(sid, pages_from_messages(turns), generation)
+    page_scope.remember(pages_from_messages(turns))
     return 200, {"messages": turns, "next": next_cursor,
                  "has_more": next_cursor is not None}
 
@@ -869,13 +866,13 @@ def _find_history_end(raw: list, after: str, truncated: bool,
 
 
 def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
-    generation = _page_generation(sid)
+    page_scope = SESSION_PAGES.scope(sid)
     status, response = session_history(sid, limit, latest=True)
     if status != 200:
         return status, response, None
     raw = response.get("data") if isinstance(response, dict) else []
     raw = raw if isinstance(raw, list) else []
-    remember_page_entries(sid, pages_from_messages(chat_turns(raw)), generation)
+    page_scope.remember(pages_from_messages(chat_turns(raw)))
     return 200, response, raw
 
 
@@ -1215,19 +1212,6 @@ def _page_path(sid: str) -> Path:
     return PAGES / f"{_safe_sid(sid)}.json"
 
 
-def get_pages(sid: str) -> list[dict]:
-    path = _page_path(sid)
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(data, list):
-        return []
-    return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
-
-
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -1272,58 +1256,115 @@ def _merge_pages(stored, entries) -> list[dict]:
     ]
 
 
-def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
-    url = url.strip()
-    with _session_lock(sid, "page"):
-        pages = get_pages(sid)
-        existing = next((p for p in pages if p.get("url") == url), None)
-        if title is None:
-            title = existing.get("title", "") if existing else ""
-        pages = [p for p in pages if p.get("url") != url]
-        entry = {"url": url, "title": title, "updated": _now_ms()}
-        pages.append(entry)
-        _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
-    return entry, pages
+class _PageScope:
+    def __init__(self, pages: "SessionPages", sid: str, generation: int):
+        self._pages = pages
+        self._sid = sid
+        self._generation = generation
+
+    def remember(self, entries) -> None:
+        self._pages._remember(self._sid, entries, self._generation)
+
+    def remember_urls(self, urls: list[str], timestamp=None) -> None:
+        if not urls:
+            return
+        updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
+        self.remember([{"url": url, "updated": updated} for url in urls])
 
 
-def _page_generation(sid: str) -> int:
-    with _HISTORY_CACHE_LOCK:
-        return _PAGE_GEN.get(sid, 0)
+class SessionPages:
+    """Owns page files, the delete generation and the page lock.
 
+    Callers capture a scope before a long operation and remember through it;
+    a delete invalidates scopes so an in-flight operation cannot recreate the
+    file after the session is gone.
+    """
 
-def _delete_pages(sid: str) -> None:
-    """Remove a session's page file and invalidate in-flight history writes."""
-    with _session_lock(sid, "page"):
-        with _HISTORY_CACHE_LOCK:
-            _PAGE_GEN[sid] = _PAGE_GEN.get(sid, 0) + 1
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._generations: dict[str, int] = {}
+
+    def _generation(self, sid: str) -> int:
+        with self._lock:
+            return self._generations.get(sid, 0)
+
+    def scope(self, sid: str) -> _PageScope:
+        return _PageScope(self, sid, self._generation(sid))
+
+    def pages(self, sid: str) -> list[dict]:
+        with _session_lock(sid, "page"):
+            return self._read(sid)
+
+    def _read(self, sid: str) -> list[dict]:
+        path = _page_path(sid)
+        if not path.exists():
+            return []
         try:
-            _page_path(sid).unlink(missing_ok=True)
-        except OSError:
-            pass
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
 
-
-def remember_page_entries(sid: str, entries, generation: int | None = None) -> None:
-    """Keep Lavish URLs found in messages without overwriting stored titles."""
-    if not entries:
-        return
-    with _session_lock(sid, "page"):
-        if generation is not None:
-            with _HISTORY_CACHE_LOCK:
-                if _PAGE_GEN.get(sid, 0) != generation:
-                    return
-        stored = get_pages(sid)
-        pages = _merge_pages(stored, entries)
-        if pages != stored:
+    def add(self, sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
+        url = url.strip()
+        with _session_lock(sid, "page"):
+            pages = self._read(sid)
+            existing = next((p for p in pages if p.get("url") == url), None)
+            if title is None:
+                title = existing.get("title", "") if existing else ""
+            pages = [p for p in pages if p.get("url") != url]
+            entry = {"url": url, "title": title, "updated": _now_ms()}
+            pages.append(entry)
             _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+        return entry, pages
+
+    def remember(self, sid: str, entries) -> None:
+        """Remember entries now; in-flight callers should capture scope() first."""
+        self.scope(sid).remember(entries)
+
+    def delete(self, sid: str) -> None:
+        """Remove a session's page file and invalidate in-flight scopes."""
+        with _session_lock(sid, "page"):
+            with self._lock:
+                self._generations[sid] = self._generations.get(sid, 0) + 1
+            try:
+                _page_path(sid).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _remember(self, sid: str, entries, generation: int) -> None:
+        if not entries:
+            return
+        with _session_lock(sid, "page"):
+            with self._lock:
+                if self._generations.get(sid, 0) != generation:
+                    return
+            stored = self._read(sid)
+            pages = _merge_pages(stored, entries)
+            if pages != stored:
+                _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
 
 
-def remember_pages(sid: str, urls: list[str], timestamp=None,
-                   generation: int | None = None) -> None:
-    if not urls:
-        return
-    updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
-    remember_page_entries(sid, [{"url": url, "updated": updated} for url in urls],
-                          generation)
+SESSION_PAGES = SessionPages()
+
+
+def get_pages(sid: str) -> list[dict]:
+    return SESSION_PAGES.pages(sid)
+
+
+def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
+    return SESSION_PAGES.add(sid, url, title)
+
+
+def remember_page_entries(sid: str, entries) -> None:
+    """Keep Lavish URLs found in messages without overwriting stored titles."""
+    SESSION_PAGES.scope(sid).remember(entries)
+
+
+def remember_pages(sid: str, urls: list[str], timestamp=None) -> None:
+    SESSION_PAGES.scope(sid).remember_urls(urls, timestamp)
 
 
 def pages_from_messages(messages) -> list[dict]:
@@ -2491,11 +2532,11 @@ def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
 def _monitor_turn(sid: str, turn_id: str, user_time,
                   user_id: str | None = None,
                   done: threading.Event | None = None,
-                  generation: int | None = None) -> None:
+                  page_scope: _PageScope | None = None) -> None:
     """Wait for the turn in the background, polling its partial text meanwhile."""
     key = (sid, turn_id)
-    if generation is None:
-        generation = _page_generation(sid)
+    if page_scope is None:
+        page_scope = SESSION_PAGES.scope(sid)
     stop_partial = threading.Event()
 
     def poll_partial() -> None:
@@ -2553,8 +2594,7 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
                         time=answer_time or 0, error=None, partial="",
                         activity=None):
             # Only record pages while the turn (and its session file) still exists.
-            remember_pages(sid, extract_lavish_urls(answer), answer_time,
-                           generation)
+            page_scope.remember_urls(extract_lavish_urls(answer), answer_time)
     except Exception as exc:
         stop_partial.set()
         _update_turn(sid, turn_id, state="failed",
@@ -2570,19 +2610,19 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
 
 def start_turn_monitor(sid: str, turn: dict,
                        done: threading.Event | None = None,
-                       generation: int | None = None) -> None:
+                       page_scope: _PageScope | None = None) -> None:
     key = (sid, turn["id"])
     with _ACTIVE_LOCK:
         if key in _ACTIVE_TURNS:
             return
         _ACTIVE_TURNS.add(key)
-    if generation is None:
-        generation = _page_generation(sid)
+    if page_scope is None:
+        page_scope = SESSION_PAGES.scope(sid)
     user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
     user_id = turn.get("user_id") if isinstance(turn.get("user_id"), str) else None
     thread = threading.Thread(
         target=_monitor_turn,
-        args=(sid, turn["id"], user.get("time"), user_id, done, generation),
+        args=(sid, turn["id"], user.get("time"), user_id, done, page_scope),
         daemon=True,
     )
     thread.start()
@@ -2848,7 +2888,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "a turn is already running in this session",
                 })
             try:
-                page_generation = _page_generation(sid)
+                page_scope = SESSION_PAGES.scope(sid)
                 pending = get_turn(sid)
                 if pending and pending.get("state") == "pending":
                     return self._send(409, {
@@ -2880,8 +2920,7 @@ class Handler(BaseHTTPRequestHandler):
                 user_page = message_page(user_body["text"])
                 if user_page:
                     user_body["page"] = user_page
-                remember_pages(sid, extract_lavish_urls(user_body["text"]), user_time,
-                               page_generation)
+                page_scope.remember_urls(extract_lavish_urls(user_body["text"]), user_time)
                 turn = {
                     "id": uuid.uuid4().hex,
                     "state": "pending",
@@ -2891,7 +2930,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 set_turn(sid, turn)
                 done = threading.Event()
-                start_turn_monitor(sid, turn, done, page_generation)
+                start_turn_monitor(sid, turn, done, page_scope)
                 done.wait(TURN_GRACE)
                 current = get_turn(sid)
                 return self._send_turn(
@@ -3017,7 +3056,7 @@ class Handler(BaseHTTPRequestHandler):
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            _delete_pages(parts[1])
+            SESSION_PAGES.delete(parts[1])
             return self._send(200 if status < 400 else status, {"deleted": status < 400})
         return self._send(404, {"error": "unknown path"})
 
