@@ -802,7 +802,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `shared/src/androidMain`); the car `SessionsScreen` uses it only when debuggable and
   release keeps `DEFAULT_BRIDGE_URL`. The job points it at `http://127.0.0.1:8765`,
   sets `ae_debug_vpn_connected=1` so the no-VPN emulator shows connected status and
-  enables Add Existing,
+  enables Add Existing (`VpnWatcher.connected` and `isVpnConnected` both go through
+  `debugVpnConnected(context)`, which reads `ae_debug_vpn_connected` via the
+  `debugSettingReader` test seam; `VpnWatcherTest` covers connected and offline),
   starts `.github/scripts/car-fake-bridge.py` on the host and uses `adb reverse
   tcp:8765 tcp:8765`. The APKMirror download is third-party and not cached in the repo;
   the Android Auto version is pinned; onboarding terms are accepted only on the

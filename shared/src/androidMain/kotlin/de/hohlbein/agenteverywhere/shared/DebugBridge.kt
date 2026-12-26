@@ -26,13 +26,18 @@ fun debugBridgeUrl(context: Context): String? {
  */
 const val DEBUG_VPN_CONNECTED_SETTING = "ae_debug_vpn_connected"
 
+// Test seam: the JVM unit test cannot reach the stub Settings.Global implementation.
+internal var debugSettingReader: (Context, String) -> String? = { context, name ->
+    Settings.Global.getString(context.contentResolver, name)
+}
+
 fun debugVpnConnected(context: Context): Boolean? {
     val debuggable = runCatching {
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     }.getOrDefault(false)
     if (!debuggable) return null
     val value = runCatching {
-        Settings.Global.getString(context.contentResolver, DEBUG_VPN_CONNECTED_SETTING)
+        debugSettingReader(context, DEBUG_VPN_CONNECTED_SETTING)
     }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return value == "1" || value.equals("true", ignoreCase = true)
 }
