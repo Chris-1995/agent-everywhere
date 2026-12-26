@@ -115,6 +115,55 @@ class ChatStateTest {
     }
 
     @Test
+    fun notifiesListenersWhenReloadRecoversFromOffline() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { throw IllegalStateException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one")
+        var changes = 0
+        val listener: () -> Unit = { changes++ }
+        state.addOnChangeListener(listener)
+
+        state.load()
+        assertTrue(changes > 0)
+        assertEquals("Bridge down", state.error)
+
+        client.historyResult = { listOf(Message("user", "Back online", 1)) }
+        val beforeReload = changes
+        state.load()
+        assertTrue(changes > beforeReload)
+        assertNull(state.error)
+        assertEquals(listOf("Back online"), state.messages!!.map { it.text })
+
+        state.removeOnChangeListener(listener)
+        val beforeRemoved = changes
+        state.load()
+        assertEquals(beforeRemoved, changes)
+    }
+
+    @Test
+    fun notifiesListenersWhenLoadOlderStartsAndFinishes() = runBlocking {
+        val two = Message("user", "Two", 2)
+        val older = Message("user", "One", 1)
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(two) },
+            historyPageResult = { HistoryPage(listOf(older), next = null, hasMore = false) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+        var changes = 0
+        var loadingSeenByListener = false
+        state.addOnChangeListener { changes++ }
+        state.addOnChangeListener { if (state.loadingOlder) loadingSeenByListener = true }
+
+        assertTrue(state.loadOlder())
+
+        assertTrue(loadingSeenByListener)
+        assertTrue(changes >= 2)
+        assertEquals(listOf("One", "Two"), state.messages!!.map { it.text })
+    }
+
+    @Test
     fun loadErrorIsShown() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { throw IllegalStateException("Bridge down") },

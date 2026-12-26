@@ -8,9 +8,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.ACTIVITY_POLL_MS
 import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.CHAT_TURNS
+import de.hohlbein.agenteverywhere.shared.CHAT_HISTORY_LIMIT
 import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.FileModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
@@ -36,7 +37,15 @@ class ChatScreen(
     private val client: BridgeClient = HttpBridgeClient(),
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val state = ChatState(client, session.id, historyLimit = CHAT_TURNS)
+    private val chatCache by lazy {
+        FileChatCacheStore(File(carContext.filesDir, "chat-cache").toPath())
+    }
+    private val state = ChatState(
+        client,
+        session.id,
+        cache = chatCache,
+        historyLimit = CHAT_HISTORY_LIMIT,
+    )
     private val modelRecents by lazy {
         FileModelRecentsStore(File(carContext.filesDir, "model-recents.json").toPath())
     }

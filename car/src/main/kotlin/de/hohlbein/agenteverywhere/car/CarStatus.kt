@@ -24,11 +24,10 @@ fun statusHeader(title: String, status: ConnectionStatus, context: Context?): He
     val builder = Header.Builder()
     if (title.isNotBlank()) {
         builder.setTitle(title)
-    } else {
-        // Header needs a title or a start action; a blank session title keeps both the
-        // header title and the placeholder empty.
-        builder.setStartHeaderAction(Action.BACK)
     }
+    // The host adds no start action on its own, so every template sets BACK explicitly.
+    // A blank session title keeps the header title and the placeholder empty.
+    builder.setStartHeaderAction(Action.BACK)
     if (context != null) {
         StatusKind.entries.forEach { kind ->
             builder.addEndHeaderAction(

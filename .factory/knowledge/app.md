@@ -37,7 +37,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   known local list, including an empty list, instead of leaving `sessions` null;
   `commonTest/PhoneSessionsStateTest.kt` covers it.
   `ChatState` (`ChatState.kt`; `historyLimit` defaults to `CHAT_HISTORY_LIMIT = 100`,
-  the car passes `CHAT_TURNS = 10`, optional `ChatCacheStore`) and `DecisionState`
+  phone and car use that default with `ChatCacheStore`; `recentMessages` keeps the
+  latest `CHAT_TURNS = 10` for the car `ConversationItem`) and `DecisionState`
   (`DecisionState.kt`) hold the conversation and decision state shared by phone and car
   renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
   decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
@@ -143,21 +144,20 @@ Application ID: `de.hohlbein.agenteverywhere`.
   spinner; `buildSessionListTemplate` shows the load error plus a clickable `Retry` row
   (reload) when the bridge is reachable.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
-  `error`, `loading`, loads `history(session.id, limit = 10)` and trims it to the latest ten
-  non-blank messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
-  wrapper that owns a `ChatState`, launches on `Dispatchers.Main` and
-  calls `invalidate()` on load completion and through the change callback around a send.
-  `send` sets `waiting` and calls the callback before `say` (activity row while the
-  turn runs), appends
+  `error`, `loading`, loads `history(session.id, limit = historyLimit)` (default
+  `CHAT_HISTORY_LIMIT = 100`, cached older pages kept), and sends through
+  `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin wrapper that owns a
+  `ChatState`, launches on `Dispatchers.Main` and calls `invalidate()` on load
+  completion and through the change callback around a send. `send` sets `waiting` and
+  calls the callback before `say` (activity row while the turn runs), appends
   `reply.user` plus assistant message with `reply.time` or sets `error`, drops blank
-  entries and trims `messages` to the latest ten, then clears `waiting` and calls the
-  callback again. `waiting`
+  entries, then clears `waiting` and calls the callback again. `waiting`
   ignores a second reply while a turn is pending. Empty history
   and errors still build one `ConversationItem` with placeholder message `No messages yet`
   and the chat callback, so the reply affordance stays available; a history or send error
   adds a `Row` with the error text below it. `buildChatTemplate` in `ChatTemplate.kt` shows
-  the latest ten non-blank messages; sender is `Me` for role `user` and `Agent` otherwise
-  (the template truncates at ten). Design: `CarMessaging.kt` holds the shared `selfPerson`,
+  the latest ten non-blank messages in the `ConversationItem`; sender is `Me` for role
+  `user` and `Agent` otherwise (the template truncates at ten). Design: `CarMessaging.kt` holds the shared `selfPerson`,
   `senderNameFor(role)`, `carMessage`, `recentMessages`, `placeholderMessage` and
   `loadingTemplate` used by both car templates. `ConversationItem` keeps the message
   sender as a `Bundle` and `Person` reads it back through `Bundle`; JVM unit tests stub
@@ -182,9 +182,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   A blank title stays empty (also in the chat header and notifications, no `(untitled)`
   placeholder); previews take up to five non-blank messages, otherwise one `No messages
   yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
-  its title and sets `Action.BACK` as start header action, and the delete confirmation
-  skips the session title row; `ChatTemplateTest` covers blank headers for loading and
-  loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
+  its title and the delete confirmation skips the session title row. Every car
+  ListTemplate/Message/Pane template sets `Action.BACK` as start header action through
+  `statusHeader` (the SearchTemplates set it directly); on the root session list the
+  `SessionsScreen` `OnBackPressedCallback` cancels a pending delete or leaves the car app
+  with `CarContext.finishCarApp()` because `ScreenManager.pop()` is a no-op at the root.
+  `ChatTemplateTest` covers blank headers for loading and loaded chat and
+  `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (explicit create, fixed car create values, error rows, retry, created-session dedupe,
   clearing `unreachable` after a successful create, local `requestDelete`/`cancelDelete`/
@@ -412,21 +416,45 @@ Application ID: `de.hohlbein.agenteverywhere`.
   two composition frames after the fetch, keys and markdown control state use stable
   role/time/text occurrence keys so prepending keeps the position and form state, only a
   changed newest message scrolls to item 0, and `Start of session` shows above the oldest
-  message. Car `buildChatTemplate` takes
-  `hasMoreOlder`/`loadingOlder`/`onLoadOlder`/`onOpenHistory`, keeps the `ConversationItem`
-  to the newest ten messages (ListTemplate truncates a conversation to ten and drops the
-  oldest), adds a clickable `Load older messages` row above it that becomes a disabled
-  `Loading older messages…` row while the fetch runs, and offers a `Message history` row
-  once more than ten messages are loaded. That row pushes a separate `ChatHistoryScreen`
-  (sharing the chat's `ChatState`, with its own VPN watcher) so the host back action pops
-  back to `ChatScreen`; it builds `buildChatHistoryTemplate`, a read-only ListTemplate of
-  Rows (plain text via `markdownToPlainText`, sender via `messageSenderLabel`) within the
-  100-item `ListTemplate` limit. The history template pages its window (`windowStart`,
-  `HISTORY_WINDOW_STEP = 80` keeps an overlap so no loaded message is skipped, with
-  `Earlier messages`/`Newer messages` rows), adds the same loading-aware
-  `Load older messages` row (which resets the window to the newly loaded older rows) and
-  shows `Start of session` only when all loaded messages fit in the list. `ChatScreen` and
-  `ChatHistoryScreen` keep the list visible while `loadingOlder`.
+  message. Car `ChatScreen` uses `ChatState` with the shared default
+  `CHAT_HISTORY_LIMIT = 100` and the `FileChatCacheStore` under `filesDir/chat-cache`
+  (the same cache local removal cleans) so the history screen has loaded pages and cached
+  history. The chat `ItemList` is selectable (a `ConversationItem` has no click listener
+  and a selectable list cannot mix in row click listeners): index mapping in
+  `buildChatTemplate` routes the `ConversationItem`, the `History` row (shown
+  whenever the six-item budget allows) and the other action rows; tapping the
+  `ConversationItem` opens history regardless; the
+  `ConversationItem` still shows the newest ten messages for replying and carries
+  `chatCallback` for voice replies, plus a clickable `Load older messages` row that
+  becomes disabled while loading. Both open the separate `ChatHistoryScreen` (sharing
+  the chat's `ChatState`, with its own VPN watcher) so host back pops to `ChatScreen`
+  and from there to the session list; the history screen queries
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` (fallback 6, library cap
+  100) and sizes the list so no more than the host limit of rows is sent.
+  `buildChatHistoryTemplate` renders newest messages first as plain-text Rows
+  (`markdownToPlainText`, sender via `messageSenderLabel`) with a stable-format `Load
+  older` row at the top (`Loading older messages…` secondary text and disabled while
+  fetching, titles/count unchanged) that calls `ChatState.loadOlder()` through the
+  bridge `?before=` cursor when the window reaches the oldest loaded message, or advances
+  locally through already loaded older messages without a bridge call, and moves the
+  window back one page. Paging is anchored to the oldest displayed message key
+  (`HistoryPaging`: `historyMessageKeys` = role/time/text hash plus occurrence counted
+  from the oldest side, `historyWindow` takes messages strictly older than the boundary)
+  instead of a skip count from the newest end, so a new message arriving at the newest
+  end between Load older taps cannot shift the next window into a duplicate, and a
+  partial window or a status row changing the slot count keeps the same boundary. The
+  screen records the oldest rendered key and `nextOlderStep`/`advanceTo` only move the
+  boundary when older messages exist; `historyWindow`/`historyVisibleMessages` and
+  `HistoryPaging` are pure and unit-tested. Messages whose `markdownToPlainText` is
+  blank are filtered out of the history window instead of rendering raw Markdown.
+  `Start of session` replaces the top row once no older page remains; an error is
+  attached as secondary text on the top row to keep row titles/count stable, status rows
+  count against the same limit, and empty history shows `No messages yet`. `ChatScreen`
+  and `ChatHistoryScreen` keep the list visible while `loadingOlder`. `ChatState` has
+  `addOnChangeListener`/`removeOnChangeListener` (notified on load start/finish, send
+  updates, older-page loading and pending changes); `ChatHistoryScreen` subscribes and
+  invalidates on shared-state changes plus removes the listener on destroy, so a reload
+  triggered by `ChatScreen` updates an open history screen.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.
@@ -970,7 +998,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `HttpBridgeClientTest.sessionsParsesPagesAndUpdated`, `ChatListTest`, plus phone E2E
   `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator` and
   `swipeRevealsDelete_andConfirmsOnlyLocalRemoval`; FakeBridgeServer honours
-  limit/offset and emits `updated`/`pages`.
+  limit/offset and emits `updated`/`pages`. The Add Existing E2E waits for a rendered
+  load state (row, error, empty or loaded list), reopens the dialog once when the
+  emulator rendered no frame for 15 s, and fails at once when the dialog rendered
+  without the row; it never just raises the timeout.
 
 - Lavish page buttons (#142, decisions #119/#120/#122, round 5 Q4, 2026-12-22):
   `Message` and `Reply` carry the bridge `page` URL (`HttpBridgeClient` parses it
