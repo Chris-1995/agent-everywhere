@@ -227,7 +227,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `CarContext.requestPermissions` (parked-safe). Recording reads 16 kHz mono 16-bit PCM
   until the user stops it (no pause stop); `stopAndSend` uploads through
   `ChatState.sendAudio`/`BridgeClient.sayAudio` and shows the answer in the same chat.
-  Errors keep the PCM for retry; permission/short-audio errors discard it.
+  Errors keep the PCM for retry; permission/short-audio errors discard it. A kept
+  recording's error row can discard it, an active voice row is reserved within the
+  six-item limit, and a host-closed microphone moves the recorder to an error state.
+  `sayAudio` posts to `/sessions/<id>/audio` with a transcription-sized read timeout;
+  `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused keeps the PCM).
   `CarVoiceRecorder` is the pure state machine covered by car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action

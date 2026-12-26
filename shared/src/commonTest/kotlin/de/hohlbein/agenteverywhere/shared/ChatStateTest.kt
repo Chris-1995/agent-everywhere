@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.shared
 
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -28,6 +29,11 @@ private class ChatFakeBridgeClient(
     val historyPageBefores = mutableListOf<String?>()
     var onProgress: ((String, (String) -> Unit) -> Reply)? = null
     var onProgressActivity: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
+    var audioResult: (ByteArray) -> Reply = {
+        Reply("Answer", Message("user", "voice", 2), 3)
+    }
+    var onAudioProgress: ((ByteArray, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
+    val audioSent = mutableListOf<ByteArray>()
     var pendingTurnCalls = 0
 
     override fun sessions(limit: Int): List<Session> = emptyList()
@@ -82,6 +88,17 @@ private class ChatFakeBridgeClient(
         onSay()
         onProgressActivity?.let { return it(text, onPartial, onActivity) }
         return onProgress?.invoke(text, onPartial) ?: sayResult(text)
+    }
+
+    override fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
+        audioSent += pcm16Mono16k
+        onAudioProgress?.let { return it(pcm16Mono16k, onPartial, onActivity) }
+        return audioResult(pcm16Mono16k)
     }
 
     override fun card(sessionId: String): DecisionCard? = null
@@ -249,6 +266,99 @@ class ChatStateTest {
         assertTrue(client.said.isEmpty())
         assertFalse(state.waiting)
         assertNull(state.error)
+    }
+
+    @Test
+    fun sendAudioUploadsPcmShowsPartialAndAppendsAnswer() = runBlocking {
+        val pcm = byteArrayOf(1, 2, 3, 4)
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        client.onAudioProgress = { _, onPartial, _ ->
+            onPartial("Half ")
+            Reply("Half done", Message("user", "voice message", 10L), 20L)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val changed = mutableListOf<Boolean>()
+        val previews = mutableListOf<String>()
+
+        val result = state.sendAudio(pcm) {
+            changed += state.waiting
+            if (state.partialAnswer.isNotEmpty()) previews += state.partialAnswer
+        }
+
+        assertEquals(AudioSendResult.SENT, result)
+        assertEquals(1, client.audioSent.size)
+        assertContentEquals(pcm, client.audioSent.single())
+        assertTrue(changed.isNotEmpty())
+        assertTrue(changed.first())
+        assertFalse(changed.last())
+        assertFalse(state.waiting)
+        assertTrue(previews.contains("Half "))
+        assertNull(state.error)
+        assertEquals(
+            listOf("Hello", "voice message", "Half done"),
+            state.messages!!.map { it.text },
+        )
+        assertEquals(listOf("user", "user", "assistant"), state.messages!!.map { it.role })
+        assertEquals(20L, state.messages!!.last().time)
+    }
+
+    @Test
+    fun sendAudioFailureSetsErrorAndKeepsTurns() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            audioResult = { throw IllegalStateException("Bridge down") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val result = state.sendAudio(byteArrayOf(1, 2))
+
+        assertEquals(AudioSendResult.FAILED, result)
+        assertFalse(state.waiting)
+        assertEquals("Bridge down", state.error)
+        assertTrue(state.unreachable)
+        assertEquals(listOf("Hello"), state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun sendAudioHttpErrorKeepsBridgeReachable() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            audioResult = { throw BridgeResponseException(502, "transcription failed") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val result = state.sendAudio(byteArrayOf(1, 2))
+
+        assertEquals(AudioSendResult.FAILED, result)
+        assertEquals("transcription failed", state.error)
+        assertFalse(state.unreachable)
+    }
+
+    @Test
+    fun sendAudioIsRefusedBeforeLoadAndWhileWaiting() = runBlocking {
+        val client = ChatFakeBridgeClient()
+        val state = ChatState(client, "ses_one")
+        val pcm = byteArrayOf(5, 6)
+
+        assertEquals(AudioSendResult.REFUSED, state.sendAudio(pcm))
+        assertTrue(client.audioSent.isEmpty())
+
+        client.historyResult = { listOf(Message("user", "Hello", 1)) }
+        state.load()
+        var nested: AudioSendResult? = null
+        client.onAudioProgress = { _, _, _ ->
+            nested = runBlocking { state.sendAudio(pcm) }
+            Reply("Done", Message("user", "voice", 2), 3)
+        }
+
+        assertEquals(AudioSendResult.SENT, state.sendAudio(pcm))
+        assertEquals(AudioSendResult.REFUSED, nested)
+        assertEquals(1, client.audioSent.size)
     }
 
     @Test

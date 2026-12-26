@@ -16,6 +16,8 @@ const val CHAT_HISTORY_LIMIT = 100
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
+enum class AudioSendResult { SENT, FAILED, REFUSED }
+
 private sealed interface SendUpdate {
     data class Partial(val text: String) : SendUpdate
     data class Activity(val activity: ToolActivity?) : SendUpdate
@@ -270,6 +272,24 @@ class ChatState(
 
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
+        return sendTurn(onChanged) { onPartial, onActivity ->
+            sendReply(client, sessionId, text, onPartial, onActivity)
+        }
+    }
+
+    /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
+    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
+        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
+        val sent = sendTurn(onChanged) { onPartial, onActivity ->
+            client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
+        }
+        return if (sent) AudioSendResult.SENT else AudioSendResult.FAILED
+    }
+
+    private suspend fun sendTurn(
+        onChanged: () -> Unit,
+        request: ((String) -> Unit, (ToolActivity?) -> Unit) -> Reply,
+    ): Boolean {
         fun changed() {
             onChanged()
             notifyChanged()
@@ -283,12 +303,9 @@ class ChatState(
             val updates = Channel<SendUpdate>(Channel.UNLIMITED)
             val reply = async(ioDispatcher) {
                 runCatching {
-                    sendReply(
-                        client,
-                        sessionId,
-                        text,
-                        onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
-                        onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                    request(
+                        { partial -> updates.trySend(SendUpdate.Partial(partial)) },
+                        { activity -> updates.trySend(SendUpdate.Activity(activity)) },
                     )
                 }.also { updates.close() }
             }
@@ -331,68 +348,6 @@ class ChatState(
             // Keep the old hash: the next open fetches the new tail and merges it,
             // including other channels' messages sent around this turn. No hash
             // round trip on the answer/notification path.
-            withContext(ioDispatcher) { saveCache() }
-        }
-        return true
-    }
-
-    /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
-    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): Boolean {
-        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return false
-        fun changed() {
-            onChanged()
-            notifyChanged()
-        }
-        waiting = true
-        partialAnswer = ""
-        activity = null
-        error = null
-        changed()
-        val result = coroutineScope {
-            val updates = Channel<SendUpdate>(Channel.UNLIMITED)
-            val reply = async(ioDispatcher) {
-                runCatching {
-                    client.sayAudio(
-                        sessionId,
-                        pcm16Mono16k,
-                        onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
-                        onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
-                    )
-                }.also { updates.close() }
-            }
-            for (update in updates) {
-                when (update) {
-                    is SendUpdate.Partial -> if (update.text != partialAnswer) {
-                        partialAnswer = update.text
-                        changed()
-                    }
-                    is SendUpdate.Activity -> if (update.activity != activity) {
-                        activity = update.activity
-                        changed()
-                    }
-                }
-            }
-            reply.await()
-        }
-        if (result.isSuccess) {
-            val reply = result.getOrThrow()
-            partialAnswer = ""
-            applyPending(null)
-            messages = (messages.orEmpty() + listOf(
-                reply.user,
-                Message("assistant", reply.answer, reply.time, page = reply.page),
-            )).filter { it.text.isNotBlank() }
-            unreachable = false
-        } else {
-            val failure = result.exceptionOrNull()!!
-            partialAnswer = ""
-            applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
-            error = failure.message ?: FALLBACK_ERROR
-            unreachable = failure.isBridgeUnreachable()
-        }
-        waiting = false
-        changed()
-        if (result.isSuccess && cache != null) {
             withContext(ioDispatcher) { saveCache() }
         }
         return result.isSuccess

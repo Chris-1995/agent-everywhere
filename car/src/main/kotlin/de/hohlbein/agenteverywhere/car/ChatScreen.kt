@@ -10,6 +10,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.ACTIVITY_POLL_MS
+import de.hohlbein.agenteverywhere.shared.AudioSendResult
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.CHAT_HISTORY_LIMIT
 import de.hohlbein.agenteverywhere.shared.ChatState
@@ -240,6 +241,16 @@ class ChatScreen(
                     else -> delay(50)
                 }
             }
+            if (audioRecord === record && voice.state.phase == CarVoicePhase.RECORDING) {
+                audioRecord = null
+                recordingBuffer = null
+                recordingJob = null
+                runCatching { record.stopRecording() }
+                withContext(Dispatchers.Main) {
+                    voice.captureEnded()
+                    invalidate()
+                }
+            }
         }
         invalidate()
     }
@@ -267,6 +278,11 @@ class ChatScreen(
         }
     }
 
+    private fun discardVoice() {
+        voice.discard()
+        invalidate()
+    }
+
     /** Stops capture; when [discard] is true the bytes are dropped. */
     private fun stopRecordingCapture(discard: Boolean): ByteArray? {
         val record = audioRecord ?: return null
@@ -286,25 +302,37 @@ class ChatScreen(
 
     private fun uploadVoice(pcm: ByteArray) {
         scope.launch {
-            val ok = state.sendAudio(pcm, ::invalidate)
-            followPendingTurn()
-            if (ok) {
-                voice.sent()
-                state.messages?.lastOrNull()
-                    ?.takeIf { it.role == "assistant" }
-                    ?.let {
-                        postAnswerNotification(
-                            carContext,
-                            session.id,
-                            sessionTitle(session.title),
-                            it,
-                            session.kind,
-                        )
-                    }
-            } else {
-                // Keep the recording for retry on upload/network/transcription errors.
-                val keep = state.error != null || state.unreachable
-                voice.failed(state.error ?: "Could not send voice message", keepForRetry = keep)
+            when (state.sendAudio(pcm, ::invalidate)) {
+                AudioSendResult.SENT -> {
+                    followPendingTurn()
+                    voice.sent()
+                    state.messages?.lastOrNull()
+                        ?.takeIf { it.role == "assistant" }
+                        ?.let {
+                            postAnswerNotification(
+                                carContext,
+                                session.id,
+                                sessionTitle(session.title),
+                                it,
+                                session.kind,
+                            )
+                        }
+                }
+                AudioSendResult.FAILED -> {
+                    followPendingTurn()
+                    // Keep the recording for retry on upload/network/transcription errors.
+                    voice.failed(
+                        state.error ?: "Could not send voice message",
+                        keepForRetry = true,
+                    )
+                }
+                AudioSendResult.REFUSED -> {
+                    // A turn started elsewhere while recording; keep the PCM retryable.
+                    voice.failed(
+                        state.error ?: "A turn is already running",
+                        keepForRetry = true,
+                    )
+                }
             }
             invalidate()
         }
@@ -341,6 +369,7 @@ class ChatScreen(
             onOpenModel = ::openModel,
             voice = voice.state,
             onVoice = ::onVoiceAction,
+            onDiscardVoice = ::discardVoice,
         )
     }
 }

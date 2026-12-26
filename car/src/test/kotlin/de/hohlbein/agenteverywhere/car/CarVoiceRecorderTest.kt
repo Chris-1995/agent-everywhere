@@ -124,6 +124,25 @@ class CarVoiceRecorderTest {
     }
 
     @Test
+    fun captureEndedFailsOnlyWhileRecording() {
+        val recorder = CarVoiceRecorder()
+        recorder.captureEnded()
+        assertEquals(CarVoicePhase.IDLE, recorder.state.phase)
+
+        recorder.start()
+        recorder.captureEnded()
+        assertEquals(CarVoicePhase.ERROR, recorder.state.phase)
+        assertEquals("Recording stopped", recorder.state.error)
+        assertFalse(recorder.state.canRetry)
+
+        val transcribing = CarVoiceRecorder()
+        transcribing.start()
+        transcribing.stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES))
+        transcribing.captureEnded()
+        assertEquals(CarVoicePhase.TRANSCRIBING, transcribing.state.phase)
+    }
+
+    @Test
     fun discardResetsToIdle() {
         val recorder = CarVoiceRecorder()
         recorder.start()

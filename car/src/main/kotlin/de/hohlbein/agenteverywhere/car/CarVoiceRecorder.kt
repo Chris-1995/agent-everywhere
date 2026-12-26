@@ -70,6 +70,13 @@ class CarVoiceRecorder {
         state = CarVoiceState(phase = CarVoicePhase.ERROR, error = "Microphone permission denied")
     }
 
+    /** The host closed the microphone and capture ended without a user stop. */
+    fun captureEnded() {
+        if (state.phase == CarVoicePhase.RECORDING) {
+            state = CarVoiceState(phase = CarVoicePhase.ERROR, error = "Recording stopped")
+        }
+    }
+
     fun discard() {
         state = CarVoiceState()
     }

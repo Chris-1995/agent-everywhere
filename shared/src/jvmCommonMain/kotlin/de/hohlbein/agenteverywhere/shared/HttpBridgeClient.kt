@@ -10,6 +10,8 @@ import org.json.JSONObject
 
 private const val TURN_POLL_MS = 1_000L
 private const val TURN_POLL_RETRIES = 10
+// The bridge transcribes before responding: 8 chunks * AUDIO_TIMEOUT 120 s plus turn wait.
+private const val AUDIO_READ_TIMEOUT_MS = 17 * 60 * 1_000
 
 class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
@@ -175,7 +177,39 @@ class HttpBridgeClient(
         val body = JSONObject().put("text", text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
         val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
-        if (!response.optBoolean("pending", false)) return parseReply(response, text)
+        return finishTurn(sessionId, response, text, onPartial, onActivity)
+    }
+
+    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        sayAudio(sessionId, pcm16Mono16k, {}, {})
+
+    override fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
+        val response = parseObject(
+            requestBytes(
+                "POST",
+                "/sessions/$sessionId/audio",
+                pcm16Mono16k,
+                "audio/l16;rate=16000;channels=1",
+                AUDIO_READ_TIMEOUT_MS,
+            ),
+        )
+        return finishTurn(sessionId, response, "", onPartial, onActivity)
+    }
+
+    /** Same turn-polling contract as /say: 202 pending means poll /turn. */
+    private fun finishTurn(
+        sessionId: String,
+        response: JSONObject,
+        fallbackText: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
+        if (!response.optBoolean("pending", false)) return parseReply(response, fallbackText)
         val turn = response.optString("turn")
         val path = if (turn.isEmpty()) {
             "/sessions/$sessionId/turn"
@@ -210,64 +244,7 @@ class HttpBridgeClient(
                     onActivity(null)
                 }
             })
-            if (!polled.optBoolean("pending", false)) return parseReply(polled, text)
-            update(polled)
-        }
-    }
-
-    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
-        sayAudio(sessionId, pcm16Mono16k, {}, {})
-
-    override fun sayAudio(
-        sessionId: String,
-        pcm16Mono16k: ByteArray,
-        onPartial: (String) -> Unit,
-        onActivity: (ToolActivity?) -> Unit,
-    ): Reply {
-        val response = parseObject(
-            requestBytes(
-                "POST",
-                "/sessions/$sessionId/say-audio?rate=16000&channels=1&bits=16",
-                pcm16Mono16k,
-                "audio/l16;rate=16000;channels=1",
-            ),
-        )
-        // Same turn-polling contract as /say: 202 pending means poll /turn.
-        if (!response.optBoolean("pending", false)) return parseReply(response, "")
-        val turn = response.optString("turn")
-        val path = if (turn.isEmpty()) {
-            "/sessions/$sessionId/turn"
-        } else {
-            "/sessions/$sessionId/turn?turn=$turn"
-        }
-        var shown = ""
-        var shownActivity: ToolActivity? = null
-        fun update(raw: JSONObject) {
-            val partial = raw.optString("partial")
-            if (partial != shown) {
-                shown = partial
-                onPartial(partial)
-            }
-            val activity = parseToolActivity(raw.optJSONObject("activity"))
-            if (activity != null && activity != shownActivity) {
-                shownActivity = activity
-                onActivity(activity)
-            }
-        }
-        update(response)
-        while (true) {
-            Thread.sleep(TURN_POLL_MS)
-            val polled = parseObject(pollTurn(path) {
-                if (shown.isNotEmpty()) {
-                    shown = ""
-                    onPartial("")
-                }
-                if (shownActivity != null) {
-                    shownActivity = null
-                    onActivity(null)
-                }
-            })
-            if (!polled.optBoolean("pending", false)) return parseReply(polled, "")
+            if (!polled.optBoolean("pending", false)) return parseReply(polled, fallbackText)
             update(polled)
         }
     }

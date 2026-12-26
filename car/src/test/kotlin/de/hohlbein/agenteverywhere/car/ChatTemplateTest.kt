@@ -419,6 +419,66 @@ class ChatTemplateTest {
     }
 
     @Test
+    fun crowdedChatKeepsRetryRowForKeptRecording() {
+        val recorder = CarVoiceRecorder().apply {
+            start()
+            stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES))
+            failed("network", keepForRetry = true)
+        }
+        var retried = 0
+        val template = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = (1..12).map { Message("user", "turn $it", it * 1000L) },
+            error = "network",
+            status = ConnectionStatus(BridgeStatus.OFFLINE, VpnStatus.OFFLINE),
+            activity = ActivityState.Running(ToolActivity("shell", "Shell", "running", "ls")),
+            hasMoreOlder = true,
+            pageTitle = "Plan",
+            modelLabel = "GLM-5.3 Fast · high",
+            voice = recorder.state,
+            onVoice = { retried++ },
+        )
+
+        val items = template.singleList!!.items
+        assertTrue(items.size <= CHAT_MAX_ITEMS)
+        assertTrue(items.any { it is ConversationItem })
+        val retryIndex = items.indexOfFirst {
+            it is Row && it.title.toString() == VOICE_RETRY_TITLE
+        }
+        assertTrue(retryIndex >= 0)
+        items.select(retryIndex)
+        assertEquals(1, retried)
+    }
+
+    @Test
+    fun voiceErrorRowDiscardsKeptRecording() {
+        val recorder = CarVoiceRecorder().apply {
+            start()
+            stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES))
+            failed("network", keepForRetry = true)
+        }
+        var discarded = 0
+        val template = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = recorder.state,
+            onDiscardVoice = { discarded++ },
+        )
+
+        val items = template.singleList!!.items
+        val errorIndex = items.indexOfFirst {
+            it is Row &&
+                it.title.toString() == "network" &&
+                it.texts.singleOrNull()?.toString() == VOICE_DISCARD_TITLE
+        }
+        assertTrue(errorIndex >= 0)
+        items.select(errorIndex)
+        assertEquals(1, discarded)
+    }
+
+    @Test
     fun voiceRowShowsIdleRecordingTranscribingAndRetryStates() {
         val idle = buildChatTemplate("s1", "Run", listOf(Message("user", "Hi")))
         val idleRows = idle.singleList!!.items.filterIsInstance<Row>()
