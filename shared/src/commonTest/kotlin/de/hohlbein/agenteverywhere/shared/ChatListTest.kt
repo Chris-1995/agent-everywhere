@@ -112,7 +112,7 @@ class ChatListTest {
 
         val refreshed = entries.refreshFrom(listOf(parent, child))
 
-        assertEquals("ses_parent", refreshed[0].parentId)
+        assertEquals(null, refreshed[0].parentId)
         assertEquals(2, refreshed[0].childrenRunning)
         assertEquals(3, refreshed[0].childrenCount)
         assertEquals("ses_parent", refreshed[1].parentId)

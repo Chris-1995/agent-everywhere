@@ -53,11 +53,14 @@ class HttpBridgeClient(
             page = optionalString(item, "page") ?: pages.lastOrNull()?.url,
             updated = item.optLong("updated", 0L),
             pages = pages,
-            parentId = optionalString(item, "parent_id"),
-            agent = optionalString(item, "agent"),
-            status = item.optString("status", ""),
-            childrenRunning = item.optInt("children_running", 0),
-            childrenCount = item.optInt("children_count", 0),
+        ).applyMeta(
+            SessionMeta(
+                parentId = optionalString(item, "parent_id"),
+                agent = optionalString(item, "agent"),
+                status = item.optString("status", ""),
+                childrenRunning = item.optInt("children_running", 0),
+                childrenCount = item.optInt("children_count", 0),
+            ),
         )
     }
 
@@ -181,6 +184,11 @@ class HttpBridgeClient(
             session = parseSession(obj, sessionId),
             toolCalls = parseToolCalls(obj.optJSONArray("tool_calls")),
         )
+    }
+
+    override fun sessionToolCalls(sessionId: String): List<SessionToolCall>? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/tools") ?: return null
+        return parseToolCalls(parseObject(raw).optJSONArray("tool_calls"))
     }
 
     override fun sessionTree(sessionId: String): SessionTree? {

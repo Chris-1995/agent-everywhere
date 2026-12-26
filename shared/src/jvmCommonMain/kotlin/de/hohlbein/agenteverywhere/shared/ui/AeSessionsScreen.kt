@@ -381,7 +381,11 @@ private fun AeSessionRow(
                 if (session.childrenRunning > 0) {
                     Text(
                         session.childrenRunning.toString(),
-                        modifier = Modifier.testTag("session_children_running_${session.id}"),
+                        modifier = Modifier
+                            .testTag("session_children_running_${session.id}")
+                            // Own semantics node: the row's clickable surface merges its
+                            // descendants, which would hide this count from the merged tree.
+                            .semantics(mergeDescendants = true) {},
                         style = AeTheme.type.caption,
                         color = AeTheme.colors.primary,
                         maxLines = 1,

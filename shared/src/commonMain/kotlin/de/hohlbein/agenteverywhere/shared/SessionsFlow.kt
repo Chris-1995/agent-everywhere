@@ -236,20 +236,7 @@ class SessionsFlow(
                 page = session.lavishPageUrl() ?: cached.page,
                 pages = session.pages.ifEmpty { cached.pages },
                 updated = if (session.updated > 0) session.updated else cached.updated,
-                parentId = session.parentId ?: cached.parentId,
-                agent = session.agent ?: cached.agent,
-                status = session.status.ifBlank { cached.status },
-                childrenRunning = if (session.childrenRunning > 0) {
-                    session.childrenRunning
-                } else {
-                    cached.childrenRunning
-                },
-                childrenCount = if (session.childrenCount > 0) {
-                    session.childrenCount
-                } else {
-                    cached.childrenCount
-                },
-            )
+            ).applyMeta(cached.meta().mergedFromKeepingCounts(session.meta()))
         }
         listGeneration++
         update(state.withSession(merged))

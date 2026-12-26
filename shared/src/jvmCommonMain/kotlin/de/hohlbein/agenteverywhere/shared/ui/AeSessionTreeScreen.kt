@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,9 +57,11 @@ fun AeSessionTreeScreen(
     var tree by remember(parent.id) { mutableStateOf<SessionTree?>(null) }
     var loading by remember(parent.id) { mutableStateOf(true) }
     var loadError by remember(parent.id) { mutableStateOf<String?>(null) }
+    val toolCalls = remember(parent.id) { mutableStateMapOf<String, List<SessionToolCall>>() }
     LaunchedEffect(parent.id) {
         loading = true
         loadError = null
+        toolCalls.clear()
         val result = withContext(ioDispatcher) {
             runCatching {
                 client.sessionTree(parent.id) ?: SessionTree(
@@ -69,7 +72,9 @@ fun AeSessionTreeScreen(
                 )
             }
         }
-        tree = result.getOrNull()
+        val loaded = result.getOrNull()
+        tree = loaded
+        loaded?.toolCalls?.forEach { (id, calls) -> toolCalls[id] = calls }
         loadError = result.exceptionOrNull()?.message
         loading = false
     }
@@ -84,8 +89,9 @@ fun AeSessionTreeScreen(
     }
     val current = tree?.session ?: parent
     val children = tree?.children.orEmpty()
-    val toolCalls = tree?.toolCalls.orEmpty()
     val depthLimit = tree?.depthLimit ?: TREE_DEPTH_LIMIT
+    val callsLoaded = toolCalls.containsKey(current.id) &&
+        children.all { toolCalls.containsKey(it.id) }
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = AeTheme.colors.surface,
@@ -149,6 +155,11 @@ fun AeSessionTreeScreen(
                     verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                 ) {
                     item(key = "parent_${current.id}") {
+                        LaunchedEffect(current.id) {
+                            if (!toolCalls.containsKey(current.id)) {
+                                toolCalls[current.id] = loadSessionToolCalls(client, current.id)
+                            }
+                        }
                         AeTreeSessionRow(
                             session = current,
                             indent = 0,
@@ -168,6 +179,11 @@ fun AeSessionTreeScreen(
                     }
                     children.forEach { child ->
                         item(key = "child_${child.id}") {
+                            LaunchedEffect(child.id) {
+                                if (!toolCalls.containsKey(child.id)) {
+                                    toolCalls[child.id] = loadSessionToolCalls(client, child.id)
+                                }
+                            }
                             AeTreeSessionRow(
                                 session = child,
                                 indent = 1,
@@ -186,7 +202,7 @@ fun AeSessionTreeScreen(
                             )
                         }
                     }
-                    if (!loading && children.isEmpty() && toolCalls.values.all { it.isEmpty() }) {
+                    if (!loading && children.isEmpty() && callsLoaded && toolCalls.values.all { it.isEmpty() }) {
                         item(key = "empty") {
                             Text(
                                 "No child sessions or shell calls.",
@@ -200,6 +216,17 @@ fun AeSessionTreeScreen(
             }
         }
     }
+}
+
+private suspend fun loadSessionToolCalls(
+    client: BridgeClient,
+    sessionId: String,
+): List<SessionToolCall> = withContext(ioDispatcher) {
+    runCatching {
+        client.sessionToolCalls(sessionId)
+            ?: client.sessionDetail(sessionId)?.toolCalls
+            ?: emptyList()
+    }.getOrDefault(emptyList())
 }
 
 @Composable

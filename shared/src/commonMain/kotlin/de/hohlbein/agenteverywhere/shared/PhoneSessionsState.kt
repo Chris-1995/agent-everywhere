@@ -58,12 +58,7 @@ data class PhoneSessionsState(
                     pages = preview.pages.ifEmpty { session.pages },
                     updated = if (preview.updated > 0) preview.updated else session.updated,
                     messages = if (preview.messages.isEmpty()) session.messages else preview.messages,
-                    parentId = preview.parentId ?: session.parentId,
-                    agent = preview.agent ?: session.agent,
-                    status = preview.status.ifBlank { session.status },
-                    childrenRunning = preview.childrenRunning,
-                    childrenCount = preview.childrenCount,
-                )
+                ).applyMeta(session.meta().mergedFrom(preview.meta()))
             },
         )
     }

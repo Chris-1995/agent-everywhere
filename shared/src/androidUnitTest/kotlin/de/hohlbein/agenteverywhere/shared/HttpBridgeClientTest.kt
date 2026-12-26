@@ -304,7 +304,7 @@ class HttpBridgeClientTest {
     }
 
     @Test
-    fun sessionTreeParsesChildrenAndToolCalls() = withStub(
+    fun sessionTreeParsesChildrenWithoutToolCalls() = withStub(
         routes = mapOf(
             "/sessions/ses_parent/tree" to (200 to """{
                 "session":{"id":"ses_parent","title":"Run","kind":"factory","updated":1700,
@@ -315,12 +315,6 @@ class HttpBridgeClientTest {
                      "parent_id":"ses_parent","agent":"factory","status":"running",
                      "children_running":0,"children_count":0}
                 ],
-                "tool_calls":{
-                    "ses_parent":[{"id":"call_0","tool":"shell","command":"make",
-                        "status":"completed","output":"ok","time":1500}],
-                    "ses_child":[{"id":"call_1","tool":"shell","command":"pytest -q",
-                        "status":"running","output":"","time":1600}]
-                },
                 "depth_limit":1
             }"""),
         ),
@@ -338,8 +332,29 @@ class HttpBridgeClientTest {
         assertEquals("factory", child.agent)
         assertEquals("running", child.status)
         assertEquals(1, tree.depthLimit)
-        assertEquals("make", tree.toolCalls.getValue("ses_parent").single().command)
-        assertEquals("pytest -q", tree.toolCalls.getValue("ses_child").single().command)
+        assertTrue(tree.toolCalls.isEmpty())
+    }
+
+    @Test
+    fun sessionToolCallsParsesShellCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_child/tools" to (200 to """{
+                "tool_calls":[
+                    {"id":"call_1","tool":"shell","command":"pytest -q",
+                     "status":"running","output":"12 passed","time":1600}
+                ]
+            }"""),
+        ),
+    ) { stub ->
+        val calls = HttpBridgeClient(stub.url).sessionToolCalls("ses_child")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_child/tools", request.path)
+        assertEquals(
+            SessionToolCall("call_1", "shell", "pytest -q", "running", "12 passed", 1600),
+            calls.single(),
+        )
     }
 
     @Test

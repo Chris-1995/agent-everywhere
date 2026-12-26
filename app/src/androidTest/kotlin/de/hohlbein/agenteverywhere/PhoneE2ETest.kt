@@ -1284,6 +1284,102 @@ class PhoneE2ETest {
         onNodeWithText("Loaded later").assertIsDisplayed()
     }
 
+    @Test
+    fun factoryRunTree_showsChildrenShellCall_andOpensChat() {
+        val childUpdated = 1_700_000_200_000L
+        server.addSession(
+            FakeSession(
+                id = "run-parent",
+                title = "Nightly factory run",
+                kind = "factory",
+                agent = "general",
+                status = "done",
+                updated = 1_700_000_300_000L,
+            ),
+        )
+        server.addSession(
+            FakeSession(
+                id = "run-child",
+                title = "Build the app",
+                kind = "factory",
+                agent = "builder",
+                parentId = "run-parent",
+                status = "running",
+                updated = childUpdated,
+                messages = mutableListOf(FakeMessage("assistant", "Child answer")),
+            ),
+        )
+        server.setToolCalls(
+            "run-child",
+            listOf(
+                FakeToolCall(
+                    id = "call_1",
+                    command = "pytest -q",
+                    status = "completed",
+                    output = "12 passed",
+                    time = childUpdated,
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_run-parent")
+        waitForTag("session_row_run-child")
+        waitForTag("session_children_running_run-parent")
+        onNodeWithTag("session_children_running_run-parent").assertIsDisplayed()
+        assertEquals(
+            1,
+            compose.onAllNodesWithText("Nightly factory run").fetchSemanticsNodes().size,
+        )
+        screenshot("30-run-overview")
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_list")
+        waitForTag("tree_session_run-parent")
+        waitForTag("tree_session_run-child")
+        waitForTag("tree_depth_limit")
+        onNodeWithText("Depth limit: 1 level").assertIsDisplayed()
+        val parentLeft = onNodeWithTag("tree_session_run-parent")
+            .fetchSemanticsNode().boundsInRoot.left
+        val childLeft = onNodeWithTag("tree_session_run-child")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("child row is indented under its parent", childLeft > parentLeft)
+        val childMeta = compose.onNodeWithTag(
+            "tree_session_run-child_meta", useUnmergedTree = true,
+        ).fetchSemanticsNode().config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
+        assertTrue(childMeta.contains("builder"))
+        assertTrue(childMeta.contains("factory"))
+        assertTrue(childMeta.contains("running"))
+        assertTrue(Regex("\\d{2}:\\d{2}").containsMatchIn(childMeta))
+        waitForTag("tree_tool_call_1")
+        onNodeWithTag("tree_tool_call_1").assertIsDisplayed()
+        val toolLeft = onNodeWithTag("tree_tool_call_1")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("shell call sits indented below the child", toolLeft >= childLeft)
+        screenshot("31-run-tree")
+
+        onNodeWithTag("tree_tool_call_1").performClick()
+        waitForTag("tool_output")
+        onNodeWithText("pytest -q").assertIsDisplayed()
+        onNodeWithText("12 passed").assertIsDisplayed()
+        screenshot("32-tool-output")
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("tree_list")
+        waitUntil { !hasTag("tool_output") }
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("session_row_run-parent")
+        waitUntil { !hasTag("tree_list") }
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_session_run-child")
+        onNodeWithTag("tree_session_run-child").performClick()
+        waitForTag("chat_input")
+        waitForText("Child answer")
+        assertFalse(hasTag("tree_list"))
+        screenshot("33-child-chat")
+    }
+
     private fun launchActivity(
         sessionId: String? = null,
         title: String? = null,

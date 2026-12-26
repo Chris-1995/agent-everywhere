@@ -15,6 +15,55 @@ data class Session(
     val childrenCount: Int = 0,
 )
 
+/** Server-derived list metadata carried by both Session and its local ChatListEntry. */
+data class SessionMeta(
+    val parentId: String? = null,
+    val agent: String? = null,
+    val status: String = "",
+    val childrenRunning: Int = 0,
+    val childrenCount: Int = 0,
+)
+
+fun Session.meta(): SessionMeta =
+    SessionMeta(parentId, agent, status, childrenRunning, childrenCount)
+
+fun ChatListEntry.meta(): SessionMeta =
+    SessionMeta(parentId, agent, status, childrenRunning, childrenCount)
+
+/** Merge a server update into cached metadata; counts always come from the server. */
+fun SessionMeta.mergedFrom(server: SessionMeta): SessionMeta = SessionMeta(
+    parentId = server.parentId ?: parentId,
+    agent = server.agent ?: agent,
+    status = server.status.ifBlank { status },
+    childrenRunning = server.childrenRunning,
+    childrenCount = server.childrenCount,
+)
+
+/** Like [mergedFrom], but a zero child count from the server keeps the cached count. */
+fun SessionMeta.mergedFromKeepingCounts(server: SessionMeta): SessionMeta = SessionMeta(
+    parentId = server.parentId ?: parentId,
+    agent = server.agent ?: agent,
+    status = server.status.ifBlank { status },
+    childrenRunning = if (server.childrenRunning > 0) server.childrenRunning else childrenRunning,
+    childrenCount = if (server.childrenCount > 0) server.childrenCount else childrenCount,
+)
+
+fun Session.applyMeta(meta: SessionMeta): Session = copy(
+    parentId = meta.parentId,
+    agent = meta.agent,
+    status = meta.status,
+    childrenRunning = meta.childrenRunning,
+    childrenCount = meta.childrenCount,
+)
+
+fun ChatListEntry.applyMeta(meta: SessionMeta): ChatListEntry = copy(
+    parentId = meta.parentId,
+    agent = meta.agent,
+    status = meta.status,
+    childrenRunning = meta.childrenRunning,
+    childrenCount = meta.childrenCount,
+)
+
 /** Whether tapping this session opens the run tree instead of its chat. */
 fun Session.hasRunTree(localSessions: List<Session> = emptyList()): Boolean =
     childrenRunning > 0 || childrenCount > 0 ||

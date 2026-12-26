@@ -4322,6 +4322,8 @@ class SessionLoadTimingTest(unittest.TestCase):
 
         self.assertLess(result["cold"] * 2, result["legacy"])
         self.assertLess(result["warm"], result["cold"])
+        self.assertEqual(result["two_phase_list_calls"], 1)
+        self.assertEqual(result["active_calls"], 0)
 
     def test_blank_title_load_stays_bounded(self):
         result = self._harness().benchmark(
@@ -4329,6 +4331,8 @@ class SessionLoadTimingTest(unittest.TestCase):
 
         self.assertLess(result["cold"] * 2, result["legacy"])
         self.assertLess(result["warm"], result["cold"])
+        self.assertEqual(result["two_phase_list_calls"], 1)
+        self.assertEqual(result["active_calls"], 0)
 
 
 def _parse_systemd_unit(text):
@@ -4445,7 +4449,7 @@ class SessionTreeApiTest(unittest.TestCase):
              "time": {"updated": 300, "busy": 10, "idle": 20}},
             {"id": "ses_child_running", "title": "Child 1", "agent": "factory",
              "parentID": "ses_parent",
-             "time": {"updated": 200, "busy": 10, "idle": 20}},
+             "time": {"updated": 200, "busy": 40, "idle": 30}},
             {"id": "ses_child_failed", "title": "Child 2", "agent": "factory",
              "parentID": "ses_parent", "outcome": "failed",
              "time": {"updated": 150, "busy": 10, "idle": 20}},
@@ -4457,8 +4461,8 @@ class SessionTreeApiTest(unittest.TestCase):
         def fake_api(method, path, body=None, timeout=5):
             if method == "GET" and path.split("?")[0] == "/api/session":
                 return 200, {"data": raw}
-            if method == "GET" and path == "/api/session/active":
-                return 200, {"data": {"ses_child_running": {"type": "running"}}}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
             return 404, {"error": "not found"}
 
         self.bridge._api = fake_api
@@ -4466,6 +4470,7 @@ class SessionTreeApiTest(unittest.TestCase):
         by_id = {s["id"]: s for s in sessions}
         self.assertEqual(by_id["ses_parent"]["parent_id"], None)
         self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_parent"]["children_count"], 3)
         self.assertEqual(by_id["ses_parent"]["status"], "done")
         self.assertEqual(by_id["ses_child_running"]["parent_id"], "ses_parent")
         self.assertEqual(by_id["ses_child_running"]["status"], "running")
@@ -4485,8 +4490,8 @@ class SessionTreeApiTest(unittest.TestCase):
         def fake_api(method, path, body=None, timeout=5):
             if method == "GET" and path.split("?")[0] == "/api/session":
                 return 200, {"data": raw}
-            if method == "GET" and path == "/api/session/active":
-                return 200, {"data": {}}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
             return 404, {"error": "not found"}
 
         self.bridge._api = fake_api
@@ -4494,6 +4499,7 @@ class SessionTreeApiTest(unittest.TestCase):
         self.assertEqual(by_id["ses_child"]["status"], "running")
         self.assertEqual(by_id["ses_parent"]["children_running"], 1)
         self.assertEqual(by_id["ses_parent"]["children_count"], 1)
+        self.assertEqual(by_id["ses_child"]["children_running"], 0)
 
     def test_list_sessions_fetches_past_the_newest_fifty(self):
         paths = []
@@ -4514,8 +4520,8 @@ class SessionTreeApiTest(unittest.TestCase):
             paths.append(path)
             if method == "GET" and path.split("?")[0] == "/api/session":
                 return 200, {"data": raw}
-            if method == "GET" and path == "/api/session/active":
-                return 200, {"data": {}}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
             return 404, {"error": "not found"}
 
         self.bridge._api = fake_api
@@ -4525,7 +4531,7 @@ class SessionTreeApiTest(unittest.TestCase):
         self.assertEqual(by_id["ses_parent"]["children_running"], 1)
         self.assertEqual(by_id["ses_parent"]["children_count"], 1)
 
-    def test_tree_fetches_children_by_parent_id_and_tool_calls(self):
+    def test_tree_fetches_children_by_parent_id_immediately(self):
         tree_paths = []
 
         def fake_api(method, path, body=None, timeout=5):
@@ -4542,15 +4548,7 @@ class SessionTreeApiTest(unittest.TestCase):
                      "time": {"updated": 200, "busy": 40, "idle": 30}},
                 ]}
             if "/message" in path:
-                sid = path.split("/")[3]
-                return 200, {"data": [
-                    {"type": "assistant", "time": {"created": 1000}, "content": [
-                        {"type": "tool", "name": "shell", "id": f"call_{sid}",
-                         "state": {"status": "running",
-                                   "input": {"command": "sleep 30"},
-                                   "output": ""}},
-                    ]},
-                ]}
+                raise AssertionError("tree response must not fetch message history")
             return 404, {"error": "not found"}
 
         self.bridge._api = fake_api
@@ -4563,13 +4561,40 @@ class SessionTreeApiTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in tree["children"]], ["ses_child"])
         self.assertEqual(tree["children"][0]["status"], "running")
         self.assertEqual(tree["children"][0]["agent"], "factory")
-        self.assertIn("ses_parent", tree["tool_calls"])
-        self.assertIn("ses_child", tree["tool_calls"])
-        self.assertEqual(tree["tool_calls"]["ses_child"][0]["command"], "sleep 30")
+        self.assertNotIn("tool_calls", tree)
         self.assertTrue(any(
             p.startswith("/api/session?parentID=ses_parent") for p in tree_paths
         ))
         self.assertNotIn("/api/session/active", tree_paths)
+
+    def test_overview_reuses_list_snapshot_for_preview_request(self):
+        calls = []
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 300, "busy": 10, "idle": 20}},
+            {"id": "ses_child", "title": "Child", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 200, "busy": 40, "idle": 30}},
+        ]
+
+        def fake_api(method, path, body=None, timeout=5):
+            calls.append(path)
+            if path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            if "/message" in path:
+                return 200, {"data": []}
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        first = self.bridge.session_overview(limit=20, history_limit=0)
+        second = self.bridge.session_overview(limit=20, history_limit=1)
+        list_calls = [p for p in calls if p.split("?")[0] == "/api/session"]
+        self.assertEqual(len(list_calls), 1)
+        self.assertEqual(len(first), 2)
+        self.assertEqual([s["id"] for s in first], [s["id"] for s in second])
+        self.assertEqual(second[0]["children_running"], 1)
 
     def test_session_tool_calls_keeps_only_active_or_long_shell_calls(self):
         # opencode returns desc when latest=True; session_history reverses to oldest-first.
@@ -4635,7 +4660,7 @@ class SessionDetailRouteTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
-    def test_session_tree_route_returns_children_and_tool_calls(self):
+    def test_session_tree_route_returns_children_without_history(self):
         def fake_api(method, path, body=None, timeout=5):
             if path == "/api/session/ses_parent":
                 return 200, {"data": {
@@ -4649,7 +4674,7 @@ class SessionDetailRouteTest(unittest.TestCase):
                      "time": {"updated": 200, "busy": 30, "idle": 20}},
                 ]}
             if "/message" in path:
-                return 200, {"data": []}
+                raise AssertionError("tree route must not fetch message history")
             return 404, {"error": "not found"}
 
         self.bridge._api = fake_api
@@ -4657,15 +4682,43 @@ class SessionDetailRouteTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["depth_limit"], 1)
         self.assertEqual(body["session"]["id"], "ses_parent")
+        self.assertEqual(body["session"]["children_running"], 1)
+        self.assertEqual(body["session"]["children_count"], 1)
         self.assertEqual(body["children"][0]["id"], "ses_child")
         self.assertEqual(body["children"][0]["status"], "running")
-        self.assertIn("ses_child", body["tool_calls"])
+        self.assertNotIn("tool_calls", body)
 
-    def test_session_detail_returns_tool_calls(self):
+    def test_session_tools_route_returns_shell_calls(self):
+        def fake_api(method, path, body=None, timeout=5):
+            if "/api/session/ses_child/message" in path:
+                return 200, {"data": [
+                    {"type": "assistant", "time": {"created": 1000}, "content": [
+                        {"type": "tool", "name": "shell", "id": "call_1",
+                         "state": {"status": "running", "input": {"command": "pytest -q"}, "output": ""}},
+                    ]},
+                ]}
+            if path == "/api/session/active":
+                raise AssertionError("tools route must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, body = self._get("/sessions/ses_child/tools")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["tool_calls"]), 1)
+        self.assertEqual(body["tool_calls"][0]["command"], "pytest -q")
+        self.assertEqual(body["tool_calls"][0]["status"], "running")
+
+    def test_session_detail_returns_children_and_tool_calls(self):
         def fake_api(method, path, body=None, timeout=5):
             if method == "GET" and path == "/api/session/ses_parent":
                 return 200, {"data": {"id": "ses_parent", "title": "Run", "agent": "general",
                                       "time": {"updated": 300, "busy": 1, "idle": 2}}}
+            if method == "GET" and path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": "ses_child", "title": "Child", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200, "busy": 30, "idle": 20}},
+                ]}
             if method == "GET" and "/api/session/ses_parent/message" in path:
                 return 200, {"data": [
                     {"type": "assistant", "time": {"created": 1000}, "content": [
@@ -4681,7 +4734,10 @@ class SessionDetailRouteTest(unittest.TestCase):
         status, body = self._get("/sessions/ses_parent")
         self.assertEqual(status, 200)
         self.assertEqual(body["id"], "ses_parent")
+        self.assertEqual(body["parent_id"], None)
         self.assertEqual(body["status"], "done")
+        self.assertEqual(body["children_running"], 1)
+        self.assertEqual(body["children_count"], 1)
         self.assertEqual(len(body["tool_calls"]), 1)
         self.assertEqual(body["tool_calls"][0]["command"], "pytest -q")
         self.assertEqual(body["tool_calls"][0]["status"], "running")

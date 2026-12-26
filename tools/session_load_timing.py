@@ -42,11 +42,19 @@ def _load_bridge(state: Path):
 
 def _fake_opencode(sessions: int, latency: float, messages: int,
                    blank_titles: bool = False):
+    calls: list[str] = []
+
     def run(cmd, **kwargs):
         time.sleep(latency)
         path = cmd[3]
+        calls.append(path)
+        if path == "/api/session/active":
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {}}), "")
+        if path.startswith("/api/session?parentID="):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": []}), "")
         if path.split("?")[0] == "/api/session":
-            data = {"data": [
+            data = [
                 {
                     "id": f"ses_{index}",
                     "title": "" if blank_titles else f"Session {index}",
@@ -54,8 +62,16 @@ def _fake_opencode(sessions: int, latency: float, messages: int,
                     "time": {"updated": 1000 - index},
                 }
                 for index in range(sessions)
-            ]}
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(data), "")
+            ]
+            if sessions:
+                data.append({
+                    "id": "ses_0_child",
+                    "title": "Child 0",
+                    "agent": "factory",
+                    "parentID": "ses_0",
+                    "time": {"updated": 0, "busy": 10, "idle": 1},
+                })
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": data}), "")
         if cmd[2] == "GET" and path.startswith("/api/session/") and path.count("/") == 3:
             sid = path.split("/")[3]
             title = "" if blank_titles else f"Session {sid}"
@@ -87,6 +103,8 @@ def _fake_opencode(sessions: int, latency: float, messages: int,
             return subprocess.CompletedProcess(
                 cmd, 0, json.dumps({"data": data_messages}), "")
         raise AssertionError(f"unexpected opencode call: {path}")
+
+    run.calls = calls
     return run
 
 
@@ -102,6 +120,8 @@ def _clear_caches(bridge) -> None:
         bridge._HISTORY_CACHE.clear()
         bridge._TITLE_CACHE.clear()
         bridge._TITLE_STATE.clear()
+    with bridge._SESSION_SNAPSHOT_LOCK:
+        bridge._SESSION_SNAPSHOT = None
 
 
 def benchmark(sessions: int = 10, latency: float = 0.47, messages: int = 5,
@@ -118,9 +138,9 @@ def benchmark(sessions: int = 10, latency: float = 0.47, messages: int = 5,
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            fake = _fake_opencode(sessions, latency, messages, blank_titles)
             with unittest.mock.patch.object(
-                bridge.subprocess, "run",
-                side_effect=_fake_opencode(sessions, latency, messages, blank_titles),
+                bridge.subprocess, "run", side_effect=fake,
             ):
                 legacy_start = time.perf_counter()
                 _, listing = _get(port, f"/sessions?limit={sessions}")
@@ -137,6 +157,7 @@ def benchmark(sessions: int = 10, latency: float = 0.47, messages: int = 5,
                 warm, _ = _get(port, f"/sessions?limit={sessions}&history={messages}")
 
                 _clear_caches(bridge)
+                two_phase_start_index = len(fake.calls)
                 two_phase_start = time.perf_counter()
                 _get(port, f"/sessions?limit={sessions}")
                 _, body = _get(
@@ -144,10 +165,25 @@ def benchmark(sessions: int = 10, latency: float = 0.47, messages: int = 5,
                 two_phase = time.perf_counter() - two_phase_start
                 if any(len(session["messages"]) != messages for session in body["sessions"]):
                     raise AssertionError("two-phase response is missing previews")
+                two_phase_calls = fake.calls[two_phase_start_index:]
+                two_phase_list_calls = sum(
+                    1 for path in two_phase_calls
+                    if path.split("?")[0] == "/api/session"
+                    and "parentID=" not in path
+                )
+                active_calls = sum(
+                    1 for path in fake.calls if path == "/api/session/active")
         finally:
             server.shutdown()
             server.server_close()
-        return {"legacy": legacy, "cold": cold, "warm": warm, "two_phase": two_phase}
+        return {
+            "legacy": legacy,
+            "cold": cold,
+            "warm": warm,
+            "two_phase": two_phase,
+            "two_phase_list_calls": two_phase_list_calls,
+            "active_calls": active_calls,
+        }
 
 
 def main() -> int:
