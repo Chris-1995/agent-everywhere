@@ -440,14 +440,15 @@ class ChatTemplateTest {
             onVoice = { retried++ },
         )
 
-        val items = template.singleList!!.items
+        val list = template.singleList!!
+        val items = list.items
         assertTrue(items.size <= CHAT_MAX_ITEMS)
         assertTrue(items.any { it is ConversationItem })
         val retryIndex = items.indexOfFirst {
             it is Row && it.title.toString() == VOICE_RETRY_TITLE
         }
         assertTrue(retryIndex >= 0)
-        items.select(retryIndex)
+        list.select(retryIndex)
         assertEquals(1, retried)
     }
 
@@ -467,14 +468,15 @@ class ChatTemplateTest {
             onDiscardVoice = { discarded++ },
         )
 
-        val items = template.singleList!!.items
+        val list = template.singleList!!
+        val items = list.items
         val errorIndex = items.indexOfFirst {
             it is Row &&
                 it.title.toString() == "network" &&
                 it.texts.singleOrNull()?.toString() == VOICE_DISCARD_TITLE
         }
         assertTrue(errorIndex >= 0)
-        items.select(errorIndex)
+        list.select(errorIndex)
         assertEquals(1, discarded)
     }
 
