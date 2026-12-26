@@ -734,7 +734,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `No compose hierarchies found` exception and retry until timeout. On the slow
   software-rendered emulator the new input text can arrive one composition after
   `performTextInput`, so send clicks first call `waitUntilTagEnabled("chat_send")` (an
-  earlier click on the still-disabled node is a silent no-op). Workflow job `emulator-e2e`
+  earlier click on the still-disabled node is a silent no-op). Two more E2E timings:
+  focusing opens the keyboard and the composer moves above it only once the IME inset
+  reaches Compose, so `clickChatSend` waits until the send button sits in the upper 75 %
+  of the root and has held still before tapping (a tap at the old bottom position lands
+  on the keyboard or gesture bar and the message is never sent); and each answer posts a
+  high-importance notification whose heads-up pins for about 5.7 s, whose unpin makes
+  SystemUI hide the IME, so `PhoneE2ETest` cancels all notifications in `setUp` and
+  `tearDown` to keep that out of the next test. Workflow job `emulator-e2e`
   depends on `debug`,
   boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
   it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
@@ -1192,12 +1199,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `android_auto_e2e.py` seeds 20 local chat entries via `adb shell run-as` into
   `files/local-chats.json` before the app starts (seven mirroring the fake bridge plus
   `ses_car_9..21`), logs `getContentLimit`, asserts page 1 renders cards and `more=true`,
-  opens Add Existing and waits for a logged result row (`visible=8`, `Road trip notes`,
-  kind, updated time), returns, sets the debug search query to `tire`, reopens the picker
-  and asserts the filtered `ses_car_8|Tire check|work|...` row, taps that result, asserts
-  the chat history request, the `openSession`/`addExistingPicked` log and the local chat
-  list containing `ses_car_8`, then returns and walks rotary focus to `More` until page 2
-  logs different cards. It asserts no `DELETE /sessions` and saves DHU screenshots/logcat.
+  opens Add Existing (tap at the Add Existing row in the 720p DHU list; a scan starting
+  at New session created a session and the immediate back raced the push, after which
+  the DHU transport dropped) and waits for a logged result row (`visible=8`, `Road trip
+  notes`, kind, updated time), returns, sets the debug search query to `tire`, reopens
+  the picker and asserts the filtered `ses_car_8|Tire check|work|...` row, taps that
+  result (scan from y=110 down the result column), asserts the chat history request, the
+  `openSession`/`addExistingPicked` log and the local chat list containing `ses_car_8`,
+  then returns and walks rotary focus to `More` until page 2 logs different cards,
+  starting each candidate rotation count from a fresh list. Each attempt truncates
+  `fake-bridge-requests.log` before starting the fake bridge, otherwise reruns in the
+  same emulator matched the previous attempt's `GET /sessions` and believed the app had
+  opened before actually clicking it. It asserts no `DELETE /sessions` and saves DHU
+  screenshots/logcat.
 - Unit tests: `SessionListTemplateTest` covers the More row advancing instead of opening
   a hidden session, page 2 showing the remaining sessions, the three-page bound with
   hidden count/search selection, offline status rows still reaching seven sessions via

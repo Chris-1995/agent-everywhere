@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -89,6 +90,7 @@ class PhoneE2ETest {
     @Before
     fun setUp() {
         clearChatCache()
+        clearNotifications()
         server = FakeBridgeServer().start()
     }
 
@@ -104,6 +106,12 @@ class PhoneE2ETest {
         scenario = null
         server.stop()
         clearChatCache()
+        clearNotifications()
+    }
+
+    private fun clearNotifications() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancelAll()
     }
 
     private fun clearChatCache() {
@@ -179,7 +187,8 @@ class PhoneE2ETest {
 
         onNodeWithTag("chat_input").performTextInput("Hello bridge")
         waitUntilTagEnabled("chat_send")
-        onNodeWithTag("chat_send").assertIsEnabled().performClick()
+        onNodeWithTag("chat_send").assertIsEnabled()
+        clickChatSend()
         waitForText("Answer from bridge")
         onNodeWithText("Hello bridge").assertIsDisplayed()
         val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
@@ -413,7 +422,7 @@ class PhoneE2ETest {
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What happened last night?")
         waitUntilTagEnabled("chat_send")
-        onNodeWithTag("chat_send").performClick()
+        clickChatSend()
         waitForText("Denkt nach…")
         screenshot("04-chat-waiting")
         server.sayGate?.countDown()
@@ -423,7 +432,7 @@ class PhoneE2ETest {
         server.sayFailureStatus = 503
         onNodeWithTag("chat_input").performTextInput("Please retry this")
         waitUntilTagEnabled("chat_send")
-        onNodeWithTag("chat_send").performClick()
+        clickChatSend()
         waitForText("Send failed")
         waitForInputText("Please retry this")
         onNodeWithTag("chat_input").assertTextContains("Please retry this")
@@ -445,7 +454,7 @@ class PhoneE2ETest {
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What changed last night?")
         waitUntilTagEnabled("chat_send")
-        onNodeWithTag("chat_send").performClick()
+        clickChatSend()
         waitForText("Denkt nach…")
 
         server.partialAnswer = partialOne
@@ -720,7 +729,7 @@ class PhoneE2ETest {
 
         onNodeWithTag("chat_input").performTextInput("Plan the garden")
         waitUntilTagEnabled("chat_send")
-        onNodeWithTag("chat_send").performClick()
+        clickChatSend()
         waitForText("Answer from bridge")
         onNodeWithTag("chat_back").performClick()
         waitForTag("session_row_new-session-1")
@@ -1636,6 +1645,35 @@ class PhoneE2ETest {
                 SemanticsProperties.TextSelectionRange in nodes.first().config &&
                 nodes.first().config[SemanticsProperties.TextSelectionRange] == expected
         }
+    }
+
+    // Focusing the field opens the keyboard, and the composer only moves above it
+    // after the IME inset reaches Compose. On the slow emulator a tap at the pre-IME
+    // position lands on the keyboard or gesture bar and the message is never sent.
+    // Wait for the send button to sit above the keyboard and stay there for a moment.
+    private fun clickChatSend() {
+        val rootHeight = compose.onRoot().fetchSemanticsNode().boundsInRoot.height
+        var last: Rect? = null
+        var stableSince = 0L
+        compose.waitUntil(timeoutMillis = 15_000) {
+            val bounds = try {
+                compose.onNodeWithTag("chat_send").fetchSemanticsNode().boundsInRoot
+            } catch (_: AssertionError) {
+                null
+            } catch (_: IllegalStateException) {
+                null
+            }
+            val now = System.nanoTime()
+            if (bounds != null && bounds == last && bounds.bottom <= rootHeight * 0.75f) {
+                if (stableSince == 0L) stableSince = now
+                now - stableSince >= 150_000_000L
+            } else {
+                last = bounds
+                stableSince = 0L
+                false
+            }
+        }
+        onNodeWithTag("chat_send").performClick()
     }
 
     private fun waitUntilTagEnabled(tag: String) {

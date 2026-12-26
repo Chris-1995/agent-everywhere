@@ -804,20 +804,29 @@ def wait_local_chat_list_contains(needle: str, timeout: float = 20) -> str:
     raise RuntimeError(f"local chat list did not contain {needle!r}: {last!r}")
 
 
+ADD_EXISTING_TAP_X = 400
+ADD_EXISTING_ROW_Y = 199
+LIST_ROW_STEP = 58
+
+
 def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
     """Tap the Add Existing row and wait for the search picker's server lookup.
 
-    The row sits near the top of the list above the session cards. A wrong tap on a
-    session card or New session opens a screen, which we leave again before the next
-    position, so a status row change or card height cannot leave the test stuck.
+    With a connected status row there are two rows above the cards: New session at
+    about y=120 and Add Existing at about y=199 in the 720p DHU list. Tapping New
+    session created a session and its immediate back raced the pushed screen, so the
+    tap targets the Add Existing row first; later candidates only cover extra status
+    rows above it. A tap that still opens another screen waits for that screen to
+    finish before backing out.
     """
     log("opening Add Existing from the car session list")
-    for y in range(110, 480, 24):
+    for rows_above in (0, 1, 2):
         before = log_offset(requests_log)
         screens = app_log_count("addExistingScreen")
-        if not dhu.send(f"tap 400 {y}"):
+        y = ADD_EXISTING_ROW_Y + rows_above * LIST_ROW_STEP
+        if not dhu.send(f"tap {ADD_EXISTING_TAP_X} {y}"):
             raise RuntimeError("DHU stopped while opening Add Existing")
-        deadline = time.time() + 2.5
+        deadline = time.time() + 5
         picker_opened = False
         wrong_screen = False
         while time.time() < deadline:
@@ -834,14 +843,15 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
                 break
             time.sleep(0.25)
         if picker_opened:
-            picker_line = wait_new_request_contains(requests_log, before, "history=1", 10)
+            picker_line = wait_new_request_contains(requests_log, before, "limit=20", 10)
             if picker_line is None:
                 raise RuntimeError("Add Existing opened without loading server sessions")
             log(f"Add Existing picker opened: {picker_line}")
             return
         if wrong_screen:
+            time.sleep(1.5)
             dhu.send("keycode back")
-            time.sleep(1.2)
+            time.sleep(1.5)
     raise RuntimeError("Add Existing row did not open from the car session list")
 
 
@@ -859,10 +869,10 @@ def return_to_session_list(dhu: Dhu) -> str:
 def tap_picker_result(dhu: Dhu, session_id: str, baseline_open: int, baseline_picked: int) -> str:
     """Tap the single filtered Add Existing result row and wait for the pick log."""
     log(f"tapping filtered Add Existing result {session_id}")
-    for y in range(200, 460, 18):
+    for y in range(110, 460, 16):
         if not dhu.send(f"tap 640 {y}"):
             raise RuntimeError("DHU stopped while picking an Add Existing result")
-        time.sleep(0.8)
+        time.sleep(0.5)
         if app_log_count("addExistingPicked=") > baseline_picked:
             line = wait_app_log("addExistingPicked=", timeout=2)
             if line is None or session_id not in line:
@@ -877,25 +887,33 @@ def tap_picker_result(dhu: Dhu, session_id: str, baseline_open: int, baseline_pi
 
 
 def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
-    """Move rotary focus to the More row and assert the list advances to page 2."""
+    """Move rotary focus to the More row and assert the list advances to page 2.
+
+    Rotary focus starts on New session again after every return to the list, so each
+    candidate rotation count starts from a fresh list. A click on a card or the New
+    session row opens a screen; that is left before the next count is tried.
+    """
     log("paging the car session list with More")
     baseline = app_log_count("sessionsPage=2")
-    for rotations in (6, 7, 8, 9, 10, 11, 5, 12, 14):
+    for rotations in (5, 6, 4, 7, 3, 8, 9, 2, 10, 11, 12, 13, 14, 1):
         before = log_offset(requests_log)
+        before_list = app_log_count("sessionsList page=1")
         for _ in range(rotations):
             if not dhu.send("dpad rotate right"):
                 raise RuntimeError("DHU stopped while paging the session list")
             time.sleep(0.12)
         dhu.send("dpad click")
-        time.sleep(1.0)
+        time.sleep(1.2)
         marker = wait_new_app_log("sessionsPage=2", baseline, timeout=0.5)
         if marker:
             log(f"car session list advanced to the next page: {marker}")
             return
         new_text = request_log_since(requests_log, before)
         if new_text.strip():
-            dhu.send("keycode back")
             time.sleep(1.2)
+            dhu.send("keycode back")
+            wait_new_app_log("sessionsList page=1", before_list, timeout=15)
+            time.sleep(0.8)
     raise RuntimeError("More row did not advance the car session list")
 
 
@@ -957,6 +975,10 @@ def main() -> int:
         wait_boot()
         disable_play_store_updates()
         bridge_log = OUT / "fake-bridge.log"
+        requests_log = OUT / "fake-bridge-requests.log"
+        # Every attempt runs in the same emulator and output directory; a stale log would
+        # make the launcher scan believe the app opened before it clicked it.
+        requests_log.write_text("", encoding="utf-8")
         fake = subprocess.Popen(
             [
                 sys.executable,
@@ -964,7 +986,7 @@ def main() -> int:
                 "--port",
                 "8765",
                 "--log",
-                str(OUT / "fake-bridge-requests.log"),
+                str(requests_log),
             ],
             stdout=open(bridge_log, "w", encoding="utf-8"),
             stderr=subprocess.STDOUT,
@@ -992,7 +1014,6 @@ def main() -> int:
         dhu = ensure_dhu(dhu, ui)
         dhu.send("focus video")
         dhu.screenshot(OUT / "11-dhu-launcher.png")
-        requests_log = OUT / "fake-bridge-requests.log"
         adb("logcat", "-c")
         log("opening Agent Everywhere from the Android Auto launcher")
         dhu = open_agent_everywhere(dhu, ui, requests_log)

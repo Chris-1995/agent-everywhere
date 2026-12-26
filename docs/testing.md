@@ -57,6 +57,13 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   once when nothing rendered, and fails with the dialog state and search text when the
   second wait misses too. A dialog that rendered without the expected row is not
   retried, it fails immediately.
+- Answer notifications are high importance; their heads-up pins for about 5.7 s and
+  when it unpins SystemUI hides the current IME, which interrupted a Send tap in the
+  following test. `PhoneE2ETest` cancels all notifications in `setUp` and `tearDown`.
+  Focusing the field opens the keyboard and `safeDrawing` moves the composer above it
+  only after the IME inset reaches Compose; `clickChatSend` waits for the send button to
+  sit in the upper 75 % of the root and hold still before tapping, because a tap at the
+  old bottom position lands on the keyboard or gesture bar and the message is never sent.
 - `.github/scripts/emulator-e2e.sh` sets `hide_error_dialogs 1` before the suite. A
   Pixel Launcher ANR dialog takes window focus, and Android denies clipboard reads to an
   unfocused app, which otherwise breaks the composer paste semantics action. Compose
