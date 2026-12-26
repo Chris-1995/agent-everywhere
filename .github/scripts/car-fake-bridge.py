@@ -20,25 +20,64 @@ SESSIONS = [
         "id": "ses_car_1",
         "title": "Road trip notes",
         "kind": "general",
+        "updated": 1_700_000_700_000,
         "messages": [
-            {"role": "user", "text": "Pack the charger", "time": 1_700_000_000_000},
-            {"role": "assistant", "text": "Charger is on the list.", "time": 1_700_000_001_000},
+            {"role": "user", "text": "Pack the charger", "time": 1_700_000_700_000},
+            {"role": "assistant", "text": "Charger is on the list.", "time": 1_700_000_701_000},
         ],
     },
     {
         "id": "ses_car_2",
         "title": "Build status",
         "kind": "work",
+        "updated": 1_700_000_600_000,
         "messages": [
-            {"role": "assistant", "text": "Pipeline is green.", "time": 1_700_000_100_000},
+            {"role": "assistant", "text": "Pipeline is green.", "time": 1_700_000_601_000},
         ],
     },
     {
         "id": "ses_car_3",
         "title": "Decide the route",
         "kind": "decision",
+        "updated": 1_700_000_500_000,
         "messages": [
-            {"role": "assistant", "text": "Which route should we take?", "time": 1_700_000_200_000},
+            {"role": "assistant", "text": "Which route should we take?", "time": 1_700_000_501_000},
+        ],
+    },
+    {
+        "id": "ses_car_4",
+        "title": "Garden plan",
+        "kind": "general",
+        "updated": 1_700_000_400_000,
+        "messages": [
+            {"role": "assistant", "text": "Beans and tomatoes first.", "time": 1_700_000_401_000},
+        ],
+    },
+    {
+        "id": "ses_car_5",
+        "title": "Nightly run",
+        "kind": "work",
+        "updated": 1_700_000_300_000,
+        "messages": [
+            {"role": "assistant", "text": "All tests pass.", "time": 1_700_000_301_000},
+        ],
+    },
+    {
+        "id": "ses_car_6",
+        "title": "Invoice review",
+        "kind": "general",
+        "updated": 1_700_000_200_000,
+        "messages": [
+            {"role": "assistant", "text": "The totals match.", "time": 1_700_000_201_000},
+        ],
+    },
+    {
+        "id": "ses_car_7",
+        "title": "Tire check",
+        "kind": "general",
+        "updated": 1_700_000_100_000,
+        "messages": [
+            {"role": "assistant", "text": "Pressure looks fine.", "time": 1_700_000_101_000},
         ],
     },
 ]
@@ -76,9 +115,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True})
             return
         if parsed.path == "/sessions":
+            limit = int((query.get("limit") or [str(len(SESSIONS))])[0])
             history_limit = int((query.get("history") or ["0"])[0])
             sessions = []
-            for session in SESSIONS:
+            for session in SESSIONS[: max(limit, 0)]:
                 item = dict(session)
                 if history_limit > 0:
                     item["messages"] = session["messages"][-history_limit:]

@@ -6,7 +6,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 
 fun isVpnConnected(context: Context): Boolean =
-    isVpnConnected(context.getSystemService(ConnectivityManager::class.java))
+    debugVpnConnected(context)
+        ?: isVpnConnected(context.getSystemService(ConnectivityManager::class.java))
 
 private fun isVpnConnected(manager: ConnectivityManager?): Boolean {
     val network = manager?.activeNetwork ?: return false

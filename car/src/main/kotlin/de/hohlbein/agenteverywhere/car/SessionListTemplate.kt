@@ -17,27 +17,77 @@ private const val SESSIONS_TITLE = "Sessions"
 private const val NEW_SESSION_TITLE = "New session"
 internal const val ADD_EXISTING_TITLE = "Add Existing"
 private const val REMOVE_TITLE = "Remove from list?"
-// The car host drops list items past the sixth row.
+// Fallback for ConstraintManager.CONTENT_LIMIT_TYPE_LIST; the host drops items past its limit.
 internal const val SESSION_LIST_MAX_ITEMS = 6
-internal const val SESSION_LIST_MORE = "More sessions — remove one to see the rest"
+// ListTemplate.Builder keeps only the first 100 items.
+internal const val SESSION_LIST_LIBRARY_MAX_ITEMS = 100
+// The host allows five template steps per task; two More taps stay well inside that.
+internal const val SESSION_LIST_MAX_PAGES = 3
+internal const val SESSION_LIST_MORE = "More sessions"
+internal const val CAR_E2E_LOG_TAG = "CarE2E"
 
 internal sealed interface SessionSelection {
     data object Create : SessionSelection
     data object AddExisting : SessionSelection
     data object Retry : SessionSelection
+    data object More : SessionSelection
     data class Open(val index: Int) : SessionSelection
     data object Ignore : SessionSelection
 }
 
+internal data class SessionListPage(
+    val sessions: List<BridgeSession>,
+    val hasMore: Boolean,
+    val pageIndex: Int,
+    val pageCount: Int,
+)
+
+internal fun sessionListRowLimit(listLimit: Int): Int =
+    if (listLimit <= 0) {
+        SESSION_LIST_MAX_ITEMS
+    } else {
+        listLimit.coerceAtMost(SESSION_LIST_LIBRARY_MAX_ITEMS)
+    }
+
+// Pages local sessions: earlier pages keep one slot for the More row, the last page
+// fills the remaining capacity. The page count is bounded so page taps stay within the
+// host's template quota.
+internal fun sessionListPage(
+    sessions: List<BridgeSession>,
+    capacity: Int,
+    page: Int = 0,
+    maxPages: Int = SESSION_LIST_MAX_PAGES,
+): SessionListPage {
+    val limit = capacity.coerceAtLeast(0)
+    if (limit == 0) return SessionListPage(emptyList(), false, 0, 1)
+    if (limit == 1) return SessionListPage(sessions.take(1), false, 0, 1)
+    val pageSize = limit - 1
+    val pageLimit = maxPages.coerceAtLeast(1)
+    var pageCount = 1
+    while (pageCount < pageLimit && (pageCount - 1) * pageSize + limit < sessions.size) {
+        pageCount++
+    }
+    val index = page.coerceIn(0, pageCount - 1)
+    val start = index * pageSize
+    val take = if (index == pageCount - 1) limit else pageSize
+    return SessionListPage(
+        sessions = sessions.drop(start).take(take),
+        hasMore = index < pageCount - 1,
+        pageIndex = index,
+        pageCount = pageCount,
+    )
+}
+
 // Maps a list index to the row it points at: status rows, the load error with its Retry
 // row and the creation error sit above the New session and Add Existing rows, sessions
-// below them.
+// and the optional More row below them.
 internal fun sessionSelection(
     index: Int,
     offlineRowCount: Int,
     hasErrorRow: Boolean,
     hasLoadErrorRow: Boolean = false,
     visibleSessions: Int = Int.MAX_VALUE,
+    hasMoreRow: Boolean = false,
 ): SessionSelection {
     val loadErrorRowCount = if (hasLoadErrorRow) 2 else 0
     val newSessionIndex = offlineRowCount + loadErrorRowCount + if (hasErrorRow) 1 else 0
@@ -50,6 +100,7 @@ internal fun sessionSelection(
         index == addExistingIndex -> SessionSelection.AddExisting
         index > addExistingIndex && sessionIndex < visibleSessions ->
             SessionSelection.Open(sessionIndex)
+        hasMoreRow && index == addExistingIndex + 1 + visibleSessions -> SessionSelection.More
         else -> SessionSelection.Ignore
     }
 }
@@ -72,6 +123,9 @@ fun buildSessionListTemplate(
     onAddExisting: () -> Unit = {},
     onSelected: (BridgeSession) -> Unit = {},
     onDelete: (BridgeSession) -> Unit = {},
+    page: Int = 0,
+    listLimit: Int = SESSION_LIST_MAX_ITEMS,
+    onMore: () -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
     if (loading || creating) return loadingTemplate(SESSIONS_TITLE, status, context)
@@ -100,6 +154,7 @@ fun buildSessionListTemplate(
                     SessionSelection.Create -> onCreate()
                     SessionSelection.AddExisting -> onAddExisting()
                     SessionSelection.Retry -> onRetry()
+                    SessionSelection.More -> onMore()
                     else -> Unit
                 }
             }
@@ -118,10 +173,8 @@ fun buildSessionListTemplate(
     }
     val createErrorRow = createError?.let { Row.Builder().setTitle(it).build() }
     val topRows = offlineRows + loadErrorRows + listOfNotNull(createErrorRow)
-    val capacity = (SESSION_LIST_MAX_ITEMS - topRows.size - 2).coerceAtLeast(0)
-    val needsMore = sessions.size > capacity
-    val showMore = needsMore && capacity > 1
-    val take = if (showMore) capacity - 1 else capacity
+    val capacity = (sessionListRowLimit(listLimit) - topRows.size - 2).coerceAtLeast(0)
+    val pageData = sessionListPage(sessions, capacity, page)
     val list = ItemList.Builder()
         .setOnSelectedListener { index ->
             when (
@@ -130,13 +183,15 @@ fun buildSessionListTemplate(
                     offlineRows.size,
                     hasErrorRow = createErrorRow != null,
                     hasLoadErrorRow = hasLoadErrorRow,
-                    visibleSessions = take,
+                    visibleSessions = pageData.sessions.size,
+                    hasMoreRow = pageData.hasMore,
                 )
             ) {
                 SessionSelection.Create -> onCreate()
                 SessionSelection.AddExisting -> onAddExisting()
                 SessionSelection.Retry -> onRetry()
-                is SessionSelection.Open -> sessions.getOrNull(selection.index)?.let(onSelected)
+                SessionSelection.More -> onMore()
+                is SessionSelection.Open -> pageData.sessions.getOrNull(selection.index)?.let(onSelected)
                 SessionSelection.Ignore -> Unit
             }
         }
@@ -144,8 +199,8 @@ fun buildSessionListTemplate(
             topRows.forEach { addItem(it) }
             addItem(newSessionRow())
             addItem(addExistingRow(enabled = !status.offline))
-            sessions.take(take).forEach { addItem(conversationItem(it, context, onDelete)) }
-            if (showMore) {
+            pageData.sessions.forEach { addItem(conversationItem(it, context, onDelete)) }
+            if (pageData.hasMore) {
                 addItem(Row.Builder().setTitle(SESSION_LIST_MORE).build())
             }
         }

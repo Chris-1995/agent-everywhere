@@ -59,7 +59,9 @@ class AddExistingTemplateTest {
         val rowList = rows(template)
         assertEquals(ADD_EXISTING_MAX_ITEMS, rowList.size)
         assertEquals("Session 1", rowList[0].title.toString())
-        assertEquals("Preview 1", rowList[0].texts.single().toString())
+        val detail = rowList[0].texts.single().toString()
+        assertTrue(detail.startsWith("General · "))
+        assertTrue(detail.endsWith("Preview 1"))
         assertEquals(ADD_EXISTING_MORE, rowList.last().title.toString())
 
         rowList[0].onClickDelegate!!.sendClick(doneCallback)
@@ -92,6 +94,25 @@ class AddExistingTemplateTest {
     }
 
     @Test
+    fun rowsShowKindAndUpdatedTime() {
+        val template = buildAddExistingTemplate(
+            loadedState(
+                listOf(
+                    Session(
+                        id = "ses_work",
+                        title = "Nightly run",
+                        kind = de.hohlbein.agenteverywhere.shared.SessionKind.WORK,
+                        updated = 1_700_000_000_000,
+                    ),
+                ),
+            ),
+        )
+
+        val detail = rows(template).single().texts.single().toString()
+        assertTrue(Regex("^Work · \\d{2}:\\d{2} · No messages yet$").matches(detail))
+    }
+
+    @Test
     fun blankTitleAndEmptyPreviewHaveReadableFallbacks() {
         val template = buildAddExistingTemplate(
             loadedState(listOf(Session("ses_blank", ""))),
@@ -99,7 +120,7 @@ class AddExistingTemplateTest {
 
         val row = rows(template).single()
         assertEquals(ADD_EXISTING_UNTITLED, row.title.toString())
-        assertEquals("No messages yet", row.texts.single().toString())
+        assertTrue(row.texts.single().toString().endsWith("No messages yet"))
     }
 
     @Test

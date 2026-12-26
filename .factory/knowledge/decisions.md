@@ -518,3 +518,13 @@ recognition, no cached answers.
   returns history -> chat -> session overview; every template shows `Action.BACK` and
   the root session list closes the car app via its `OnBackPressedCallback` (PR #154
   behavior).
+
+- Car session list paging (#168, 2026-12-26): the car session list keeps the
+  `ConversationItem` cards and `New session`/`Add Existing` rows; remaining local
+  sessions are reached through a clickable `More sessions` row bounded to
+  `SESSION_LIST_MAX_PAGES = 3` (host five-template task quota), with page capacity
+  derived from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` (fallback 6,
+  cap 100). Add Existing result rows show title, kind, time and preview, still open the
+  voice-first `SearchTemplate` and add+open in one step. The car E2E fake bridge serves
+  seven sessions, logs the app's `getContentLimit` line and asserts the picker lookup
+  and `sessionsPage=2`.

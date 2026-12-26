@@ -128,10 +128,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with `ConversationItem`s for the sessions in the device-local
-  chat list (`filesDir/local-chats.json` via `FileChatListStore`), capped to the host's
-  six-row budget (`SESSION_LIST_MAX_ITEMS = 6`; extra sessions end in a
-  `More sessions — remove one to see the rest` row), preceded by selectable
-  `New session` and `Add Existing` `Row`s. A fresh install starts empty and shows the `New session` and `Add Existing` rows;
+  chat list (`filesDir/local-chats.json` via `FileChatListStore`), preceded by selectable
+  `New session` and `Add Existing` `Row`s. The page size comes from
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` (fallback
+  `SESSION_LIST_MAX_ITEMS = 6`, library cap 100) minus the rows above it and the `More
+  sessions` row; `sessionListPage` slices up to `SESSION_LIST_MAX_PAGES = 3` pages with
+  `More` advancing to the next page (bound stays inside the host's five template steps
+  per task). A fresh install starts empty and shows the `New session` and `Add Existing` rows;
   nothing is created automatically. Selecting a session pushes `ChatScreen` (or
   `DecisionScreen` for a decision kind). The row creates a session through
   `createCarSession(client)`, which calls the shared `createSession(title = "", channel =
@@ -794,6 +797,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   builds read the global setting `ae_debug_bridge_url` (`DebugBridge.kt`,
   `shared/src/androidMain`); the car `SessionsScreen` uses it only when debuggable and
   release keeps `DEFAULT_BRIDGE_URL`. The job points it at `http://127.0.0.1:8765`,
+  sets `ae_debug_vpn_connected=1` so the no-VPN emulator shows connected status and
+  enables Add Existing,
   starts `.github/scripts/car-fake-bridge.py` on the host and uses `adb reverse
   tcp:8765 tcp:8765`. The APKMirror download is third-party and not cached in the repo;
   the Android Auto version is pinned; onboarding terms are accepted only on the
@@ -1136,3 +1141,34 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Car session list paging (#168, 2026-12-26)
+
+- `SessionsScreen` queries `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`
+  once (`contentLimit`, fallback 6, clamped to the 100-item library cap), logs
+  `getContentLimit=<host value>` under tag `CarE2E`, and passes `page`/`listLimit` to
+  `buildSessionListTemplate`. Reloading resets the page to 0; `nextPage()` is bounded by
+  `SESSION_LIST_MAX_PAGES = 3` (the official paged-list sample uses 2; three pages cover
+  the car's ten-session fetch even with status rows and stay inside the host's five
+  template steps per task).
+- `sessionListPage(sessions, capacity, page, maxPages)` is pure and tested: earlier pages
+  keep one slot for the clickable `More sessions` row, the last page fills the remaining
+  capacity, capacity <= 1 hides `More` as before, and pages past the bound clamp to the
+  last page. `SessionSelection.More` maps the row through the list selection listener
+  (same reason as Retry: Car App rejects rows with own click listeners next to a
+  selectable list). `SESSION_LIST_MAX_ITEMS` stays the fallback constant.
+- `AddExistingTemplate.sessionRow` now shows title plus `Kind · HH:mm · preview` (in
+  that order, truncated with `carRowText`; kind labels are General/Decision/Work/Factory,
+  the time is omitted when `updated` is 0), keeping `No messages yet` and `Untitled
+  session` fallbacks. The car formats the time locally with `java.time` (car minSdk 26)
+  instead of importing the Compose-side `formatTime`.
+- E2E: `.github/scripts/car-fake-bridge.py` serves seven sessions (newest first, with
+  `updated` timestamps and sliced `limit`), so home and Add Existing both exceed six
+  rows. `android_auto_e2e.py` asserts the list request `limit=10&history=5`, reads and
+  logs the app's `getContentLimit=` line, taps the Add Existing row and asserts the
+  picker's `history=1` server lookup, returns to the list and walks rotary focus to
+  `More` until the app logs `sessionsPage=2`, saving DHU screenshots/logcat.
+- Unit tests: `SessionListTemplateTest` covers the More row advancing instead of opening
+  a hidden session, page 2 showing the remaining sessions, the three-page bound, host
+  limit capacity and `sessionSelection` mapping for More; `AddExistingTemplateTest`
+  covers the kind/time row text.

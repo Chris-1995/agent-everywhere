@@ -18,3 +18,21 @@ fun debugBridgeUrl(context: Context): String? {
         Settings.Global.getString(context.contentResolver, DEBUG_BRIDGE_URL_SETTING)
     }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 }
+
+/**
+ * Debug builds can report a connected VPN through a device global setting so the
+ * emulator car E2E (which has no VPN transport) can open the Add Existing picker.
+ * Release builds ignore the setting.
+ */
+const val DEBUG_VPN_CONNECTED_SETTING = "ae_debug_vpn_connected"
+
+fun debugVpnConnected(context: Context): Boolean? {
+    val debuggable = runCatching {
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }.getOrDefault(false)
+    if (!debuggable) return null
+    val value = runCatching {
+        Settings.Global.getString(context.contentResolver, DEBUG_VPN_CONNECTED_SETTING)
+    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return value == "1" || value.equals("true", ignoreCase = true)
+}

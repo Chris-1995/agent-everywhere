@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.car
 
+import android.util.Log
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Template
@@ -63,6 +64,7 @@ class AddExistingScreen(
             }
         })
         vpn.start()
+        Log.d(CAR_E2E_LOG_TAG, "addExisting")
         flow.load()
     }
 

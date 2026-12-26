@@ -1,8 +1,10 @@
 package de.hohlbein.agenteverywhere.car
 
+import android.util.Log
 import androidx.activity.OnBackPressedCallback
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
+import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Template
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -47,6 +49,15 @@ class SessionsScreen(
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var state = CarSessionsState()
+    private var page = 0
+    private val contentLimit by lazy {
+        val hostLimit = runCatching {
+            carContext.getCarService(ConstraintManager::class.java)
+                .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+        }.getOrDefault(SESSION_LIST_MAX_ITEMS)
+        Log.d(CAR_E2E_LOG_TAG, "getContentLimit=$hostLimit")
+        sessionListRowLimit(hostLimit)
+    }
     @Volatile
     private var pendingReload = false
     @Volatile
@@ -103,6 +114,7 @@ class SessionsScreen(
             return
         }
         if (state.creating) return
+        page = 0
         state = state.loadStarted()
         scope.launch {
             while (true) {
@@ -241,6 +253,13 @@ class SessionsScreen(
         invalidate()
     }
 
+    private fun nextPage() {
+        val next = (page + 1).coerceAtMost(SESSION_LIST_MAX_PAGES - 1)
+        if (next == page) return
+        page = next
+        invalidate()
+    }
+
     private fun confirmDelete() {
         val target = state.pendingDelete ?: return
         listGeneration++
@@ -255,6 +274,7 @@ class SessionsScreen(
     }
 
     override fun onGetTemplate(): Template {
+        Log.d(CAR_E2E_LOG_TAG, "sessionsPage=${page + 1}")
         val status = ConnectionStatus.of(
             bridgeStatus(
                 checking = state.sessions == null,
@@ -284,6 +304,9 @@ class SessionsScreen(
             onAddExisting = ::openAddExisting,
             onSelected = ::openSession,
             onDelete = ::requestDelete,
+            page = page,
+            listLimit = contentLimit,
+            onMore = ::nextPage,
             context = carContext,
         )
     }

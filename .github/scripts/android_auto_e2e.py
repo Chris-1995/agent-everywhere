@@ -218,6 +218,7 @@ def install_packages() -> None:
     flags = shell("dumpsys package com.google.android.projection.gearhead | grep -m1 flags=")
     log(f"Android Auto {version} / {flags}")
     shell("settings put global ae_debug_bridge_url http://127.0.0.1:8765")
+    shell("settings put global ae_debug_vpn_connected 1")
     cp = adb("reverse", "tcp:8765", "tcp:8765")
     log(f"adb reverse 8765: {(cp.stdout + cp.stderr).strip()}")
 
@@ -647,6 +648,107 @@ def bridge_request_seen(requests_log: Path, timeout: float) -> bool:
     return False
 
 
+def request_log_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def wait_request_contains(path: Path, needle: str, timeout: float) -> str | None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for line in request_log_text(path).splitlines():
+            if needle in line:
+                return line
+        time.sleep(0.4)
+    return None
+
+
+CAR_LOG_TAG = "CarE2E"
+
+
+def app_log() -> str:
+    cp = adb("logcat", "-d", "-v", "brief", "-s", f"{CAR_LOG_TAG}:D", timeout=30)
+    return cp.stdout
+
+
+def wait_app_log(needle: str, timeout: float) -> str | None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        matches = [line.strip() for line in app_log().splitlines() if needle in line]
+        if matches:
+            return matches[-1]
+        time.sleep(0.4)
+    return None
+
+
+def app_log_count(needle: str) -> int:
+    return sum(1 for line in app_log().splitlines() if needle in line)
+
+
+def wait_new_app_log(needle: str, baseline: int, timeout: float) -> str | None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        matches = [line.strip() for line in app_log().splitlines() if needle in line]
+        if len(matches) > baseline:
+            return matches[-1]
+        time.sleep(0.4)
+    return None
+
+
+def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
+    """Tap the Add Existing row and wait for the search picker's server lookup.
+
+    The row sits near the top of the list above the session cards. A wrong tap on a
+    session card or New session opens a screen, which we leave again before the next
+    position, so a status row change or card height cannot leave the test stuck.
+    """
+    log("opening Add Existing from the car session list")
+    for y in range(110, 480, 24):
+        before = requests_log.stat().st_size if requests_log.is_file() else 0
+        if not dhu.send(f"tap 400 {y}"):
+            raise RuntimeError("DHU stopped while opening Add Existing")
+        time.sleep(0.8)
+        new_text = request_log_text(requests_log)[before:]
+        picker_line = next((line for line in new_text.splitlines() if "history=1" in line), None)
+        marker = wait_app_log("addExisting", timeout=0.3)
+        if picker_line or marker:
+            if picker_line is None:
+                picker_line = wait_request_contains(requests_log, "history=1", timeout=5)
+            if picker_line is None:
+                raise RuntimeError("Add Existing opened without loading server sessions")
+            log(f"Add Existing picker opened: {picker_line}")
+            return
+        if any(marker in new_text for marker in ("POST /sessions", "/history")):
+            dhu.send("keycode back")
+            time.sleep(1.2)
+    raise RuntimeError("Add Existing row did not open from the car session list")
+
+
+def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
+    """Move rotary focus to the More row and assert the list advances to page 2."""
+    log("paging the car session list with More")
+    baseline = app_log_count("sessionsPage=2")
+    for rotations in (6, 7, 8, 9, 10, 11, 5, 12, 14):
+        before = requests_log.stat().st_size if requests_log.is_file() else 0
+        for _ in range(rotations):
+            if not dhu.send("dpad rotate right"):
+                raise RuntimeError("DHU stopped while paging the session list")
+            time.sleep(0.12)
+        dhu.send("dpad click")
+        time.sleep(1.0)
+        marker = wait_new_app_log("sessionsPage=2", baseline, timeout=0.5)
+        if marker:
+            log(f"car session list advanced to the next page: {marker}")
+            return
+        new_text = request_log_text(requests_log)[before:]
+        if new_text.strip():
+            dhu.send("keycode back")
+            time.sleep(1.2)
+    raise RuntimeError("More row did not advance the car session list")
+
+
 def open_agent_everywhere(dhu: Dhu, ui: Ui, requests_log: Path) -> Dhu:
     """Open Agent Everywhere from the Android Auto launcher, returning the live DHU.
 
@@ -739,25 +841,44 @@ def main() -> int:
         dhu.send("focus video")
         dhu.screenshot(OUT / "11-dhu-launcher.png")
         requests_log = OUT / "fake-bridge-requests.log"
+        adb("logcat", "-c")
         log("opening Agent Everywhere from the Android Auto launcher")
         dhu = open_agent_everywhere(dhu, ui, requests_log)
         time.sleep(2)
         dhu.screenshot(OUT / "13-dhu-agent-sessions.png")
 
-        deadline = time.time() + 25
-        request_seen = False
-        while time.time() < deadline:
-            if requests_log.is_file() and "GET /sessions" in requests_log.read_text(encoding="utf-8"):
-                request_seen = True
-                break
-            time.sleep(1)
-        if not request_seen:
-            content = requests_log.read_text(encoding="utf-8") if requests_log.is_file() else "<missing>"
-            raise RuntimeError(f"car app did not load sessions from the fake bridge; requests log: {content!r}")
-        log("car app loaded sessions from the fake bridge")
+        request_line = wait_request_contains(
+            requests_log,
+            "GET /sessions?limit=10&history=5",
+            timeout=25,
+        )
+        if not request_line:
+            content = request_log_text(requests_log) or "<missing>"
+            raise RuntimeError(
+                f"car app did not load sessions from the fake bridge; requests log: {content!r}"
+            )
+        log(f"car app loaded seven fake-bridge sessions: {request_line}")
+        limit_line = wait_app_log("getContentLimit=", timeout=20)
+        if not limit_line:
+            raise RuntimeError(
+                "car app did not log ConstraintManager.getContentLimit; "
+                f"logcat: {app_log()!r}"
+            )
+        log(f"car app observed host content limit: {limit_line}")
         time.sleep(2)
         dhu.screenshot(OUT / "14-dhu-agent-sessions-loaded.png")
         screenshot("15-phone-screen.png")
+
+        open_add_existing(dhu, requests_log)
+        dhu.screenshot(OUT / "16-dhu-add-existing.png")
+        dhu.send("keycode back")
+        time.sleep(2)
+        dhu.send("focus video")
+        dhu.screenshot(OUT / "17-dhu-sessions-after-picker.png")
+
+        open_next_session_page(dhu, requests_log)
+        dhu.screenshot(OUT / "18-dhu-sessions-page-2.png")
+        log("Android Auto car session list paging and Add Existing picker verified")
         log("Android Auto car session E2E finished")
         return 0
     except Exception as exc:

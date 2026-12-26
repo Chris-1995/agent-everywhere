@@ -12,6 +12,7 @@ import de.hohlbein.agenteverywhere.shared.Session
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -109,11 +110,13 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun tappingTheMoreSessionsHintDoesNotOpenAHiddenSession() {
+    fun tappingTheMoreSessionsHintAdvancesInsteadOfOpeningAHiddenSession() {
         var opened: String? = null
+        var more = 0
         val template = buildSessionListTemplate(
             sessions = (1..5).map { Session("ses_$it", "Session $it") },
             onSelected = { opened = it.id },
+            onMore = { more++ },
         )
         val list = template.singleList!!
         val hintIndex = list.items.indexOfLast {
@@ -127,6 +130,125 @@ class SessionListTemplateTest {
         )
 
         assertEquals(null, opened)
+        assertEquals(1, more)
+    }
+
+    @Test
+    fun moreRowPagesThroughRemainingSessionsWithinTheHostLimit() {
+        val sessions = (1..7).map { Session("ses_$it", "Session $it") }
+        var opened: String? = null
+        var more = 0
+        val first = buildSessionListTemplate(
+            sessions = sessions,
+            onSelected = { opened = it.id },
+            onMore = { more++ },
+        )
+        val firstItems = first.singleList!!.items
+        val firstCards = firstItems.filterIsInstance<ConversationItem>()
+
+        assertEquals(SESSION_LIST_MAX_ITEMS, firstItems.size)
+        assertEquals(listOf("ses_1", "ses_2", "ses_3"), firstCards.map { it.id })
+        assertTrue(firstItems.any { it is Row && it.title.toString() == SESSION_LIST_MORE })
+
+        val moreIndex = firstItems.indexOfLast {
+            it is Row && it.title.toString() == SESSION_LIST_MORE
+        }
+        first.singleList!!.onSelectedDelegate!!.sendSelected(moreIndex, object : OnDoneCallback {})
+        assertEquals(1, more)
+        assertNull(opened)
+
+        val second = buildSessionListTemplate(
+            sessions = sessions,
+            onSelected = { opened = it.id },
+            page = 1,
+        )
+        val secondItems = second.singleList!!.items
+        val secondCards = secondItems.filterIsInstance<ConversationItem>()
+
+        assertEquals(SESSION_LIST_MAX_ITEMS, secondItems.size)
+        assertEquals(
+            listOf("ses_4", "ses_5", "ses_6", "ses_7"),
+            secondCards.map { it.id },
+        )
+        assertFalse(secondItems.any { it is Row && it.title.toString() == SESSION_LIST_MORE })
+
+        second.singleList!!.onSelectedDelegate!!.sendSelected(2, object : OnDoneCallback {})
+        assertEquals("ses_4", opened)
+    }
+
+    @Test
+    fun sessionPagingIsBoundedWithinTheTemplateQuota() {
+        val sessions = (1..20).map { Session("ses_$it", "Session $it") }
+
+        val first = sessionListPage(sessions, capacity = 4, page = 0)
+        assertEquals(listOf("ses_1", "ses_2", "ses_3"), first.sessions.map { it.id })
+        assertTrue(first.hasMore)
+        assertEquals(0, first.pageIndex)
+        assertEquals(SESSION_LIST_MAX_PAGES, first.pageCount)
+
+        val last = sessionListPage(sessions, capacity = 4, page = 99)
+        assertEquals(listOf("ses_7", "ses_8", "ses_9", "ses_10"), last.sessions.map { it.id })
+        assertFalse(last.hasMore)
+        assertEquals(SESSION_LIST_MAX_PAGES - 1, last.pageIndex)
+
+        val single = sessionListPage(
+            listOf(Session("ses_a", "A"), Session("ses_b", "B")),
+            capacity = 1,
+        )
+        assertEquals(listOf("ses_a"), single.sessions.map { it.id })
+        assertFalse(single.hasMore)
+    }
+
+    @Test
+    fun hostListLimitControlsThePageCapacity() {
+        assertEquals(10, sessionListRowLimit(10))
+        assertEquals(SESSION_LIST_MAX_ITEMS, sessionListRowLimit(0))
+        assertEquals(SESSION_LIST_LIBRARY_MAX_ITEMS, sessionListRowLimit(500))
+
+        val template = buildSessionListTemplate(
+            sessions = (1..7).map { Session("ses_$it", "Session $it") },
+            listLimit = 8,
+        )
+        val items = template.singleList!!.items
+        assertEquals(8, items.size)
+        assertEquals(
+            listOf("ses_1", "ses_2", "ses_3", "ses_4", "ses_5"),
+            items.filterIsInstance<ConversationItem>().map { it.id },
+        )
+        assertEquals(SESSION_LIST_MORE, (items.last() as Row).title.toString())
+    }
+
+    @Test
+    fun sessionSelectionResolvesTheMoreRowAfterVisibleSessions() {
+        assertEquals(
+            SessionSelection.More,
+            sessionSelection(
+                index = 5,
+                offlineRowCount = 0,
+                hasErrorRow = false,
+                visibleSessions = 3,
+                hasMoreRow = true,
+            ),
+        )
+        assertEquals(
+            SessionSelection.Ignore,
+            sessionSelection(
+                index = 5,
+                offlineRowCount = 0,
+                hasErrorRow = false,
+                visibleSessions = 3,
+            ),
+        )
+        assertEquals(
+            SessionSelection.More,
+            sessionSelection(
+                index = 6,
+                offlineRowCount = 1,
+                hasErrorRow = false,
+                visibleSessions = 3,
+                hasMoreRow = true,
+            ),
+        )
     }
 
     @Test
