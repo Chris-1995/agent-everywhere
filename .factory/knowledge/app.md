@@ -309,6 +309,32 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `session-load-timings.txt` to the E2E results directory. The session `LazyColumn` carries
   test tag `sessions_list` so that test can scroll to the last preview row; without the
   scroll a ten-row list does not compose its last row on shorter screens.
+- Phone run tree (#203): session rows with children (or `children_running > 0`) open
+  `AeSessionTreeScreen` instead of the chat via `Session.hasRunTree(localSessions)`
+  (`childrenRunning > 0 || childrenCount > 0 || root factory run || any local child`), so a finished server
+  run whose children are not in the device-local list still opens its tree; the row shows
+  `children_running` next to its kind icon. The tree loads `client.sessionTree(id)`
+  (`GET /sessions/<id>/tree`) once for the parent and its server-side children, so
+  children that were never opened on this device still appear; `SessionTree` carries the
+  parent, children and `depthLimit` (the tree response carries no shell calls). Each
+  visible tree row loads its shell calls lazily with `client.sessionToolCalls(id)`
+  (`GET /sessions/<id>/tools`, falling back to `sessionDetail(id)`), so the rows show
+  before the per-session history fetches finish. The tree shows the parent row, direct
+  children indented one level (depth limit is visible in the header) and shell tool
+  calls under their session; both row types indent with the `Space4` spacing token per
+  level. A blank session title renders no title text and never an `(untitled)` or
+  `Session` header placeholder (same phone title rule as the list). Tapping a session
+  opens its chat, tapping a tool call
+  opens its command/output screen. Phone `ChatListEntry`, `FileChatListStore`,
+  `toSessions`/`refreshFrom`, `PhoneSessionsState.previewsLoaded` and `SessionsFlow.open`
+  keep the metadata through `SessionMeta` (`meta()`, `applyMeta()`, `mergedFrom()`,
+  `mergedFromKeepingCounts()` in `Models.kt`) instead of hand-copied fields; dropping
+  them makes the count 0 and the tree empty. `PhoneApp` registers a `BackHandler` for
+  the tree: back closes the tool output first, then returns to the session list.
+  `FakeBridgeServer` serves `parent_id`/`status`/`children_*` in `/sessions`, plus
+  `/sessions/<id>/tree` and `/sessions/<id>/tools`; `PhoneE2ETest.factoryRunTree_…`
+  covers the overview count, tap-to-tree, indentation, child metadata/chat, shell
+  output and back navigation.
 - Phone sessions and new session (#47, #49): `MainActivity` always shows `PhoneApp`;
   a `session_id` extra becomes `initialSession`/`openRequest` (no `session_kind` means
   decision) so `PhoneApp` routes it through `SessionsFlow` like any other open. `PhoneApp` uses

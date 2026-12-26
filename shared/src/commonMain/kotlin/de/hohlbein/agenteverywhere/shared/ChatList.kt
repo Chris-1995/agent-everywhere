@@ -12,6 +12,11 @@ data class ChatListEntry(
     val kind: SessionKind = SessionKind.GENERAL,
     val page: String? = null,
     val pages: List<SessionPage> = emptyList(),
+    val parentId: String? = null,
+    val agent: String? = null,
+    val status: String = "",
+    val childrenRunning: Int = 0,
+    val childrenCount: Int = 0,
 )
 
 interface ChatListStore {
@@ -40,7 +45,7 @@ fun Session.toChatListEntry(): ChatListEntry {
         kind = kind,
         page = lavishPageUrl(),
         pages = pages,
-    )
+    ).applyMeta(meta())
 }
 
 fun ChatListEntry.toSession(): Session = Session(
@@ -54,7 +59,7 @@ fun ChatListEntry.toSession(): Session = Session(
     kind = kind,
     page = page,
     pages = pages,
-)
+).applyMeta(meta())
 
 fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
     val latest = session.messages.lastOrNull { it.text.isNotBlank() }
@@ -65,7 +70,7 @@ fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
         pages = session.pages.ifEmpty { pages },
         preview = latest?.text ?: preview,
         time = latest?.time ?: time,
-    )
+    ).applyMeta(meta().mergedFrom(session.meta()))
 }
 
 fun List<ChatListEntry>.withSession(session: Session): List<ChatListEntry> =
@@ -84,7 +89,7 @@ private fun Session.updatedFrom(session: Session): Session = copy(
     pages = session.pages.ifEmpty { pages },
     updated = if (session.updated > 0) session.updated else updated,
     messages = session.messages.ifEmpty { messages },
-)
+).applyMeta(meta().mergedFrom(session.meta()))
 
 fun List<Session>.updatedWithSession(session: Session): List<Session> =
     if (any { it.id == session.id }) {
@@ -119,10 +124,15 @@ fun List<ChatListEntry>.toSessions(
             prior != null && prior.messages.isNotEmpty() -> prior.messages
             else -> cached.messages
         }
+        val meta = if (server != null) {
+            cached.meta().mergedFrom(server.meta())
+        } else {
+            cached.meta()
+        }
         cached.copy(
             messages = messages,
             updated = if (server != null && server.updated > 0) server.updated else cached.updated,
             pages = server?.pages?.ifEmpty { cached.pages } ?: cached.pages,
-        )
+        ).applyMeta(meta)
     }
 }

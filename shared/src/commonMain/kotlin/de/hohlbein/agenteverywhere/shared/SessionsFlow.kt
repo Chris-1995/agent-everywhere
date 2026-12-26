@@ -236,7 +236,7 @@ class SessionsFlow(
                 page = session.lavishPageUrl() ?: cached.page,
                 pages = session.pages.ifEmpty { cached.pages },
                 updated = if (session.updated > 0) session.updated else cached.updated,
-            )
+            ).applyMeta(cached.meta().mergedFromKeepingCounts(session.meta()))
         }
         listGeneration++
         update(state.withSession(merged))
