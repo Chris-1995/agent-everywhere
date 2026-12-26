@@ -113,7 +113,7 @@ private fun sessionTimeLabel(updated: Long): String? =
             .format(Instant.ofEpochMilli(it))
     }
 
-private fun sessionRow(
+internal fun sessionRow(
     session: BridgeSession,
     onSelect: (BridgeSession) -> Unit,
 ): Row {

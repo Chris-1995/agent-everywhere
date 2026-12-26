@@ -134,7 +134,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SESSION_LIST_MAX_ITEMS = 6`, library cap 100) minus the rows above it and the `More
   sessions` row; `sessionListPage` slices up to `SESSION_LIST_MAX_PAGES = 3` pages with
   `More` advancing to the next page (bound stays inside the host's five template steps
-  per task). A fresh install starts empty and shows the `New session` and `Add Existing` rows;
+  per task). When sessions remain past that bound the last page keeps its trailing slot
+  for a `N more sessions — search` row that opens `LocalSessionsScreen`, a voice-friendly
+  `SearchTemplate` over all local sessions, so no stored session is unreachable. A fresh
+  install starts empty and shows the `New session` and `Add Existing` rows;
   nothing is created automatically. Selecting a session pushes `ChatScreen` (or
   `DecisionScreen` for a decision kind). The row creates a session through
   `createCarSession(client)`, which calls the shared `createSession(title = "", channel =
@@ -181,7 +184,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   loading template while loading or creating, offline status rows, an error row for a
   failed load, a creation-error row, the `New session` row, the `Add Existing` row
   (disabled while offline), then `ConversationItem`s for the sessions that fit in the
-  six-row budget (a `More sessions — remove one to see the rest` row when truncated).
+  six-row budget, a clickable `More sessions` row on earlier pages, and on the last
+  bounded page a clickable `N more sessions — search` row when sessions remain.
   A blank title stays empty (also in the chat header and notifications, no `(untitled)`
   placeholder); previews take up to five non-blank messages, otherwise one `No messages
   yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
@@ -1148,27 +1152,49 @@ Application ID: `de.hohlbein.agenteverywhere`.
   once (`contentLimit`, fallback 6, clamped to the 100-item library cap), logs
   `getContentLimit=<host value>` under tag `CarE2E`, and passes `page`/`listLimit` to
   `buildSessionListTemplate`. Reloading resets the page to 0; `nextPage()` is bounded by
-  `SESSION_LIST_MAX_PAGES = 3` (the official paged-list sample uses 2; three pages cover
-  the car's ten-session fetch even with status rows and stay inside the host's five
-  template steps per task).
+  `SESSION_LIST_MAX_PAGES = 3` (the official paged-list sample uses 2; the bound stays
+  inside the host's five template steps per task).
 - `sessionListPage(sessions, capacity, page, maxPages)` is pure and tested: earlier pages
   keep one slot for the clickable `More sessions` row, the last page fills the remaining
-  capacity, capacity <= 1 hides `More` as before, and pages past the bound clamp to the
-  last page. `SessionSelection.More` maps the row through the list selection listener
-  (same reason as Retry: Car App rejects rows with own click listeners next to a
+  capacity when everything fits, and pages past the bound clamp to the last page. The
+  bound does not silently drop sessions: when sessions remain past it, every bounded page
+  keeps `pageSize` cards and the last page uses its trailing slot for
+  `sessionListHiddenMoreTitle(hidden)` (e.g. `4 more sessions — search`). That row calls
+  `SessionsScreen.openLocalSessions()` and pushes `LocalSessionsScreen`, a `SearchTemplate`
+  with `buildLocalSessionsTemplate` over all local sessions (title search, clickable
+  `sessionRow`s with title/kind/time/preview, six-row budget, rows select and open in one
+  step). With `capacity = 1` and more than one session the single slot is the search row.
+  Status rows still shrink capacity; the search row makes the truncated sessions reachable
+  instead of the old claim that three pages cover the ten-session fetch offline.
+  `SessionSelection.More` and `SessionSelection.Search` map through the list selection
+  listener (same reason as Retry: Car App rejects rows with own click listeners next to a
   selectable list). `SESSION_LIST_MAX_ITEMS` stays the fallback constant.
-- `AddExistingTemplate.sessionRow` now shows title plus `Kind · HH:mm · preview` (in
-  that order, truncated with `carRowText`; kind labels are General/Decision/Work/Factory,
-  the time is omitted when `updated` is 0), keeping `No messages yet` and `Untitled
-  session` fallbacks. The car formats the time locally with `java.time` (car minSdk 26)
-  instead of importing the Compose-side `formatTime`.
-- E2E: `.github/scripts/car-fake-bridge.py` serves seven sessions (newest first, with
-  `updated` timestamps and sliced `limit`), so home and Add Existing both exceed six
-  rows. `android_auto_e2e.py` asserts the list request `limit=10&history=5`, reads and
-  logs the app's `getContentLimit=` line, taps the Add Existing row and asserts the
-  picker's `history=1` server lookup, returns to the list and walks rotary focus to
-  `More` until the app logs `sessionsPage=2`, saving DHU screenshots/logcat.
+- `AddExistingTemplate.sessionRow` (made internal so the local picker reuses it) shows
+  title plus `Kind · HH:mm · preview` (in that order, truncated with `carRowText`; kind
+  labels are General/Decision/Work/Factory, the time is omitted when `updated` is 0),
+  keeping `No messages yet` and `Untitled session` fallbacks. The car formats the time
+  locally with `java.time` (car minSdk 26) instead of importing the Compose-side
+  `formatTime`. `AddExistingScreen` logs `addExistingPicker loading=... visible=... query=...
+  hasMore=... first=<id>|<title>|<kind>|<updated>` under `CarE2E`; a debug-only global
+  setting `ae_debug_car_search_query` (`debugCarSearchQuery`, ignored in release) prefills
+  the picker query for the E2E.
+- Session list template logs `sessionsList page=X/Y cards=N more=... hidden=N first=<id>`
+  under tag `CarE2E`; `SessionsScreen` logs `openSession=<id> kind=...` and
+  `addExistingPicked=<id>`.
+- E2E: `.github/scripts/car-fake-bridge.py` serves eight sessions (newest first, with
+  `updated` timestamps, sliced `limit`, and records `DELETE` without allowing it).
+  `android_auto_e2e.py` seeds 20 local chat entries via `adb shell run-as` into
+  `files/local-chats.json` before the app starts (seven mirroring the fake bridge plus
+  `ses_car_9..21`), logs `getContentLimit`, asserts page 1 renders cards and `more=true`,
+  opens Add Existing and waits for a logged result row (`visible=8`, `Road trip notes`,
+  kind, updated time), returns, sets the debug search query to `tire`, reopens the picker
+  and asserts the filtered `ses_car_8|Tire check|work|...` row, taps that result, asserts
+  the chat history request, the `openSession`/`addExistingPicked` log and the local chat
+  list containing `ses_car_8`, then returns and walks rotary focus to `More` until page 2
+  logs different cards. It asserts no `DELETE /sessions` and saves DHU screenshots/logcat.
 - Unit tests: `SessionListTemplateTest` covers the More row advancing instead of opening
-  a hidden session, page 2 showing the remaining sessions, the three-page bound, host
-  limit capacity and `sessionSelection` mapping for More; `AddExistingTemplateTest`
+  a hidden session, page 2 showing the remaining sessions, the three-page bound with
+  hidden count/search selection, offline status rows still reaching seven sessions via
+  the search row, host limit capacity and `sessionSelection` mapping for More/Search;
+  `LocalSessionsTemplateTest` covers the local search picker; `AddExistingTemplateTest`
   covers the kind/time row text.

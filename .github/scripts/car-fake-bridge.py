@@ -73,11 +73,20 @@ SESSIONS = [
     },
     {
         "id": "ses_car_7",
-        "title": "Tire check",
+        "title": "Letter drafts",
         "kind": "general",
         "updated": 1_700_000_100_000,
         "messages": [
-            {"role": "assistant", "text": "Pressure looks fine.", "time": 1_700_000_101_000},
+            {"role": "assistant", "text": "Draft is ready.", "time": 1_700_000_101_000},
+        ],
+    },
+    {
+        "id": "ses_car_8",
+        "title": "Tire check",
+        "kind": "work",
+        "updated": 1_700_000_050_000,
+        "messages": [
+            {"role": "assistant", "text": "Pressure looks fine.", "time": 1_700_000_051_000},
         ],
     },
 ]
@@ -152,6 +161,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"channel": "car"})
             return
         self._send(404, {"error": "Not found"})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._record("DELETE", self.path)
+        self._send(405, {"error": "Deletes are not allowed"})
 
 
 def main() -> int:

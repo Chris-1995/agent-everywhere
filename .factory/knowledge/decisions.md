@@ -524,7 +524,13 @@ recognition, no cached answers.
   sessions are reached through a clickable `More sessions` row bounded to
   `SESSION_LIST_MAX_PAGES = 3` (host five-template task quota), with page capacity
   derived from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` (fallback 6,
-  cap 100). Add Existing result rows show title, kind, time and preview, still open the
-  voice-first `SearchTemplate` and add+open in one step. The car E2E fake bridge serves
-  seven sessions, logs the app's `getContentLimit` line and asserts the picker lookup
-  and `sessionsPage=2`.
+  cap 100). When sessions remain past the bound (for example offline coverage with two
+  status rows) the last bounded page ends with a clickable `N more sessions — search` row
+  that opens a local `SearchTemplate` over all stored sessions, so no local entry is
+  unreachable. Add Existing result rows show title, kind, time and preview, still open
+  the voice-first `SearchTemplate` and add+open in one step. The car E2E fake bridge
+  serves eight sessions, the driver seeds more than one page of local chats, logs the
+  app's `getContentLimit` line, asserts rendered page cards and the More row, checks an
+  Add Existing result row and a filtered search row (debug query setting), picks one and
+  checks the opened chat request and local-list update, then pages to `sessionsPage=2`
+  and asserts no server DELETE.

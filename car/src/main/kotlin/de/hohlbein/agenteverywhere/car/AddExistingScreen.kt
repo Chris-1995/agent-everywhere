@@ -12,6 +12,7 @@ import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.debugCarSearchQuery
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import kotlinx.coroutines.CoroutineScope
@@ -64,12 +65,23 @@ class AddExistingScreen(
             }
         })
         vpn.start()
-        Log.d(CAR_E2E_LOG_TAG, "addExisting")
+        query = debugCarSearchQuery(carContext).orEmpty()
+        if (query.isNotBlank()) flow.setQuery(query)
+        Log.d(CAR_E2E_LOG_TAG, "addExistingScreen")
         flow.load()
     }
 
     override fun onGetTemplate(): Template {
         val state = flow.state
+        val first = state.visibleSessions.firstOrNull()
+        val firstDetail = first?.let {
+            "${it.id}|${it.title}|${it.kind.wire}|${it.updated}"
+        } ?: "-"
+        Log.d(
+            CAR_E2E_LOG_TAG,
+            "addExistingPicker loading=${state.loading} visible=${state.visibleSessions.size} " +
+                "query=${query.ifEmpty { "-" }} hasMore=${state.hasMore} first=$firstDetail",
+        )
         return buildAddExistingTemplate(
             state = state,
             query = query,

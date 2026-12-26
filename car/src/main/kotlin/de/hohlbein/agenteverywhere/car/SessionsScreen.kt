@@ -198,6 +198,7 @@ class SessionsScreen(
     }
 
     private fun openSession(session: BridgeSession) {
+        Log.d(CAR_E2E_LOG_TAG, "openSession=${session.id} kind=${session.kind.wire}")
         if (session.kind == SessionKind.DECISION) {
             screenManager.push(
                 DecisionScreen(carContext, session, onClosed = ::reload),
@@ -218,6 +219,7 @@ class SessionsScreen(
     }
 
     private fun addExisting(session: BridgeSession) {
+        Log.d(CAR_E2E_LOG_TAG, "addExistingPicked=${session.id}")
         listGeneration++
         state = state.withSession(session)
         invalidate()
@@ -225,6 +227,22 @@ class SessionsScreen(
             mutateLocalList { it.withSession(session) }
         }
         // The picker closes so back from the opened session returns to the session list.
+        screenManager.pop()
+        openSession(session)
+    }
+
+    private fun openLocalSessions() {
+        screenManager.push(
+            LocalSessionsScreen(
+                carContext = carContext,
+                sessions = state.sessions.orEmpty(),
+                status = currentStatus(),
+                onSelected = ::openLocalSession,
+            ),
+        )
+    }
+
+    private fun openLocalSession(session: BridgeSession) {
         screenManager.pop()
         openSession(session)
     }
@@ -273,15 +291,18 @@ class SessionsScreen(
         }
     }
 
-    override fun onGetTemplate(): Template {
-        Log.d(CAR_E2E_LOG_TAG, "sessionsPage=${page + 1}")
-        val status = ConnectionStatus.of(
+    private fun currentStatus(): ConnectionStatus =
+        ConnectionStatus.of(
             bridgeStatus(
                 checking = state.sessions == null,
                 unreachable = state.unreachable,
             ),
             vpn.connected,
         )
+
+    override fun onGetTemplate(): Template {
+        Log.d(CAR_E2E_LOG_TAG, "sessionsPage=${page + 1}")
+        val status = currentStatus()
         val pending = state.pendingDelete
         if (pending != null) {
             return buildDeleteConfirmationTemplate(
@@ -307,6 +328,7 @@ class SessionsScreen(
             page = page,
             listLimit = contentLimit,
             onMore = ::nextPage,
+            onSearchLocal = ::openLocalSessions,
             context = carContext,
         )
     }

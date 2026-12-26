@@ -9,7 +9,9 @@ plus logs as build artifacts.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -25,6 +27,25 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "outputs" / "car-e2e"
 APK_DIR = ROOT / "build" / "android-auto-apks"
 APP_APK = ROOT / "build" / "apk" / "app-debug.apk"
+APP_PACKAGE = "de.hohlbein.agenteverywhere"
+LOCAL_LIST_PATH = "files/local-chats.json"
+DEBUG_SEARCH_QUERY_SETTING = "ae_debug_car_search_query"
+
+# Local chat list entries seeded before the app starts so the car list has more sessions
+# than one host page can show. ses_car_1..7 mirror the fake bridge; ses_car_8 ("Tire
+# check") is only on the server so Add Existing adds it to the local list on pick.
+SEEDED_LOCAL_SESSIONS = [
+    ("ses_car_1", "Road trip notes", "general", 1_700_000_701_000, "Charger is on the list."),
+    ("ses_car_2", "Build status", "work", 1_700_000_601_000, "Pipeline is green."),
+    ("ses_car_3", "Decide the route", "decision", 1_700_000_501_000, "Which route should we take?"),
+    ("ses_car_4", "Garden plan", "general", 1_700_000_401_000, "Beans and tomatoes first."),
+    ("ses_car_5", "Nightly run", "work", 1_700_000_301_000, "All tests pass."),
+    ("ses_car_6", "Invoice review", "general", 1_700_000_201_000, "The totals match."),
+    ("ses_car_7", "Letter drafts", "general", 1_700_000_101_000, "Draft is ready."),
+] + [
+    (f"ses_car_{index}", f"Weekend market {index}", "general", 1_699_999_000_000 - index * 1000, f"Note {index}.")
+    for index in range(9, 22)
+]
 
 
 def log(message: str) -> None:
@@ -221,6 +242,36 @@ def install_packages() -> None:
     shell("settings put global ae_debug_vpn_connected 1")
     cp = adb("reverse", "tcp:8765", "tcp:8765")
     log(f"adb reverse 8765: {(cp.stdout + cp.stderr).strip()}")
+
+
+def seed_local_sessions() -> None:
+    """Write local chat entries into the debug app's files dir before it starts."""
+    log(f"seeding {len(SEEDED_LOCAL_SESSIONS)} local chat entries")
+    entries = [
+        {
+            "sessionId": session_id,
+            "title": title,
+            "preview": preview,
+            "time": time_ms,
+            "kind": kind,
+        }
+        for session_id, title, kind, time_ms, preview in SEEDED_LOCAL_SESSIONS
+    ]
+    payload = json.dumps({"entries": entries})
+    encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    shell(f"am force-stop {APP_PACKAGE}")
+    inner = (
+        "mkdir -p files && printf %s " + encoded +
+        " | base64 -d > " + LOCAL_LIST_PATH
+    )
+    cp = adb("shell", f"run-as {APP_PACKAGE} sh -c {q(inner)}")
+    if cp.returncode != 0:
+        raise RuntimeError(
+            f"could not seed local chat list: {(cp.stderr or cp.stdout).strip()}"
+        )
+    check = shell(f"run-as {APP_PACKAGE} cat {LOCAL_LIST_PATH}")
+    if "ses_car_1" not in check or "ses_car_21" not in check:
+        raise RuntimeError("seeded local chat list was not readable through run-as")
 
 
 def dismiss_anr(ui: Ui) -> bool:
@@ -655,6 +706,14 @@ def request_log_text(path: Path) -> str:
         return ""
 
 
+def request_log_since(path: Path, offset: int) -> str:
+    try:
+        data = path.read_bytes()[offset:]
+    except OSError:
+        return ""
+    return data.decode("utf-8", "replace")
+
+
 def wait_request_contains(path: Path, needle: str, timeout: float) -> str | None:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -663,6 +722,25 @@ def wait_request_contains(path: Path, needle: str, timeout: float) -> str | None
                 return line
         time.sleep(0.4)
     return None
+
+
+def wait_new_request_contains(
+    path: Path, offset: int, needle: str, timeout: float
+) -> str | None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for line in request_log_since(path, offset).splitlines():
+            if needle in line:
+                return line
+        time.sleep(0.2)
+    return None
+
+
+def log_offset(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 CAR_LOG_TAG = "CarE2E"
@@ -697,6 +775,21 @@ def wait_new_app_log(needle: str, baseline: int, timeout: float) -> str | None:
     return None
 
 
+def read_local_chat_list() -> str:
+    return shell(f"run-as {APP_PACKAGE} cat {LOCAL_LIST_PATH}")
+
+
+def wait_local_chat_list_contains(needle: str, timeout: float = 20) -> str:
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        last = read_local_chat_list()
+        if needle in last:
+            return last
+        time.sleep(0.5)
+    raise RuntimeError(f"local chat list did not contain {needle!r}: {last!r}")
+
+
 def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
     """Tap the Add Existing row and wait for the search picker's server lookup.
 
@@ -706,24 +799,67 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
     """
     log("opening Add Existing from the car session list")
     for y in range(110, 480, 24):
-        before = requests_log.stat().st_size if requests_log.is_file() else 0
+        before = log_offset(requests_log)
+        screens = app_log_count("addExistingScreen")
         if not dhu.send(f"tap 400 {y}"):
             raise RuntimeError("DHU stopped while opening Add Existing")
-        time.sleep(0.8)
-        new_text = request_log_text(requests_log)[before:]
-        picker_line = next((line for line in new_text.splitlines() if "history=1" in line), None)
-        marker = wait_app_log("addExisting", timeout=0.3)
-        if picker_line or marker:
-            if picker_line is None:
-                picker_line = wait_request_contains(requests_log, "history=1", timeout=5)
+        deadline = time.time() + 2.5
+        picker_opened = False
+        wrong_screen = False
+        while time.time() < deadline:
+            if app_log_count("addExistingScreen") > screens:
+                picker_opened = True
+                break
+            new_text = request_log_since(requests_log, before)
+            if (
+                "POST /sessions" in new_text
+                or "/history" in new_text
+                or "/card" in new_text
+            ):
+                wrong_screen = True
+                break
+            time.sleep(0.25)
+        if picker_opened:
+            picker_line = wait_new_request_contains(requests_log, before, "history=1", 10)
             if picker_line is None:
                 raise RuntimeError("Add Existing opened without loading server sessions")
             log(f"Add Existing picker opened: {picker_line}")
             return
-        if any(marker in new_text for marker in ("POST /sessions", "/history")):
+        if wrong_screen:
             dhu.send("keycode back")
             time.sleep(1.2)
     raise RuntimeError("Add Existing row did not open from the car session list")
+
+
+def return_to_session_list(dhu: Dhu) -> str:
+    baseline = app_log_count("sessionsList page=1")
+    if not dhu.send("keycode back"):
+        raise RuntimeError("DHU stopped while returning to the session list")
+    line = wait_new_app_log("sessionsList page=1", baseline, timeout=20)
+    if line is None:
+        raise RuntimeError("car session list did not reload after closing the screen")
+    log(f"car session list reloaded: {line}")
+    return line
+
+
+def tap_picker_result(dhu: Dhu, session_id: str, baseline_open: int, baseline_picked: int) -> str:
+    """Tap the single filtered Add Existing result row and wait for the pick log."""
+    log(f"tapping filtered Add Existing result {session_id}")
+    for y in range(200, 460, 18):
+        if not dhu.send(f"tap 640 {y}"):
+            raise RuntimeError("DHU stopped while picking an Add Existing result")
+        time.sleep(0.8)
+        if app_log_count("addExistingPicked=") > baseline_picked:
+            line = wait_app_log("addExistingPicked=", timeout=2)
+            if line is None or session_id not in line:
+                raise RuntimeError(f"Add Existing picked an unexpected session: {line!r}")
+            return line
+        if app_log_count("openSession=") > baseline_open:
+            line = wait_app_log("openSession=", timeout=2)
+            if line is None or session_id not in line:
+                raise RuntimeError(f"Add Existing opened an unexpected session: {line!r}")
+            return line
+    raise RuntimeError("filtered Add Existing result row did not open when tapped")
 
 
 def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
@@ -731,7 +867,7 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
     log("paging the car session list with More")
     baseline = app_log_count("sessionsPage=2")
     for rotations in (6, 7, 8, 9, 10, 11, 5, 12, 14):
-        before = requests_log.stat().st_size if requests_log.is_file() else 0
+        before = log_offset(requests_log)
         for _ in range(rotations):
             if not dhu.send("dpad rotate right"):
                 raise RuntimeError("DHU stopped while paging the session list")
@@ -742,7 +878,7 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
         if marker:
             log(f"car session list advanced to the next page: {marker}")
             return
-        new_text = request_log_text(requests_log)[before:]
+        new_text = request_log_since(requests_log, before)
         if new_text.strip():
             dhu.send("keycode back")
             time.sleep(1.2)
@@ -821,6 +957,7 @@ def main() -> int:
         calls.append(fake)
         time.sleep(1)
         install_packages()
+        seed_local_sessions()
         configure_android_auto(ui)
         grant_notification_listener()
         cp = adb("emu", "redir", "add", "tcp:5277:5277")
@@ -857,7 +994,7 @@ def main() -> int:
             raise RuntimeError(
                 f"car app did not load sessions from the fake bridge; requests log: {content!r}"
             )
-        log(f"car app loaded seven fake-bridge sessions: {request_line}")
+        log(f"car app loaded fake-bridge sessions: {request_line}")
         limit_line = wait_app_log("getContentLimit=", timeout=20)
         if not limit_line:
             raise RuntimeError(
@@ -865,19 +1002,82 @@ def main() -> int:
                 f"logcat: {app_log()!r}"
             )
         log(f"car app observed host content limit: {limit_line}")
+        page1_line = wait_app_log("sessionsList page=1", timeout=20)
+        if not page1_line:
+            raise RuntimeError(f"car session list did not log its first page: {app_log()!r}")
+        if "more=true" not in page1_line or "cards=0" in page1_line:
+            raise RuntimeError(f"seeded local sessions did not produce cards/More: {page1_line!r}")
+        first_page_card = re.search(r"first=(\S+)", page1_line)
+        log(f"car session list page 1 rendered: {page1_line}")
         time.sleep(2)
         dhu.screenshot(OUT / "14-dhu-agent-sessions-loaded.png")
         screenshot("15-phone-screen.png")
 
+        shell(f"settings delete global {DEBUG_SEARCH_QUERY_SETTING}")
         open_add_existing(dhu, requests_log)
+        picker = wait_app_log("addExistingPicker loading=false", timeout=15)
+        if not picker:
+            raise RuntimeError(f"Add Existing picker did not log result rows: {app_log()!r}")
+        if "visible=8" not in picker or "first=ses_car_1|Road trip notes|general|" not in picker:
+            raise RuntimeError(f"Add Existing picker rows are wrong: {picker!r}")
+        log(f"Add Existing picker rendered result rows: {picker}")
         dhu.screenshot(OUT / "16-dhu-add-existing.png")
-        dhu.send("keycode back")
-        time.sleep(2)
+        list_line = return_to_session_list(dhu)
         dhu.send("focus video")
         dhu.screenshot(OUT / "17-dhu-sessions-after-picker.png")
 
+        shell(f"settings put global {DEBUG_SEARCH_QUERY_SETTING} tire")
+        picker_baseline = app_log_count("addExistingPicker loading=false")
+        open_add_existing(dhu, requests_log)
+        filtered = wait_new_app_log("addExistingPicker loading=false", picker_baseline, timeout=15)
+        if not filtered:
+            raise RuntimeError(f"filtered Add Existing picker did not log rows: {app_log()!r}")
+        if (
+            "query=tire" not in filtered
+            or "visible=1" not in filtered
+            or "first=ses_car_8|Tire check|work|1700000050000" not in filtered
+        ):
+            raise RuntimeError(f"Add Existing search filter did not narrow the rows: {filtered!r}")
+        log(f"Add Existing search filtered the picker: {filtered}")
+        dhu.screenshot(OUT / "16b-dhu-add-existing-filtered.png")
+
+        baseline_open = app_log_count("openSession=")
+        baseline_picked = app_log_count("addExistingPicked=")
+        picked_line = tap_picker_result(dhu, "ses_car_8", baseline_open, baseline_picked)
+        log(f"Add Existing added and opened the picked session: {picked_line}")
+        history_line = wait_request_contains(requests_log, "/sessions/ses_car_8/history", timeout=15)
+        if not history_line:
+            card_line = wait_request_contains(requests_log, "/sessions/ses_car_8/card", timeout=5)
+            if not card_line:
+                raise RuntimeError(
+                    "picking ses_car_8 did not open its chat or decision screen; "
+                    f"requests: {request_log_text(requests_log)!r}"
+                )
+            history_line = card_line
+        log(f"picked session opened against the bridge: {history_line}")
+        local_list = wait_local_chat_list_contains("ses_car_8")
+        if "Tire check" not in local_list:
+            raise RuntimeError(f"picked session title missing from local list: {local_list!r}")
+        log("picked session was added to the local chat list")
+
+        shell(f"settings delete global {DEBUG_SEARCH_QUERY_SETTING}")
+        return_to_session_list(dhu)
+        baseline_page2 = app_log_count("sessionsList page=2")
         open_next_session_page(dhu, requests_log)
+        page2_line = wait_new_app_log("sessionsList page=2", baseline_page2, timeout=10)
+        if not page2_line:
+            raise RuntimeError(f"car session list did not render page 2: {app_log()!r}")
+        page2_card = re.search(r"first=(\S+)", page2_line)
+        if "cards=0" in page2_line or (
+            first_page_card and page2_card and first_page_card.group(1) == page2_card.group(1)
+        ):
+            raise RuntimeError(
+                f"page 2 did not show different sessions: page1={page1_line!r} page2={page2_line!r}"
+            )
+        log(f"car session list page 2 rendered: {page2_line}")
         dhu.screenshot(OUT / "18-dhu-sessions-page-2.png")
+        if "DELETE /sessions" in request_log_text(requests_log):
+            raise RuntimeError("car app sent a server DELETE; removal must stay local")
         log("Android Auto car session list paging and Add Existing picker verified")
         log("Android Auto car session E2E finished")
         return 0

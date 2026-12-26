@@ -36,3 +36,20 @@ fun debugVpnConnected(context: Context): Boolean? {
     }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return value == "1" || value.equals("true", ignoreCase = true)
 }
+
+/**
+ * Debug builds can prefill the car Add Existing search field through a device global
+ * setting so the emulator car E2E can assert filtered picker rows without the car host
+ * keyboard. Release builds ignore the setting.
+ */
+const val DEBUG_CAR_SEARCH_QUERY_SETTING = "ae_debug_car_search_query"
+
+fun debugCarSearchQuery(context: Context): String? {
+    val debuggable = runCatching {
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }.getOrDefault(false)
+    if (!debuggable) return null
+    return runCatching {
+        Settings.Global.getString(context.contentResolver, DEBUG_CAR_SEARCH_QUERY_SETTING)
+    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+}

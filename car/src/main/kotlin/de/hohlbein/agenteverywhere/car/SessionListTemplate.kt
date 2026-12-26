@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.car
 
 import android.content.Context
+import android.util.Log
 import androidx.car.app.messaging.model.CarMessage
 import androidx.car.app.messaging.model.ConversationCallback
 import androidx.car.app.messaging.model.ConversationItem
@@ -26,11 +27,19 @@ internal const val SESSION_LIST_MAX_PAGES = 3
 internal const val SESSION_LIST_MORE = "More sessions"
 internal const val CAR_E2E_LOG_TAG = "CarE2E"
 
+internal fun sessionListHiddenMoreTitle(count: Int): String =
+    if (count == 1) {
+        "1 more session — search"
+    } else {
+        "$count more sessions — search"
+    }
+
 internal sealed interface SessionSelection {
     data object Create : SessionSelection
     data object AddExisting : SessionSelection
     data object Retry : SessionSelection
     data object More : SessionSelection
+    data object Search : SessionSelection
     data class Open(val index: Int) : SessionSelection
     data object Ignore : SessionSelection
 }
@@ -38,6 +47,7 @@ internal sealed interface SessionSelection {
 internal data class SessionListPage(
     val sessions: List<BridgeSession>,
     val hasMore: Boolean,
+    val hidden: Int,
     val pageIndex: Int,
     val pageCount: Int,
 )
@@ -50,8 +60,9 @@ internal fun sessionListRowLimit(listLimit: Int): Int =
     }
 
 // Pages local sessions: earlier pages keep one slot for the More row, the last page
-// fills the remaining capacity. The page count is bounded so page taps stay within the
-// host's template quota.
+// fills the remaining capacity when every session fits. The page count is bounded so page
+// taps stay within the host's template quota; when sessions remain past the bound the
+// last page keeps a slot for the search row that reaches them instead of dropping them.
 internal fun sessionListPage(
     sessions: List<BridgeSession>,
     capacity: Int,
@@ -59,20 +70,39 @@ internal fun sessionListPage(
     maxPages: Int = SESSION_LIST_MAX_PAGES,
 ): SessionListPage {
     val limit = capacity.coerceAtLeast(0)
-    if (limit == 0) return SessionListPage(emptyList(), false, 0, 1)
-    if (limit == 1) return SessionListPage(sessions.take(1), false, 0, 1)
-    val pageSize = limit - 1
     val pageLimit = maxPages.coerceAtLeast(1)
+    if (limit == 0) return SessionListPage(emptyList(), false, 0, 0, 1)
+    if (limit == 1) {
+        return if (sessions.size <= 1) {
+            SessionListPage(sessions.take(1), false, 0, 0, 1)
+        } else {
+            SessionListPage(emptyList(), false, sessions.size, 0, 1)
+        }
+    }
+    val pageSize = limit - 1
+    var covered = limit
     var pageCount = 1
-    while (pageCount < pageLimit && (pageCount - 1) * pageSize + limit < sessions.size) {
+    while (covered < sessions.size && pageCount < pageLimit) {
         pageCount++
+        covered += pageSize
     }
     val index = page.coerceIn(0, pageCount - 1)
     val start = index * pageSize
+    if (covered < sessions.size) {
+        val shown = sessions.drop(start).take(pageSize)
+        return SessionListPage(
+            sessions = shown,
+            hasMore = index < pageCount - 1,
+            hidden = if (index == pageCount - 1) sessions.size - pageCount * pageSize else 0,
+            pageIndex = index,
+            pageCount = pageCount,
+        )
+    }
     val take = if (index == pageCount - 1) limit else pageSize
     return SessionListPage(
         sessions = sessions.drop(start).take(take),
         hasMore = index < pageCount - 1,
+        hidden = 0,
         pageIndex = index,
         pageCount = pageCount,
     )
@@ -80,7 +110,7 @@ internal fun sessionListPage(
 
 // Maps a list index to the row it points at: status rows, the load error with its Retry
 // row and the creation error sit above the New session and Add Existing rows, sessions
-// and the optional More row below them.
+// and the optional More/Search row below them.
 internal fun sessionSelection(
     index: Int,
     offlineRowCount: Int,
@@ -88,6 +118,7 @@ internal fun sessionSelection(
     hasLoadErrorRow: Boolean = false,
     visibleSessions: Int = Int.MAX_VALUE,
     hasMoreRow: Boolean = false,
+    hasSearchRow: Boolean = false,
 ): SessionSelection {
     val loadErrorRowCount = if (hasLoadErrorRow) 2 else 0
     val newSessionIndex = offlineRowCount + loadErrorRowCount + if (hasErrorRow) 1 else 0
@@ -101,6 +132,7 @@ internal fun sessionSelection(
         index > addExistingIndex && sessionIndex < visibleSessions ->
             SessionSelection.Open(sessionIndex)
         hasMoreRow && index == addExistingIndex + 1 + visibleSessions -> SessionSelection.More
+        hasSearchRow && index == addExistingIndex + 1 + visibleSessions -> SessionSelection.Search
         else -> SessionSelection.Ignore
     }
 }
@@ -126,6 +158,7 @@ fun buildSessionListTemplate(
     page: Int = 0,
     listLimit: Int = SESSION_LIST_MAX_ITEMS,
     onMore: () -> Unit = {},
+    onSearchLocal: () -> Unit = {},
     context: Context? = null,
 ): ListTemplate {
     if (loading || creating) return loadingTemplate(SESSIONS_TITLE, status, context)
@@ -155,6 +188,7 @@ fun buildSessionListTemplate(
                     SessionSelection.AddExisting -> onAddExisting()
                     SessionSelection.Retry -> onRetry()
                     SessionSelection.More -> onMore()
+                    SessionSelection.Search -> onSearchLocal()
                     else -> Unit
                 }
             }
@@ -175,6 +209,12 @@ fun buildSessionListTemplate(
     val topRows = offlineRows + loadErrorRows + listOfNotNull(createErrorRow)
     val capacity = (sessionListRowLimit(listLimit) - topRows.size - 2).coerceAtLeast(0)
     val pageData = sessionListPage(sessions, capacity, page)
+    Log.d(
+        CAR_E2E_LOG_TAG,
+        "sessionsList page=${pageData.pageIndex + 1}/${pageData.pageCount} " +
+            "cards=${pageData.sessions.size} more=${pageData.hasMore} " +
+            "hidden=${pageData.hidden} first=${pageData.sessions.firstOrNull()?.id ?: "-"}",
+    )
     val list = ItemList.Builder()
         .setOnSelectedListener { index ->
             when (
@@ -185,12 +225,14 @@ fun buildSessionListTemplate(
                     hasLoadErrorRow = hasLoadErrorRow,
                     visibleSessions = pageData.sessions.size,
                     hasMoreRow = pageData.hasMore,
+                    hasSearchRow = pageData.hidden > 0,
                 )
             ) {
                 SessionSelection.Create -> onCreate()
                 SessionSelection.AddExisting -> onAddExisting()
                 SessionSelection.Retry -> onRetry()
                 SessionSelection.More -> onMore()
+                SessionSelection.Search -> onSearchLocal()
                 is SessionSelection.Open -> pageData.sessions.getOrNull(selection.index)?.let(onSelected)
                 SessionSelection.Ignore -> Unit
             }
@@ -202,6 +244,9 @@ fun buildSessionListTemplate(
             pageData.sessions.forEach { addItem(conversationItem(it, context, onDelete)) }
             if (pageData.hasMore) {
                 addItem(Row.Builder().setTitle(SESSION_LIST_MORE).build())
+            }
+            if (pageData.hidden > 0) {
+                addItem(Row.Builder().setTitle(sessionListHiddenMoreTitle(pageData.hidden)).build())
             }
         }
         .build()

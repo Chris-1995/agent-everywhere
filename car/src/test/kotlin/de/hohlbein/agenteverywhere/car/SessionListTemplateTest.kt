@@ -183,20 +183,84 @@ class SessionListTemplateTest {
         val first = sessionListPage(sessions, capacity = 4, page = 0)
         assertEquals(listOf("ses_1", "ses_2", "ses_3"), first.sessions.map { it.id })
         assertTrue(first.hasMore)
+        assertEquals(0, first.hidden)
         assertEquals(0, first.pageIndex)
         assertEquals(SESSION_LIST_MAX_PAGES, first.pageCount)
 
         val last = sessionListPage(sessions, capacity = 4, page = 99)
-        assertEquals(listOf("ses_7", "ses_8", "ses_9", "ses_10"), last.sessions.map { it.id })
+        assertEquals(listOf("ses_7", "ses_8", "ses_9"), last.sessions.map { it.id })
         assertFalse(last.hasMore)
+        assertEquals(11, last.hidden)
         assertEquals(SESSION_LIST_MAX_PAGES - 1, last.pageIndex)
 
         val single = sessionListPage(
             listOf(Session("ses_a", "A"), Session("ses_b", "B")),
             capacity = 1,
         )
-        assertEquals(listOf("ses_a"), single.sessions.map { it.id })
+        assertTrue(single.sessions.isEmpty())
         assertFalse(single.hasMore)
+        assertEquals(2, single.hidden)
+    }
+
+    @Test
+    fun boundedPagesOfferSearchForTheHiddenSessions() {
+        val sessions = (1..11).map { Session("ses_$it", "Session $it") }
+        var searched = 0
+
+        val template = buildSessionListTemplate(
+            sessions = sessions,
+            page = 2,
+            onSearchLocal = { searched++ },
+        )
+        val items = template.singleList!!.items
+        val cards = items.filterIsInstance<ConversationItem>()
+        val searchTitle = sessionListHiddenMoreTitle(2)
+
+        assertEquals(listOf("ses_7", "ses_8", "ses_9"), cards.map { it.id })
+        assertEquals(searchTitle, (items.last() as Row).title.toString())
+        assertEquals(SESSION_LIST_MAX_ITEMS, items.size)
+        assertEquals(
+            SessionSelection.Search,
+            sessionSelection(
+                index = 5,
+                offlineRowCount = 0,
+                hasErrorRow = false,
+                visibleSessions = 3,
+                hasSearchRow = true,
+            ),
+        )
+
+        template.singleList!!.onSelectedDelegate!!.sendSelected(
+            items.lastIndex,
+            object : OnDoneCallback {},
+        )
+        assertEquals(1, searched)
+    }
+
+    @Test
+    fun offlineStatusRowsKeepSevenSessionsReachableThroughTheSearchRow() {
+        val sessions = (1..7).map { Session("ses_$it", "Session $it") }
+        val status = ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = false)
+        var searched = 0
+        val template = buildSessionListTemplate(
+            sessions = sessions,
+            status = status,
+            page = 2,
+            onSearchLocal = { searched++ },
+        )
+        val items = template.singleList!!.items
+        val rows = items.filterIsInstance<Row>().map { it.title.toString() }
+        val cards = items.filterIsInstance<ConversationItem>()
+
+        assertEquals(SESSION_LIST_MAX_ITEMS, items.size)
+        assertEquals(listOf("ses_3"), cards.map { it.id })
+        assertEquals(sessionListHiddenMoreTitle(4), rows.last())
+
+        template.singleList!!.onSelectedDelegate!!.sendSelected(
+            items.lastIndex,
+            object : OnDoneCallback {},
+        )
+        assertEquals(1, searched)
     }
 
     @Test
