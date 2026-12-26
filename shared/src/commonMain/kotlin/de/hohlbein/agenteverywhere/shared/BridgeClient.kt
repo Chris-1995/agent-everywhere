@@ -63,6 +63,15 @@ interface BridgeClient {
             .drop(offset)
             .take(limit)
 
+    /** Session detail with tool calls; null when unsupported. */
+    fun sessionDetail(sessionId: String): SessionDetail? = null
+
+    /** Shell calls for one session, loaded lazily by the run tree; null when unsupported. */
+    fun sessionToolCalls(sessionId: String): List<SessionToolCall>? = null
+
+    /** Parent session with direct children; null when unsupported. */
+    fun sessionTree(sessionId: String): SessionTree? = null
+
     /** Latest Lavish page of the session converted for car templates, or null when absent. */
     fun carPage(sessionId: String, url: String? = null): CarPage? = null
 

@@ -40,19 +40,43 @@ class HttpBridgeClient(
     private fun parseSessions(array: JSONArray): List<Session> =
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
-            val id = item.optString("id")
-            if (id.isEmpty()) {
-                null
-            } else {
-                val pages = parseSessionPages(item.optJSONArray("pages"))
-                Session(
-                    id = id,
-                    title = item.optString("title", ""),
-                    messages = parseMessages(item.optJSONArray("messages")),
-                    kind = SessionKind.fromWire(optionalString(item, "kind")),
-                    page = optionalString(item, "page") ?: pages.lastOrNull()?.url,
-                    updated = item.optLong("updated", 0L),
-                    pages = pages,
+            if (item.optString("id").isEmpty()) null else parseSession(item, "")
+        }
+
+    private fun parseSession(item: JSONObject, fallbackId: String): Session {
+        val pages = parseSessionPages(item.optJSONArray("pages"))
+        return Session(
+            id = optionalString(item, "id") ?: fallbackId,
+            title = item.optString("title", ""),
+            messages = parseMessages(item.optJSONArray("messages")),
+            kind = SessionKind.fromWire(optionalString(item, "kind")),
+            page = optionalString(item, "page") ?: pages.lastOrNull()?.url,
+            updated = item.optLong("updated", 0L),
+            pages = pages,
+        ).applyMeta(
+            SessionMeta(
+                parentId = optionalString(item, "parent_id"),
+                agent = optionalString(item, "agent"),
+                status = item.optString("status", ""),
+                childrenRunning = item.optInt("children_running", 0),
+                childrenCount = item.optInt("children_count", 0),
+            ),
+        )
+    }
+
+    private fun parseToolCalls(array: JSONArray?): List<SessionToolCall> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                SessionToolCall(
+                    id = item.optString("id", ""),
+                    tool = item.optString("tool", ""),
+                    command = item.optString("command", ""),
+                    status = item.optString("status", ""),
+                    output = item.optString("output", ""),
+                    time = item.optLong("time", 0L),
                 )
             }
         }
@@ -150,6 +174,41 @@ class HttpBridgeClient(
             messages = parseMessages(obj.optJSONArray("messages")),
             next = next,
             hasMore = next != null && obj.optBoolean("has_more", false),
+        )
+    }
+
+    override fun sessionDetail(sessionId: String): SessionDetail? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId") ?: return null
+        val obj = parseObject(raw)
+        return SessionDetail(
+            session = parseSession(obj, sessionId),
+            toolCalls = parseToolCalls(obj.optJSONArray("tool_calls")),
+        )
+    }
+
+    override fun sessionToolCalls(sessionId: String): List<SessionToolCall>? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/tools") ?: return null
+        return parseToolCalls(parseObject(raw).optJSONArray("tool_calls"))
+    }
+
+    override fun sessionTree(sessionId: String): SessionTree? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/tree") ?: return null
+        val obj = parseObject(raw)
+        val session = obj.optJSONObject("session")?.let { parseSession(it, sessionId) }
+            ?: return null
+        val childrenArray = obj.optJSONArray("children") ?: JSONArray()
+        val children = (0 until childrenArray.length()).mapNotNull { index ->
+            childrenArray.optJSONObject(index)?.let { parseSession(it, "") }
+        }
+        val callsObj = obj.optJSONObject("tool_calls") ?: JSONObject()
+        val toolCalls = callsObj.keys().asSequence().associateWith { key ->
+            parseToolCalls(callsObj.optJSONArray(key))
+        }
+        return SessionTree(
+            session = session,
+            children = children,
+            toolCalls = toolCalls,
+            depthLimit = obj.optInt("depth_limit", 1),
         )
     }
 

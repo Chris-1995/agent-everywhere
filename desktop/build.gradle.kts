@@ -6,11 +6,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val appVersionName = providers.gradleProperty("appVersionName").getOrElse("0.1.0")
 val buildDate = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
 val buildInfoSource = layout.buildDirectory.dir("generated/buildInfo/kotlin")
 val generateBuildInfo = tasks.register("generateBuildInfo") {
     val outputDir = buildInfoSource
     val date = buildDate
+    val versionName = appVersionName
+    inputs.property("buildDate", date)
+    inputs.property("appVersionName", versionName)
     outputs.dir(outputDir)
     doLast {
         val file = outputDir.get()
@@ -24,8 +28,8 @@ val generateBuildInfo = tasks.register("generateBuildInfo") {
             |import de.hohlbein.agenteverywhere.shared.AppVersionInfo
             |
             |internal val desktopVersionInfo = AppVersionInfo(
-            |    versionCode = 0,
-            |    versionName = "0.1.0",
+            |    versionCode = null,
+            |    versionName = "$versionName",
             |    buildDate = "$date",
             |)
             |
