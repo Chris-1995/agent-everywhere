@@ -321,8 +321,10 @@ appear in the active map.
 `{"session": <session item>, "children": [<session item>...], "depth_limit": 1}`.
 Children are fetched with `GET /api/session?parentID=<id>&limit=200`, so they work
 even when they are not in the list; the tree stops at direct children (depth limit 1).
-It fetches no message history, so opening a tree shows the rows before shell calls
-arrive.
+Blank parent/child titles are derived through `session_title` concurrently in a small
+pool (up to 5 workers) like `list_sessions`, not one after another, so non-blank stored
+titles need no history call and blank ones do not serialize; no shell-call history is
+fetched by `/tree`.
 `GET /sessions/<id>/tools` returns `{"tool_calls":[...]}` for one session; the phone
 tree loads it lazily per visible row. `tool_calls` are shell/bash tool parts from the
 session message history (newest window, oldest-first) that are still running/streaming

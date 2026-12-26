@@ -4567,6 +4567,50 @@ class SessionTreeApiTest(unittest.TestCase):
         ))
         self.assertNotIn("/api/session/active", tree_paths)
 
+    def test_tree_derives_blank_child_titles_in_parallel(self):
+        children = ["ses_child_a", "ses_child_b"]
+        barrier = threading.Barrier(len(children), timeout=5)
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path == "/api/session/ses_parent":
+                return 200, {"data": {
+                    "id": "ses_parent", "title": "Run", "agent": "general",
+                    "time": {"updated": 300},
+                }}
+            if method == "GET" and path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": sid, "title": "", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200 - index}}
+                    for index, sid in enumerate(children)
+                ]}
+            if method == "GET" and "/message?" in path:
+                try:
+                    barrier.wait()
+                except threading.BrokenBarrierError:
+                    raise AssertionError("tree child titles ran sequentially")
+                sid = path.split("/")[3]
+                return 200, {"data": [
+                    {"type": "user", "text": f"Plan {sid}",
+                     "time": {"created": 100}},
+                ]}
+            if method == "GET" and path in (f"/api/session/{c}" for c in children):
+                return 200, {"data": {
+                    "id": path.rsplit("/", 1)[1], "title": "",
+                    "agent": "factory", "time": {"updated": 100},
+                }}
+            if method == "PATCH" and path.startswith("/api/session/"):
+                return 200, {"data": {"id": path.rsplit("/", 1)[1]}}
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, tree = self.bridge.session_tree(["ses_parent"])
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [c["title"] for c in tree["children"]],
+            [f"Plan {sid}" for sid in children],
+        )
+
     def test_overview_reuses_list_snapshot_for_preview_request(self):
         calls = []
         raw = [

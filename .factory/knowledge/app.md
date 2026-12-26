@@ -317,7 +317,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`GET /sessions/<id>/tools`, falling back to `sessionDetail(id)`), so the rows show
   before the per-session history fetches finish. The tree shows the parent row, direct
   children indented one level (depth limit is visible in the header) and shell tool
-  calls under their session. Tapping a session opens its chat, tapping a tool call
+  calls under their session; both row types indent with the `Space4` spacing token per
+  level. A blank session title renders no title text and never an `(untitled)` or
+  `Session` header placeholder (same phone title rule as the list). Tapping a session
+  opens its chat, tapping a tool call
   opens its command/output screen. Phone `ChatListEntry`, `FileChatListStore`,
   `toSessions`/`refreshFrom`, `PhoneSessionsState.previewsLoaded` and `SessionsFlow.open`
   keep the metadata through `SessionMeta` (`meta()`, `applyMeta()`, `mergedFrom()`,

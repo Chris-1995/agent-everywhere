@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -117,14 +118,18 @@ fun AeSessionTreeScreen(
                     ) {
                         Text("Back", style = AeTheme.type.label)
                     }
-                    Text(
-                        current.title.ifBlank { "Session" },
-                        modifier = Modifier.weight(1f).testTag("tree_header"),
-                        style = AeTheme.type.title,
-                        color = AeTheme.colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (current.title.isNotBlank()) {
+                        Text(
+                            current.title,
+                            modifier = Modifier.weight(1f).testTag("tree_header"),
+                            style = AeTheme.type.title,
+                            color = AeTheme.colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
                 Text(
                     "Depth limit: $depthLimit ${if (depthLimit == 1) "level" else "levels"}",
@@ -239,7 +244,7 @@ private fun AeTreeSessionRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = (indent * 20).dp)
+            .padding(start = (DesignTokens.Spacing.Space4 * indent).dp)
             .testTag(tag)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
@@ -261,13 +266,15 @@ private fun AeTreeSessionRow(
                 tint = AeTheme.colors.inkMuted,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp)) {
-                Text(
-                    session.title.ifBlank { "(untitled)" },
-                    style = AeTheme.type.label,
-                    color = AeTheme.colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (session.title.isNotBlank()) {
+                    Text(
+                        session.title,
+                        style = AeTheme.type.label,
+                        color = AeTheme.colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     listOfNotNull(
                         session.agent?.takeIf { it.isNotBlank() },
@@ -295,7 +302,7 @@ private fun AeTreeToolCallRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = (indent * 20).dp)
+            .padding(start = (DesignTokens.Spacing.Space4 * indent).dp)
             .testTag("tree_tool_${call.id.ifBlank { call.command.hashCode().toString() }}")
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),

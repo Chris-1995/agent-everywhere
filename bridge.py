@@ -540,16 +540,18 @@ def session_tree(parts: list[str]):
     sid = session.get("id") or sid
     session = {**session, "id": sid}
     children_raw = _children_of(sid) if TREE_DEPTH_LIMIT >= 1 else []
-    by_parent = {sid: children_raw}
+    entries = [session] + children_raw
+    with ThreadPoolExecutor(max_workers=min(5, len(entries))) as pool:
+        futures = [
+            pool.submit(session_title, entry.get("id") or "", entry)
+            for entry in entries
+        ]
+        titles = [future.result() for future in futures]
     parent_item = _session_item(
-        session, session_title(sid, session), by_parent)
+        session, titles[0], {sid: children_raw})
     children = [
-        _session_item(
-            child,
-            session_title(child.get("id") or "", child),
-            {},
-        )
-        for child in children_raw
+        _session_item(child, title, {})
+        for child, title in zip(children_raw, titles[1:])
     ]
     return 200, {
         "session": parent_item,
