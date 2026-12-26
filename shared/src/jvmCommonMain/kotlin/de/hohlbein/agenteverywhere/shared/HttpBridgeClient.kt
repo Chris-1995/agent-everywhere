@@ -215,6 +215,63 @@ class HttpBridgeClient(
         }
     }
 
+    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        sayAudio(sessionId, pcm16Mono16k, {}, {})
+
+    override fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
+        val response = parseObject(
+            requestBytes(
+                "POST",
+                "/sessions/$sessionId/say-audio?rate=16000&channels=1&bits=16",
+                pcm16Mono16k,
+                "audio/l16;rate=16000;channels=1",
+            ),
+        )
+        // Same turn-polling contract as /say: 202 pending means poll /turn.
+        if (!response.optBoolean("pending", false)) return parseReply(response, "")
+        val turn = response.optString("turn")
+        val path = if (turn.isEmpty()) {
+            "/sessions/$sessionId/turn"
+        } else {
+            "/sessions/$sessionId/turn?turn=$turn"
+        }
+        var shown = ""
+        var shownActivity: ToolActivity? = null
+        fun update(raw: JSONObject) {
+            val partial = raw.optString("partial")
+            if (partial != shown) {
+                shown = partial
+                onPartial(partial)
+            }
+            val activity = parseToolActivity(raw.optJSONObject("activity"))
+            if (activity != null && activity != shownActivity) {
+                shownActivity = activity
+                onActivity(activity)
+            }
+        }
+        update(response)
+        while (true) {
+            Thread.sleep(TURN_POLL_MS)
+            val polled = parseObject(pollTurn(path) {
+                if (shown.isNotEmpty()) {
+                    shown = ""
+                    onPartial("")
+                }
+                if (shownActivity != null) {
+                    shownActivity = null
+                    onActivity(null)
+                }
+            })
+            if (!polled.optBoolean("pending", false)) return parseReply(polled, "")
+            update(polled)
+        }
+    }
+
     // A brief tailnet drop or bridge restart must resume the same turn, not fail the send.
     private fun pollTurn(path: String, onConnectionLost: () -> Unit): String {
         var retries = 0
@@ -524,6 +581,36 @@ class HttpBridgeClient(
             val status = connection.responseCode
             when {
                 status == 404 && nullOnNotFound -> null
+                status !in 200..299 -> {
+                    val errorBody = runCatching {
+                        connection.errorStream?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull()
+                    throw BridgeResponseException(status, errorMessage(errorBody, status))
+                }
+                else -> connection.inputStream.bufferedReader().use { it.readText() }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun requestBytes(
+        method: String,
+        path: String,
+        body: ByteArray,
+        contentType: String,
+        readTimeoutMs: Int = 30_000,
+    ): String {
+        val connection = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+        connection.requestMethod = method
+        connection.connectTimeout = 5_000
+        connection.readTimeout = readTimeoutMs
+        return try {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", contentType)
+            connection.outputStream.use { it.write(body) }
+            val status = connection.responseCode
+            when {
                 status !in 200..299 -> {
                     val errorBody = runCatching {
                         connection.errorStream?.bufferedReader()?.use { it.readText() }

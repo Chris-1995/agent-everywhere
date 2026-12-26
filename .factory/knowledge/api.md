@@ -166,6 +166,11 @@ Existing routes:
   newer timestamp while keeping a stored title. Returns the latest `page` URL and the
   `pages` list.
 - `DELETE /sessions/<id>`; removes the session and its channel, card, turn and page files.
+- `POST /sessions/<id>/say-audio?rate=16000&channels=1&bits=16` (car voice upload;
+  blocked bridge issue): raw 16 kHz mono 16-bit PCM body
+  (`Content-Type: audio/l16;rate=16000;channels=1`); response shape matches
+  `POST /sessions/<id>/say` (200 answer or 202 pending turn polled via
+  `/sessions/<id>/turn`).
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
   entries include `agent` when opencode provides it, and any message whose text contains

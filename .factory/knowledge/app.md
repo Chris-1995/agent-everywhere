@@ -23,7 +23,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   question in card order (end flag only on the last call for `SEND_AND_END`).
   `BridgeClient` interface (`sessions(limit)`,
   `createSession(title = "", channel, device, agent)` returning the new session id,
-  `history(sessionId, limit)`, `say(sessionId, text)`,
+  `history(sessionId, limit)`, `say(sessionId, text)`, `sayAudio(sessionId, pcm16Mono16k)`,
   `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
   `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
   `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
@@ -221,6 +221,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
   Text goes unchanged to the bridge, no second confirmation.
+- Car voice recording: `ChatTemplate` shows a voice row (idle/recording/transcribing/retry
+  and voice error). `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
+  `RECORD_AUDIO` permission) on a user tap and requests permission via
+  `CarContext.requestPermissions` (parked-safe). Recording reads 16 kHz mono 16-bit PCM
+  until the user stops it (no pause stop); `stopAndSend` uploads through
+  `ChatState.sendAudio`/`BridgeClient.sayAudio` and shows the answer in the same chat.
+  Errors keep the PCM for retry; permission/short-audio errors discard it.
+  `CarVoiceRecorder` is the pure state machine covered by car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service

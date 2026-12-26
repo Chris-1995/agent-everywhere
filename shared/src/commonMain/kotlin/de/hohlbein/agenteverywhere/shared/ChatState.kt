@@ -336,6 +336,68 @@ class ChatState(
         return true
     }
 
+    /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
+    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): Boolean {
+        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return false
+        fun changed() {
+            onChanged()
+            notifyChanged()
+        }
+        waiting = true
+        partialAnswer = ""
+        activity = null
+        error = null
+        changed()
+        val result = coroutineScope {
+            val updates = Channel<SendUpdate>(Channel.UNLIMITED)
+            val reply = async(ioDispatcher) {
+                runCatching {
+                    client.sayAudio(
+                        sessionId,
+                        pcm16Mono16k,
+                        onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
+                        onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                    )
+                }.also { updates.close() }
+            }
+            for (update in updates) {
+                when (update) {
+                    is SendUpdate.Partial -> if (update.text != partialAnswer) {
+                        partialAnswer = update.text
+                        changed()
+                    }
+                    is SendUpdate.Activity -> if (update.activity != activity) {
+                        activity = update.activity
+                        changed()
+                    }
+                }
+            }
+            reply.await()
+        }
+        if (result.isSuccess) {
+            val reply = result.getOrThrow()
+            partialAnswer = ""
+            applyPending(null)
+            messages = (messages.orEmpty() + listOf(
+                reply.user,
+                Message("assistant", reply.answer, reply.time, page = reply.page),
+            )).filter { it.text.isNotBlank() }
+            unreachable = false
+        } else {
+            val failure = result.exceptionOrNull()!!
+            partialAnswer = ""
+            applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
+            error = failure.message ?: FALLBACK_ERROR
+            unreachable = failure.isBridgeUnreachable()
+        }
+        waiting = false
+        changed()
+        if (result.isSuccess && cache != null) {
+            withContext(ioDispatcher) { saveCache() }
+        }
+        return result.isSuccess
+    }
+
     /**
      * Drops the boundary messages an older raw page repeats from the accumulated window.
      * Pages are oldest first, so the older page's tail matches the accumulated head.

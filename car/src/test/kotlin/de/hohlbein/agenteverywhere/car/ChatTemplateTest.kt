@@ -417,4 +417,48 @@ class ChatTemplateTest {
         assertEquals(old, fromSession!!.url)
         assertEquals("Old page", fromSession.title)
     }
+
+    @Test
+    fun voiceRowShowsIdleRecordingTranscribingAndRetryStates() {
+        val idle = buildChatTemplate("s1", "Run", listOf(Message("user", "Hi")))
+        val idleRows = idle.singleList!!.items.filterIsInstance<Row>()
+        assertTrue(idleRows.any { it.title.toString() == VOICE_RECORD_TITLE })
+
+        val recording = CarVoiceRecorder().apply { start() }.state
+        val recordingTemplate = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = recording,
+        )
+        val recordingRow = recordingTemplate.singleList!!.items.filterIsInstance<Row>()
+            .first { it.title.toString() == VOICE_RECORDING_TITLE }
+        assertEquals(VOICE_STOP_TITLE, recordingRow.texts.single().toString())
+
+        val transcribingRecorder = CarVoiceRecorder().apply {
+            start(); stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES))
+        }
+        val transcribingTemplate = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = transcribingRecorder.state,
+        )
+        val transcribingRow = transcribingTemplate.singleList!!.items.filterIsInstance<Row>()
+            .first { it.title.toString() == VOICE_TRANSCRIBING_TITLE }
+        assertFalse(transcribingRow.isEnabled)
+
+        val retryRecorder = CarVoiceRecorder().apply {
+            start(); stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES)); failed("network", keepForRetry = true)
+        }
+        val retryTemplate = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = retryRecorder.state,
+        )
+        val retryRows = retryTemplate.singleList!!.items.filterIsInstance<Row>()
+        assertTrue(retryRows.any { it.title.toString() == VOICE_RETRY_TITLE })
+        assertTrue(retryRows.any { it.title.toString() == "network" })
+    }
 }
