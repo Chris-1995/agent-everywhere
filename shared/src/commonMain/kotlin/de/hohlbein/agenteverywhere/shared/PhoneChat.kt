@@ -17,10 +17,21 @@ fun phoneChatUi(state: ChatState, input: String): PhoneChatUi =
     phoneChatUi(phoneChatMessages(state), state, input)
 
 /** Converts the history once so callers can remember it across input changes. */
-fun phoneChatMessages(state: ChatState): List<Message> {
-    val partial = state.partialAnswer
-        .takeIf { state.waiting && it.isNotBlank() }
-        ?.let { Message(role = "assistant", text = it) }
+fun phoneChatMessages(state: ChatState): List<Message> = chatMessages(state)
+
+/**
+ * Shared chat bubble list for the phone and car: drops blanks, optionally adds the
+ * streamed partial answer, and marks stored user bubbles as delivered so every
+ * bubble carries exactly one state.
+ */
+fun chatMessages(state: ChatState, includePartial: Boolean = true): List<Message> {
+    val partial = if (includePartial) {
+        state.partialAnswer
+            .takeIf { state.waiting && it.isNotBlank() }
+            ?.let { Message(role = "assistant", text = it) }
+    } else {
+        null
+    }
     val messages = if (partial == null) state.messages.orEmpty() else state.messages.orEmpty() + partial
     return messages
         .filter { it.text.isNotBlank() }
@@ -32,6 +43,13 @@ fun phoneChatMessages(state: ChatState): List<Message> {
                 message
             }
         }
+}
+
+fun messageStateLabel(state: MessageState): String = when (state) {
+    MessageState.Sending -> "Sending"
+    MessageState.Queued -> "Queued"
+    MessageState.Delivered -> "Delivered"
+    MessageState.Failed -> "Failed"
 }
 
 fun phoneChatUi(

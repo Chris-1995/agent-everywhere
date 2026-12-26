@@ -82,6 +82,7 @@ import de.hohlbein.agenteverywhere.shared.lavishButtonsEnabled
 import de.hohlbein.agenteverywhere.shared.lavishPages
 import de.hohlbein.agenteverywhere.shared.markdownControlPrompt
 import de.hohlbein.agenteverywhere.shared.messagePageButtons
+import de.hohlbein.agenteverywhere.shared.messageStateLabel
 import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
@@ -505,13 +506,6 @@ private class InputDraft(var value: String)
 
 internal fun messageControlStateKey(message: Message): String =
     "${message.role}|${message.time}|${message.text.hashCode()}"
-
-internal fun messageStateLabel(state: MessageState): String = when (state) {
-    MessageState.Sending -> "Sending"
-    MessageState.Queued -> "Queued"
-    MessageState.Delivered -> "Delivered"
-    MessageState.Failed -> "Failed"
-}
 
 /**
  * Stable per-message keys in oldest-first order. An occurrence suffix separates

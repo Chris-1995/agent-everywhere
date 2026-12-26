@@ -14,6 +14,7 @@ import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.FileModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.chatMessages
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.modelChipLabel
 import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
@@ -156,11 +157,12 @@ class ChatScreen(
             bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
             vpn.connected,
         )
-        val page = latestPageButton(session, state.messages.orEmpty())
+        val messages = chatMessages(state, includePartial = false)
+        val page = latestPageButton(session, messages)
         return buildChatTemplate(
             sessionId = session.id,
             title = session.title,
-            messages = state.messages.orEmpty(),
+            messages = messages,
             loading = state.messages == null || state.reloading,
             error = state.error,
             onReply = ::reply,

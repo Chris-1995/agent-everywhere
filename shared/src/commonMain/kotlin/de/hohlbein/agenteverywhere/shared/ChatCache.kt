@@ -38,16 +38,35 @@ data class OlderSplit(
     val newer: List<Message>,
 )
 
+private fun messageId(message: Message): String? =
+    message.id?.trim()?.takeIf { it.isNotEmpty() }
+
 /**
- * Same turn across bridge windows. Assistant text may be replaced by a newer
- * version at the same role/time; user text never changes, so a user message
- * with another text at a replaying timestamp is a distinct turn.
+ * One identity rule for a pair of messages across cache merge, reload reconciliation
+ * and send append. When both sides have a bridge id, only the id decides. A missing
+ * id (older cache or bridge without ids) falls back to role and time, with user text
+ * required to agree because two user turns can share a timestamp; assistant text may
+ * be replaced in place. With [continuation] a newer assistant answer that starts with
+ * the cached partial text also matches.
  */
-private fun sameTurn(a: Message, b: Message): Boolean {
-    val aId = a.id?.trim()?.takeIf { it.isNotEmpty() }
-    val bId = b.id?.trim()?.takeIf { it.isNotEmpty() }
+fun sameMessage(
+    a: Message,
+    b: Message,
+    continuation: Boolean = false,
+    exactText: Boolean = false,
+): Boolean {
+    val aId = messageId(a)
+    val bId = messageId(b)
     if (aId != null && bId != null) return aId == bId
-    return messageKey(a) == messageKey(b) && (a.role == "assistant" || a.text == b.text)
+    if (a.role == b.role && a.time == b.time) {
+        if (exactText) return a.text == b.text
+        if (a.role == "assistant" || a.text == b.text) return true
+    }
+    return !exactText && continuation &&
+        a.role == "assistant" && b.role == "assistant" &&
+        a.text.isNotBlank() &&
+        a.time <= b.time &&
+        b.text.startsWith(a.text)
 }
 
 /**
@@ -89,7 +108,7 @@ fun mergeOlderMessages(existing: List<Message>, older: List<Message>): List<Mess
     val maxOverlap = minOf(page.size, existing.size)
     for (overlap in maxOverlap downTo 1) {
         val pageStart = page.size - overlap
-        if ((0 until overlap).all { sameTurn(page[pageStart + it], existing[it]) }) {
+        if ((0 until overlap).all { sameMessage(page[pageStart + it], existing[it]) }) {
             return page.take(pageStart) + existing
         }
     }
@@ -109,7 +128,7 @@ private fun longestOverlap(window: List<Message>, existing: List<Message>): Over
         val end = minOf(window.size, existing.size - offset)
         var runStart = windowStart
         for (i in windowStart until end) {
-            if (sameTurn(window[i], existing[i + offset])) {
+            if (sameMessage(window[i], existing[i + offset])) {
                 val length = i - runStart + 1
                 if (length > (best?.length ?: 0)) {
                     best = Overlap(runStart, length)
@@ -135,7 +154,7 @@ fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Mess
                 // whole turn, or follow elements inside this overlap that matched.
                 val continuation = offset > 0 ||
                     (cachedStart == cached.size - 1 && incomingStart == 0)
-                if (!messagesMatch(
+                if (!sameMessage(
                         cached[cachedStart + offset],
                         incoming[incomingStart + offset],
                         continuation,
@@ -159,29 +178,14 @@ fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Mess
 /** Drops cached entries that the authoritative incoming tail repeats. */
 private fun dropDuplicates(cached: List<Message>, incoming: List<Message>): List<Message> {
     if (cached.isEmpty() || incoming.isEmpty()) return cached
-    val remaining = incoming.groupingBy { messageKey(it) }.eachCount().toMutableMap()
+    val remaining = incoming.toMutableList()
     return cached.filter { message ->
-        val key = messageKey(message)
-        val count = remaining[key] ?: 0
-        if (count > 0) {
-            remaining[key] = count - 1
+        val match = remaining.indexOfFirst { sameMessage(message, it) }
+        if (match >= 0) {
+            remaining.removeAt(match)
             false
         } else {
             true
         }
     }
-}
-
-/** Same turn; an assistant turn may also continue and replace its cached partial answer. */
-private fun messagesMatch(cached: Message, incoming: Message, continuation: Boolean): Boolean {
-    val cachedId = cached.id?.trim()?.takeIf { it.isNotEmpty() }
-    val incomingId = incoming.id?.trim()?.takeIf { it.isNotEmpty() }
-    if (cachedId != null && incomingId != null) return cachedId == incomingId
-    return messageKey(cached) == messageKey(incoming) ||
-        (continuation &&
-            cached.role == "assistant" &&
-            incoming.role == "assistant" &&
-            cached.text.isNotBlank() &&
-            cached.time <= incoming.time &&
-            incoming.text.startsWith(cached.text))
 }

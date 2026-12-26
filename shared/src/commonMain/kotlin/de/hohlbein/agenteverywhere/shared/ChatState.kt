@@ -100,7 +100,7 @@ class ChatState(
                 else -> confirmed
             }
             // History is authoritative for matched messages; unaccepted failed sends go away.
-            messages = merged + remainingOptimistic(current, incoming)
+            messages = merged + remainingOptimistic(current, incoming, confirmed)
             update.hash?.let { historyHash = it }
             if (cleared) {
                 olderNext = null
@@ -149,12 +149,10 @@ class ChatState(
                 // Merge into the latest list: a send or refresh may have finished while
                 // the older page was in flight. Newer tail messages belong at the end.
                 val latest = messages.orEmpty()
-                val withOlder = mergeOlderMessages(
-                    latest.filterNot(::isOptimistic),
-                    page.older,
-                )
+                val latestConfirmed = latest.filterNot(::isOptimistic)
+                val withOlder = mergeOlderMessages(latestConfirmed, page.older)
                 messages = mergeChatMessages(withOlder, page.newer) +
-                    latest.filter(::isOptimistic)
+                    remainingOptimistic(latest, page.newer, latestConfirmed)
                 val more = page.hasMore && page.next != null
                 olderNext = if (more) page.next else null
                 hasMoreOlder = more
@@ -266,11 +264,12 @@ class ChatState(
         val localId = "local-${++localSendSeq}"
         val optimistic = Message(
             role = "user",
-            text = text,
+            text = text.trim(),
             state = MessageState.Sending,
             localId = localId,
         )
-        messages = messages.orEmpty() + optimistic
+        // A retry replaces the earlier failed bubble instead of leaving both copies.
+        messages = messages.orEmpty().filterNot { it.state == MessageState.Failed } + optimistic
         waiting = true
         partialAnswer = ""
         activity = null
@@ -306,6 +305,7 @@ class ChatState(
                         val updated = current.map { message ->
                             if (message.localId == localId) {
                                 message.copy(
+                                    text = accepted.text.ifBlank { message.text },
                                     id = accepted.id,
                                     time = accepted.time,
                                     page = accepted.page ?: message.page,
@@ -330,7 +330,9 @@ class ChatState(
             applyPending(null)
             // Replace the optimistic bubble with the stored turn, keeping an already
             // loaded copy from a concurrent history refresh in its newest position.
-            val confirmed = messages.orEmpty().filterNot { it.localId == localId }
+            val confirmed = messages.orEmpty().filterNot {
+                it.localId == localId || it.state == MessageState.Failed
+            }
             messages = appendSent(
                 confirmed,
                 listOf(
@@ -368,14 +370,25 @@ class ChatState(
     private fun isOptimistic(message: Message): Boolean =
         message.state != null && message.state != MessageState.Delivered
 
-    private fun remainingOptimistic(current: List<Message>, incoming: List<Message>): List<Message> {
+    private fun remainingOptimistic(
+        current: List<Message>,
+        incoming: List<Message>,
+        confirmed: List<Message>,
+    ): List<Message> {
         val optimistic = current.filter(::isOptimistic)
         if (optimistic.isEmpty()) return emptyList()
+        val confirmedLastTime = confirmed.maxOfOrNull { it.time } ?: 0L
         return optimistic.filter { message ->
-            val matched = incoming.any { it.isSameMessage(message) } ||
-                (message.state == MessageState.Sending && message.time == 0L &&
-                    incoming.any { it.role == message.role && it.text == message.text })
-            if (matched) {
+            val matchedByIdentity = incoming.any { sameMessage(message, it) }
+            // A sending bubble has no accepted id/time yet; match it only against a
+            // message newer than the confirmed history, never an older identical text.
+            val matchedSending = message.state == MessageState.Sending &&
+                incoming.any { candidate ->
+                    candidate.role == message.role &&
+                        candidate.text == message.text &&
+                        (confirmed.isEmpty() || candidate.time > confirmedLastTime)
+                }
+            if (matchedByIdentity || matchedSending) {
                 false
             } else {
                 // A failed send never reached the bridge and disappears on reload.
@@ -384,28 +397,12 @@ class ChatState(
         }
     }
 
-    private fun Message.isSameMessage(other: Message): Boolean {
-        val aId = id?.trim()?.takeIf { it.isNotEmpty() }
-        val bId = other.id?.trim()?.takeIf { it.isNotEmpty() }
-        if (aId != null && bId != null) return aId == bId
-        return role == other.role && time == other.time &&
-            (role == "assistant" || text == other.text)
-    }
-
     /** Appends a confirmed turn, replacing an identical already-loaded copy in place. */
     private fun appendSent(known: List<Message>, sent: List<Message>): List<Message> {
         var result = known
         for (message in sent) {
             if (message.text.isBlank()) continue
-            result = result.filterNot {
-                val aId = it.id?.trim()?.takeIf { id -> id.isNotEmpty() }
-                val bId = message.id?.trim()?.takeIf { id -> id.isNotEmpty() }
-                if (aId != null && bId != null) {
-                    aId == bId
-                } else {
-                    it.role == message.role && it.time == message.time && it.text == message.text
-                }
-            } + message
+            result = result.filterNot { sameMessage(it, message, exactText = true) } + message
         }
         return result
     }

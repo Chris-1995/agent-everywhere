@@ -112,8 +112,10 @@ fun buildChatHistoryTemplate(
         .build()
 }
 
-internal fun historyMessageRow(message: Message, kind: SessionKind = SessionKind.GENERAL): Row =
-    Row.Builder()
+internal fun historyMessageRow(message: Message, kind: SessionKind = SessionKind.GENERAL): Row {
+    val body = markdownToPlainText(message.text).ifBlank { message.text }
+    return Row.Builder()
         .setTitle(messageSenderLabel(message.role, message.agent, kind))
-        .addText(markdownToPlainText(message.text).ifBlank { message.text })
+        .addText((messageStateMarker(message) ?: "") + body)
         .build()
+}

@@ -10,6 +10,7 @@ import de.hohlbein.agenteverywhere.shared.ChatState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.chatMessages
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -70,7 +71,7 @@ class ChatHistoryScreen(
         )
         return buildChatHistoryTemplate(
             title = session.title,
-            messages = state.messages.orEmpty(),
+            messages = chatMessages(state, includePartial = false),
             loading = state.messages == null || state.reloading,
             loadingOlder = state.loadingOlder,
             hasMoreOlder = state.hasMoreOlder,

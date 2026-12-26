@@ -1551,6 +1551,171 @@ class ChatStateTest {
     }
 
     @Test
+    fun retryAfterFailedSendReplacesTheFailedBubble() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        var attempts = 0
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(hello) },
+            sayResult = { text ->
+                attempts++
+                if (attempts == 1) {
+                    throw BridgeResponseException(503, "Send failed")
+                }
+                Reply("Answer", Message("user", text.trim(), 10, id = "m1"), 20)
+            },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Please retry this")
+        val failed = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "Please retry this"), failed.map { it.text })
+        assertEquals(MessageState.Failed, failed.last().state)
+
+        state.send("Please retry this")
+
+        val ui = phoneChatUi(state, "")
+        assertEquals(
+            listOf("Hello", "Please retry this", "Answer"),
+            ui.messages.map { it.text },
+        )
+        assertEquals(1, ui.messages.count { it.role == "user" && it.text == "Please retry this" })
+        assertEquals(MessageState.Delivered, ui.messages.last { it.role == "user" }.state)
+    }
+
+    @Test
+    fun loadOlderReconcilesAQueuedOptimisticMessageWithTheNewerPage() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val older = Message("user", "Older", 0)
+        val stored = Message("user", "Optimistic", 10, id = "m1")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(hello) },
+            historyPageResult = {
+                HistoryPage(listOf(older, hello, stored), next = null, hasMore = false)
+            },
+        )
+        val acceptedGate = CompletableDeferred<Unit>()
+        val queuedSeen = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        client.onSayAccepted = { text, onAccepted ->
+            runBlocking { acceptedGate.await() }
+            onAccepted(Message("user", text, 10, id = "m1"))
+            runBlocking { release.await() }
+        }
+        client.sayResult = { Reply("Answer", Message("user", it, 10, id = "m1"), 20) }
+        val state = ChatState(client, "ses_one", historyLimit = 1)
+        state.load()
+        val job = launch {
+            state.send("Optimistic") {
+                val last = phoneChatUi(state, "").messages.lastOrNull()
+                if (last?.text == "Optimistic" && last.state == MessageState.Queued) {
+                    queuedSeen.complete(Unit)
+                }
+            }
+        }
+        acceptedGate.complete(Unit)
+        queuedSeen.await()
+
+        assertTrue(state.loadOlder())
+
+        val optimistic = phoneChatUi(state, "").messages.filter { it.text == "Optimistic" }
+        assertEquals(1, optimistic.size)
+        assertEquals(MessageState.Delivered, optimistic.single().state)
+        assertEquals(
+            listOf("Older", "Hello", "Optimistic"),
+            phoneChatUi(state, "").messages.map { it.text },
+        )
+
+        release.complete(Unit)
+        job.join()
+        assertEquals(
+            listOf("Older", "Hello", "Optimistic", "Answer"),
+            phoneChatUi(state, "").messages.map { it.text },
+        )
+    }
+
+    @Test
+    fun reloadWithStrippedStoredTextDoesNotDuplicateAQueuedSend() = runBlocking {
+        val earlier = Message("user", "Earlier", 1)
+        val client = ChatFakeBridgeClient(historyResult = { listOf(earlier) })
+        val acceptedGate = CompletableDeferred<Unit>()
+        val queuedSeen = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        client.onSayAccepted = { text, onAccepted ->
+            runBlocking { acceptedGate.await() }
+            onAccepted(Message("user", text.trim(), 10, id = "m1"))
+            runBlocking { release.await() }
+        }
+        client.sayResult = { Reply("Answer", Message("user", it.trim(), 10, id = "m1"), 20) }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val job = launch {
+            state.send("Hello ") {
+                val sent = phoneChatUi(state, "").messages.lastOrNull { it.text == "Hello" }
+                if (sent?.state == MessageState.Queued) queuedSeen.complete(Unit)
+            }
+        }
+        acceptedGate.complete(Unit)
+        queuedSeen.await()
+        assertEquals(listOf("Hello "), client.said)
+
+        client.historyResult = {
+            listOf(earlier, Message("user", "Hello", 10, id = "m1"))
+        }
+        state.load()
+
+        val reloaded = phoneChatUi(state, "").messages
+        assertEquals(listOf("Earlier", "Hello"), reloaded.map { it.text })
+        assertEquals(MessageState.Delivered, reloaded.last().state)
+
+        release.complete(Unit)
+        job.join()
+        assertEquals(
+            listOf("Earlier", "Hello", "Answer"),
+            phoneChatUi(state, "").messages.map { it.text },
+        )
+    }
+
+    @Test
+    fun reloadKeepsASendingBubbleWhenOnlyAnOlderMessageHasTheSameText() = runBlocking {
+        val old = Message("user", "Hi", 1)
+        val client = ChatFakeBridgeClient(historyResult = { listOf(old) })
+        val entered = CompletableDeferred<Unit>()
+        val finishGate = CompletableDeferred<Unit>()
+        var accepted: ((Message) -> Unit)? = null
+        client.onSayAccepted = { _, onAccepted ->
+            accepted = onAccepted
+            entered.complete(Unit)
+            runBlocking { finishGate.await() }
+        }
+        client.sayResult = { Reply("Answer", Message("user", "Hi", 10, id = "m1"), 20) }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val job = launch { state.send("Hi") }
+        entered.await()
+
+        state.load()
+        val sending = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hi", "Hi"), sending.map { it.text })
+        assertEquals(MessageState.Sending, sending.last().state)
+        assertEquals(1L, sending.first().time)
+
+        client.historyResult = { listOf(old, Message("user", "Hi", 10, id = "m1")) }
+        state.load()
+        val reloaded = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hi", "Hi"), reloaded.map { it.text })
+        assertTrue(reloaded.all { it.state == MessageState.Delivered })
+
+        accepted?.invoke(Message("user", "Hi", 10, id = "m1"))
+        finishGate.complete(Unit)
+        job.join()
+        assertEquals(
+            listOf("Hi", "Hi", "Answer"),
+            phoneChatUi(state, "").messages.map { it.text },
+        )
+    }
+
+    @Test
     fun reloadDropsAFailedOptimisticMessageTheBridgeNeverAccepted() = runBlocking {
         val hello = Message("user", "Hello", 1)
         val client = ChatFakeBridgeClient(

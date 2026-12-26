@@ -506,7 +506,12 @@ recognition, no cached answers.
 - Sent message states (#202, 2026-12-27): a user message appears immediately as an
   optimistic bubble with one of four states (`Sending`, `Queued`, `Delivered`, `Failed`).
   The bridge response's user message moves it to `Queued`, the finished reply replaces
-  it as delivered, and history reload reconciles by message id (bridge `id`, else
-  `role|time`) so matched copies are not duplicated and failed messages the bridge never
-  accepted disappear. A failed send keeps its failed marker until reload and restores
-  its text through `restoreFailedSend`, merging with any newer draft.
+  it as delivered, and history reload reconciles by message id (both sides' bridge `id`,
+  else `role|time` with user text equality so no-id caches still migrate) so matched
+  copies are not duplicated and failed messages the bridge never accepted disappear.
+  A retry drops the earlier failed bubble, optimistic text is trimmed to the bridge's
+  stored form, `Sending` only matches a message newer than the confirmed history, and
+  `loadOlder` reconciles the same way. A failed send keeps its failed marker until
+  reload/retry and restores its text through `restoreFailedSend`, merging with any
+  newer draft. The car maps the same state-aware list and prefixes user bubbles with
+  their state.
