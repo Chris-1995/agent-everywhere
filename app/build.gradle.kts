@@ -1,3 +1,6 @@
+import java.time.LocalDate
+import java.time.ZoneOffset
+
 plugins {
     id("com.android.application")
     kotlin("android")
@@ -7,6 +10,7 @@ plugins {
 
 val fixedKeystore = System.getenv("KEYSTORE_PATH")
 val appVersionCode = providers.gradleProperty("appVersionCode").getOrElse("1").toInt()
+val buildDate = LocalDate.now(ZoneOffset.UTC).toString()
 
 android {
     namespace = "de.hohlbein.agenteverywhere"
@@ -18,6 +22,7 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = "0.1.0"
+        buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -44,6 +49,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

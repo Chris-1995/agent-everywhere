@@ -597,6 +597,18 @@ Application ID: `de.hohlbein.agenteverywhere`.
   to `Closed`, other failures to `Failed("Could not load the card")` or `Open.error`.
   `app` declares `kotlinx-coroutines-android:1.9.0` directly.
 
+- App version (#184): `AppVersionInfo(versionCode, versionName, buildDate)` in
+  `shared/commonMain/AppVersionInfo.kt` formats `versionLine` as
+  `<versionCode> · built <yyyy-MM-dd>` (tested by `AppVersionInfoTest`). `AeSessionsScreen`
+  takes `versionInfo` and shows a quiet `About` entry below the last session row
+  (`sessions_about`); `AeAboutDialog` shows the line, `versionName` and copies the exact
+  line to the clipboard via `LocalClipboardManager` (tags `about_dialog`, `about_version`,
+  `about_close`, E2E `aboutDialog_showsVersionAndCopiesTheLine`). Phone builds the values
+  from `BuildConfig.VERSION_CODE`/`VERSION_NAME` and `BUILD_DATE`, generated in
+  `app/build.gradle.kts` (`buildConfig = true`, `LocalDate.now(ZoneOffset.UTC)`); desktop
+  gets `desktopVersionInfo` (`versionCode = 0`) from the `generateBuildInfo` task in
+  `desktop/build.gradle.kts`.
+
 ## Session delete (#51; local-list switch #113, #116)
 
 - `BridgeClient.deleteSession(sessionId): Boolean` / `HttpBridgeClient` still map

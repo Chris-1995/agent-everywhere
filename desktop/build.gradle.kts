@@ -6,8 +6,41 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val buildDate = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
+val buildInfoSource = layout.buildDirectory.dir("generated/buildInfo/kotlin")
+val generateBuildInfo = tasks.register("generateBuildInfo") {
+    val outputDir = buildInfoSource
+    val date = buildDate
+    outputs.dir(outputDir)
+    doLast {
+        val file = outputDir.get()
+            .file("de/hohlbein/agenteverywhere/desktop/DesktopVersionInfo.kt")
+            .asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            """
+            |package de.hohlbein.agenteverywhere.desktop
+            |
+            |import de.hohlbein.agenteverywhere.shared.AppVersionInfo
+            |
+            |internal val desktopVersionInfo = AppVersionInfo(
+            |    versionCode = 0,
+            |    versionName = "0.1.0",
+            |    buildDate = "$date",
+            |)
+            |
+            """.trimMargin(),
+        )
+    }
+}
+
 kotlin {
     jvmToolchain(17)
+    sourceSets["main"].kotlin.srcDir(generateBuildInfo)
+}
+
+tasks.named("compileKotlin") {
+    dependsOn(generateBuildInfo)
 }
 
 dependencies {
