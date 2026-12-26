@@ -1,0 +1,368 @@
+package de.hohlbein.agenteverywhere.shared.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import de.hohlbein.agenteverywhere.shared.BridgeClient
+import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionToolCall
+import de.hohlbein.agenteverywhere.shared.ioDispatcher
+import kotlinx.coroutines.withContext
+
+private const val TREE_DEPTH_LIMIT = 1
+
+@Composable
+fun AeSessionTreeScreen(
+    parent: Session,
+    sessions: List<Session>,
+    client: BridgeClient,
+    onBack: () -> Unit,
+    onOpenSession: (Session) -> Unit,
+    contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
+) {
+    var toolCalls by remember(parent.id) { mutableStateOf<List<SessionToolCall>?>(null) }
+    var loading by remember(parent.id) { mutableStateOf(true) }
+    var loadError by remember(parent.id) { mutableStateOf<String?>(null) }
+    var selectedCall by remember(parent.id) { mutableStateOf<SessionToolCall?>(null) }
+    LaunchedEffect(parent.id) {
+        loading = true
+        loadError = null
+        val result = withContext(ioDispatcher) { runCatching { client.sessionDetail(parent.id) } }
+        toolCalls = result.getOrNull()?.toolCalls ?: emptyList()
+        loadError = result.exceptionOrNull()?.message
+        loading = false
+    }
+    val children = remember(sessions, parent.id) {
+        sessions.filter { it.parentId == parent.id }
+    }
+    val call = selectedCall
+    if (call != null) {
+        AeToolCallOutputScreen(
+            call = call,
+            onBack = { selectedCall = null },
+            contentPadding = contentPadding,
+        )
+        return
+    }
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = AeTheme.colors.surface,
+        contentColor = AeTheme.colors.ink,
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 960.dp)
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(contentPadding),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    androidx.compose.material3.TextButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("tree_back"),
+                    ) {
+                        Text("Back", style = AeTheme.type.label)
+                    }
+                    Text(
+                        parent.title.ifBlank { "Session" },
+                        modifier = Modifier.weight(1f).testTag("tree_header"),
+                        style = AeTheme.type.title,
+                        color = AeTheme.colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    "Depth limit: $TREE_DEPTH_LIMIT level",
+                    modifier = Modifier.testTag("tree_depth_limit"),
+                    style = AeTheme.type.caption,
+                    color = AeTheme.colors.inkMuted,
+                )
+                if (loading) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().testTag("tree_loading"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(DesignTokens.Spacing.Space4.dp))
+                        Text("Loading run", style = AeTheme.type.caption, color = AeTheme.colors.inkMuted)
+                    }
+                }
+                loadError?.let {
+                    Text(
+                        it,
+                        modifier = Modifier.testTag("tree_error"),
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.danger,
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("tree_list"),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    item(key = "parent_${parent.id}") {
+                        AeTreeSessionRow(
+                            session = parent,
+                            indent = 0,
+                            onClick = { onOpenSession(parent) },
+                            tag = "tree_session_${parent.id}",
+                        )
+                    }
+                    items(children, key = { "child_${it.id}" }) { child ->
+                        AeTreeSessionRow(
+                            session = child,
+                            indent = 1,
+                            onClick = { onOpenSession(child) },
+                            tag = "tree_session_${child.id}",
+                        )
+                    }
+                    val calls = toolCalls.orEmpty()
+                    items(calls, key = { "tool_${it.id}_${it.time}_${it.command.hashCode()}" }) { tool ->
+                        AeTreeToolCallRow(
+                            call = tool,
+                            indent = 1,
+                            onClick = { selectedCall = tool },
+                        )
+                    }
+                    if (!loading && children.isEmpty() && calls.isEmpty()) {
+                        item(key = "empty") {
+                            Text(
+                                "No child sessions or shell calls.",
+                                modifier = Modifier.padding(start = DesignTokens.Spacing.Space4.dp),
+                                style = AeTheme.type.caption,
+                                color = AeTheme.colors.inkMuted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AeTreeSessionRow(
+    session: Session,
+    indent: Int,
+    onClick: () -> Unit,
+    tag: String,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = (indent * 20).dp)
+            .testTag(tag)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+        color = AeTheme.colors.surfaceRaised,
+        contentColor = AeTheme.colors.ink,
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = DesignTokens.Spacing.Space4.dp,
+                vertical = DesignTokens.Spacing.Space3.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+        ) {
+            Icon(
+                imageVector = AeIcons.session(session.kind),
+                contentDescription = session.kind.wire,
+                modifier = Modifier.size(DesignTokens.Spacing.Space5.dp),
+                tint = AeTheme.colors.inkMuted,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp)) {
+                Text(
+                    session.title.ifBlank { "(untitled)" },
+                    style = AeTheme.type.label,
+                    color = AeTheme.colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOfNotNull(
+                        session.agent?.takeIf { it.isNotBlank() },
+                        session.kind.wire,
+                        session.status.takeIf { it.isNotBlank() },
+                        formatTreeTime(session.updated),
+                    ).joinToString(" · "),
+                    modifier = Modifier.testTag("${tag}_meta"),
+                    style = AeTheme.type.caption,
+                    color = AeTheme.colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AeTreeToolCallRow(
+    call: SessionToolCall,
+    indent: Int,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = (indent * 20).dp)
+            .testTag("tree_tool_${call.id.ifBlank { call.command.hashCode().toString() }}")
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+        color = AeTheme.colors.surfaceSunken,
+        contentColor = AeTheme.colors.ink,
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = DesignTokens.Spacing.Space4.dp,
+                vertical = DesignTokens.Spacing.Space3.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+        ) {
+            Text(
+                call.command.ifBlank { "shell" },
+                style = AeTheme.type.label,
+                color = AeTheme.colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                listOfNotNull(
+                    call.status.takeIf { it.isNotBlank() },
+                    formatTreeTime(call.time),
+                ).joinToString(" · "),
+                style = AeTheme.type.caption,
+                color = AeTheme.colors.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AeToolCallOutputScreen(
+    call: SessionToolCall,
+    onBack: () -> Unit,
+    contentPadding: Dp,
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = AeTheme.colors.surface,
+        contentColor = AeTheme.colors.ink,
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 960.dp)
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(contentPadding),
+                verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    androidx.compose.material3.TextButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("tool_output_back"),
+                    ) {
+                        Text("Back", style = AeTheme.type.label)
+                    }
+                    Text(
+                        "Shell call",
+                        modifier = Modifier.weight(1f),
+                        style = AeTheme.type.title,
+                        color = AeTheme.colors.ink,
+                    )
+                }
+                Text(
+                    listOfNotNull(call.status.takeIf { it.isNotBlank() }, formatTreeTime(call.time)).joinToString(" · "),
+                    style = AeTheme.type.caption,
+                    color = AeTheme.colors.inkMuted,
+                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("tool_output"),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    item(key = "command") {
+                        AeToolOutputBlock(label = "Command", value = call.command)
+                    }
+                    item(key = "output") {
+                        AeToolOutputBlock(label = "Output", value = call.output.ifBlank { "(no output)" })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AeToolOutputBlock(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp)) {
+        Text(label, style = AeTheme.type.caption, color = AeTheme.colors.inkMuted)
+        Surface(
+            shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+            color = AeTheme.colors.surfaceRaised,
+            contentColor = AeTheme.colors.ink,
+        ) {
+            Text(
+                value,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(DesignTokens.Spacing.Space3.dp)
+                    .testTag("tool_output_${label.lowercase()}"),
+                style = AeTheme.type.body,
+                color = AeTheme.colors.ink,
+            )
+        }
+    }
+}
+
+private fun formatTreeTime(updated: Long): String? {
+    if (updated <= 0L) return null
+    val totalSeconds = (updated / 1000L).coerceAtLeast(0L)
+    val hours = ((totalSeconds / 3600L) % 24L).toString().padStart(2, '0')
+    val minutes = ((totalSeconds / 60L) % 60L).toString().padStart(2, '0')
+    return "$hours:$minutes"
+}

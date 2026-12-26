@@ -296,3 +296,16 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   input screen shares the page state with its parent, hands the updated model back and
   the parent skips the immediate ON_START reload so the submitted value is not
   overwritten by the old artifact HTML.
+
+## Session run tree (#203)
+
+`GET /sessions?limit=N` (and `?history=K`) now includes `parent_id` (opencode
+`parentID`, or null), `status` (`running` when `time.busy` is after `time.idle`,
+`failed` for failed/interrupted/error outcome, else `done`) and
+`children_running` (count of direct child sessions whose status is `running`) on
+every session item. Children stay in the list.
+
+`GET /sessions/<id>` returns one session detail:
+`{"id","title","agent","kind","updated","channel","parent_id","status","tool_calls":[...]}`.
+`tool_calls` are shell/bash tool parts from the session message history (newest
+window, oldest-first): `{"id","tool","command","status","output","time"}`.

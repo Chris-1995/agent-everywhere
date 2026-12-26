@@ -53,6 +53,10 @@ class HttpBridgeClient(
                     page = optionalString(item, "page") ?: pages.lastOrNull()?.url,
                     updated = item.optLong("updated", 0L),
                     pages = pages,
+                    parentId = optionalString(item, "parent_id"),
+                    agent = optionalString(item, "agent"),
+                    status = item.optString("status", ""),
+                    childrenRunning = item.optInt("children_running", 0),
                 )
             }
         }
@@ -151,6 +155,37 @@ class HttpBridgeClient(
             next = next,
             hasMore = next != null && obj.optBoolean("has_more", false),
         )
+    }
+
+    override fun sessionDetail(sessionId: String): SessionDetail? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId") ?: return null
+        val obj = parseObject(raw)
+        val pages = parseSessionPages(obj.optJSONArray("pages"))
+        val session = Session(
+            id = optionalString(obj, "id") ?: sessionId,
+            title = obj.optString("title", ""),
+            kind = SessionKind.fromWire(optionalString(obj, "kind")),
+            page = optionalString(obj, "page") ?: pages.lastOrNull()?.url,
+            updated = obj.optLong("updated", 0L),
+            pages = pages,
+            parentId = optionalString(obj, "parent_id"),
+            agent = optionalString(obj, "agent"),
+            status = obj.optString("status", ""),
+            childrenRunning = obj.optInt("children_running", 0),
+        )
+        val calls = obj.optJSONArray("tool_calls") ?: JSONArray()
+        val toolCalls = (0 until calls.length()).mapNotNull { index ->
+            val item = calls.optJSONObject(index) ?: return@mapNotNull null
+            SessionToolCall(
+                id = item.optString("id", ""),
+                tool = item.optString("tool", ""),
+                command = item.optString("command", ""),
+                status = item.optString("status", ""),
+                output = item.optString("output", ""),
+                time = item.optLong("time", 0L),
+            )
+        }
+        return SessionDetail(session = session, toolCalls = toolCalls)
     }
 
     override fun pendingTurn(sessionId: String): PendingTurn? {

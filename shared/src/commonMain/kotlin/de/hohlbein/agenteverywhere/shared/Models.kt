@@ -8,6 +8,10 @@ data class Session(
     val page: String? = null,
     val updated: Long = 0,
     val pages: List<SessionPage> = emptyList(),
+    val parentId: String? = null,
+    val agent: String? = null,
+    val status: String = "",
+    val childrenRunning: Int = 0,
 )
 
 /** One Lavish review page attached to a session (bridge `pages` entry). */
@@ -56,6 +60,21 @@ data class HistoryPage(
     val messages: List<Message> = emptyList(),
     val next: String? = null,
     val hasMore: Boolean = false,
+)
+
+/** A shell tool call from a session, for the run tree. */
+data class SessionToolCall(
+    val id: String = "",
+    val tool: String = "",
+    val command: String = "",
+    val status: String = "",
+    val output: String = "",
+    val time: Long = 0,
+)
+
+data class SessionDetail(
+    val session: Session,
+    val toolCalls: List<SessionToolCall> = emptyList(),
 )
 
 

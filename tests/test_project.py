@@ -4433,3 +4433,117 @@ class KnowledgeSearchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionTreeApiTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_list_sessions_includes_parent_status_and_running_children(self):
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 300, "busy": 10, "idle": 20}},
+            {"id": "ses_child_running", "title": "Child 1", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 200, "busy": 50, "idle": 10}},
+            {"id": "ses_child_done", "title": "Child 2", "agent": "factory",
+             "parentID": "ses_parent", "outcome": "succeeded",
+             "time": {"updated": 100, "busy": 10, "idle": 20}},
+        ]
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path == "/api/session":
+                return 200, {"data": raw}
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        sessions = self.bridge.list_sessions(limit=20)
+        by_id = {s["id"]: s for s in sessions}
+        self.assertEqual(by_id["ses_parent"]["parent_id"], None)
+        self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_child_running"]["parent_id"], "ses_parent")
+        self.assertEqual(by_id["ses_child_running"]["status"], "running")
+        self.assertEqual(by_id["ses_child_done"]["status"], "done")
+        self.assertEqual(by_id["ses_child_done"]["children_running"], 0)
+
+    def test_session_tool_calls_extracts_shell_calls(self):
+        # opencode returns desc when latest=True; session_history reverses to oldest-first.
+        messages_desc = {"data": [
+            {"type": "assistant", "time": {"created": 2000}, "content": [
+                {"type": "tool", "name": "bash", "id": "call_3",
+                 "state": {"status": "completed", "input": {"command": "echo hi"}, "output": "hi\n"}},
+            ]},
+            {"type": "assistant", "time": {"created": 1000}, "content": [
+                {"type": "tool", "name": "shell", "id": "call_1",
+                 "state": {"status": "running", "input": {"command": "sleep 5"}, "output": ""}},
+                {"type": "tool", "name": "read", "id": "call_2",
+                 "state": {"status": "completed", "input": {"path": "x"}, "output": "ok"}},
+            ]},
+        ]}
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and "/message" in path:
+                return 200, messages_desc
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        calls = self.bridge.session_tool_calls("ses_x")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["command"], "sleep 5")
+        self.assertEqual(calls[0]["status"], "running")
+        self.assertEqual(calls[1]["command"], "echo hi")
+        self.assertEqual(calls[1]["output"], "hi\n")
+
+
+class SessionDetailRouteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+        class QuietHandler(self.bridge.Handler):
+            def log_message(self, fmt, *args):
+                pass
+
+        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _get(self, path: str):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}") as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_session_detail_returns_tool_calls(self):
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path == "/api/session/ses_parent":
+                return 200, {"data": {"id": "ses_parent", "title": "Run", "agent": "general",
+                                      "time": {"updated": 300, "busy": 1, "idle": 2}}}
+            if method == "GET" and "/api/session/ses_parent/message" in path:
+                return 200, {"data": [
+                    {"type": "assistant", "time": {"created": 1000}, "content": [
+                        {"type": "tool", "name": "shell", "id": "call_1",
+                         "state": {"status": "running", "input": {"command": "pytest -q"}, "output": ""}},
+                    ]},
+                ]}
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, body = self._get("/sessions/ses_parent")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["id"], "ses_parent")
+        self.assertEqual(body["status"], "done")
+        self.assertEqual(len(body["tool_calls"]), 1)
+        self.assertEqual(body["tool_calls"][0]["command"], "pytest -q")
+        self.assertEqual(body["tool_calls"][0]["status"], "running")

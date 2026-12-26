@@ -338,6 +338,43 @@ def _needs_title(session: dict) -> bool:
     return not title or title.lower() in GENERIC_TITLES
 
 
+def session_parent_id(session: dict) -> str | None:
+    parent = session.get("parentID") or session.get("parent_id")
+    if isinstance(parent, str) and parent.strip():
+        return parent.strip()
+    return None
+
+
+def session_status(session: dict) -> str:
+    """Running/done/failed from opencode time and outcome."""
+    outcome = session.get("outcome")
+    if isinstance(outcome, str):
+        outcome = outcome.strip().lower()
+        if outcome in ("failed", "interrupted", "error"):
+            return "failed"
+    ts = session.get("time") or {}
+    busy = ts.get("busy")
+    idle = ts.get("idle")
+    if isinstance(busy, (int, float)) and busy > 0:
+        if not isinstance(idle, (int, float)) or busy > idle:
+            return "running"
+    if outcome in ("succeeded",):
+        return "done"
+    return "done"
+
+
+def _children_running_count(raw: list, parent_id: str) -> int:
+    count = 0
+    for s in raw:
+        if not isinstance(s, dict):
+            continue
+        if session_parent_id(s) != parent_id:
+            continue
+        if session_status(s) == "running":
+            count += 1
+    return count
+
+
 def list_sessions(limit: int = 20) -> list[dict]:
     status, data = _api("GET", "/api/session")
     if status != 200 or not isinstance(data, dict):
@@ -374,6 +411,9 @@ def list_sessions(limit: int = 20) -> list[dict]:
             "kind": session_kind(sid, s),
             "updated": ts.get("updated"),
             "channel": get_channel(sid).get("channel"),
+            "parent_id": session_parent_id(s),
+            "status": session_status(s),
+            "children_running": _children_running_count(raw, sid) if sid else 0,
         })
     return result
 
@@ -1102,6 +1142,62 @@ def turn_activity(raw: list, since: int | None = None,
         if found is not None:
             activity = found
     return activity
+
+
+def session_tool_calls(sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
+    """Shell tool calls from the session history, oldest first."""
+    status, response = session_history(sid, limit=limit, latest=True)
+    if status != 200 or not isinstance(response, dict):
+        return []
+    raw = response.get("data")
+    raw = raw if isinstance(raw, list) else []
+    calls: list[dict] = []
+    for msg in raw:
+        if not isinstance(msg, dict) or msg.get("type") != "assistant":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        turn_time = _message_time(msg)
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "tool":
+                continue
+            name = part.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if name.strip().lower() not in ("shell", "bash"):
+                continue
+            state = part.get("state")
+            if not isinstance(state, dict):
+                continue
+            status_name = state.get("status")
+            if not isinstance(status_name, str) or not status_name.strip():
+                continue
+            inp = state.get("input")
+            command = ""
+            if isinstance(inp, dict):
+                raw_cmd = inp.get("command")
+                if isinstance(raw_cmd, str):
+                    command = raw_cmd
+            elif isinstance(inp, str):
+                command = inp
+            output = state.get("output")
+            if not isinstance(output, str):
+                output = state.get("stdout") if isinstance(state.get("stdout"), str) else ""
+            call_id = part.get("id")
+            if not isinstance(call_id, str) or not call_id.strip():
+                call_id = part.get("callID")
+            if not isinstance(call_id, str):
+                call_id = ""
+            calls.append({
+                "id": call_id,
+                "tool": name.strip().lower(),
+                "command": command,
+                "status": status_name.strip(),
+                "output": output,
+                "time": turn_time,
+            })
+    return calls
 
 
 def chat_turns(raw: list) -> list[dict]:
@@ -2811,6 +2907,29 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 return self._send(502, {"error": str(exc)})
             return self._send(200, page)
+
+        if len(parts) == 2 and parts[0] == "sessions":
+            sid = parts[1]
+            status, response = _api("GET", f"/api/session/{sid}")
+            if status != 200 or not isinstance(response, dict):
+                return self._send(status, response)
+            session = response.get("data") if isinstance(response.get("data"), dict) else response
+            if not isinstance(session, dict):
+                return self._send(404, {"error": "session not found"})
+            ts = session.get("time") or {}
+            sid = session.get("id") or sid
+            detail = {
+                "id": sid,
+                "title": session_title(sid, session),
+                "agent": session.get("agent"),
+                "kind": session_kind(sid, session),
+                "updated": ts.get("updated"),
+                "channel": get_channel(sid).get("channel"),
+                "parent_id": session_parent_id(session),
+                "status": session_status(session),
+                "tool_calls": session_tool_calls(sid),
+            }
+            return self._send(200, detail)
 
         return self._send(404, {"error": "unknown path"})
 

@@ -21,6 +21,7 @@ import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.SessionsFlow
 import de.hohlbein.agenteverywhere.shared.lavishPageUrl
+import de.hohlbein.agenteverywhere.shared.ui.AeSessionTreeScreen
 import de.hohlbein.agenteverywhere.shared.ui.AeSessionsScreen
 import de.hohlbein.agenteverywhere.shared.ui.rememberReconnect
 import java.io.File
@@ -37,6 +38,7 @@ fun PhoneApp(
 ) {
     var state by remember { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember { mutableStateOf(initialSession) }
+    var treeSession by remember { mutableStateOf<Session?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val chatCache = remember(context) {
@@ -87,6 +89,7 @@ fun PhoneApp(
     } else {
         active
     }
+    val tree = treeSession
     if (session != null) {
         val backToList = {
             openSession = null
@@ -109,6 +112,17 @@ fun PhoneApp(
                 modelRecents = modelRecents,
             )
         }
+    } else if (tree != null) {
+        AeSessionTreeScreen(
+            parent = tree,
+            sessions = state.sessions.orEmpty(),
+            client = client,
+            onBack = { treeSession = null },
+            onOpenSession = { selected ->
+                treeSession = null
+                flow.open(selected)
+            },
+        )
     } else {
         PullToRefreshBox(
             isRefreshing = state.loading,
@@ -122,7 +136,15 @@ fun PhoneApp(
                 vpnConnected = vpnConnected,
                 onRetryLoad = { flow.load() },
                 onCreate = { flow.create() },
-                onOpen = { flow.open(it) },
+                onOpen = { selected ->
+                    val hasChildren = selected.childrenRunning > 0 ||
+                        state.sessions.orEmpty().any { it.parentId == selected.id }
+                    if (hasChildren) {
+                        treeSession = selected
+                    } else {
+                        flow.open(selected)
+                    }
+                },
                 onAddExisting = { flow.addExisting(it) },
                 onRequestDelete = { flow.requestDelete(it.id) },
                 onConfirmDelete = { flow.confirmDelete() },
