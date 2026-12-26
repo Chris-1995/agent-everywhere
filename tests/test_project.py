@@ -4431,10 +4431,6 @@ class KnowledgeSearchTest(unittest.TestCase):
         self.assertEqual(names, ["search_knowledge", "read_knowledge"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SessionTreeApiTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -4449,8 +4445,11 @@ class SessionTreeApiTest(unittest.TestCase):
              "time": {"updated": 300, "busy": 10, "idle": 20}},
             {"id": "ses_child_running", "title": "Child 1", "agent": "factory",
              "parentID": "ses_parent",
-             "time": {"updated": 200, "busy": 50, "idle": 10}},
-            {"id": "ses_child_done", "title": "Child 2", "agent": "factory",
+             "time": {"updated": 200, "busy": 10, "idle": 20}},
+            {"id": "ses_child_failed", "title": "Child 2", "agent": "factory",
+             "parentID": "ses_parent", "outcome": "failed",
+             "time": {"updated": 150, "busy": 10, "idle": 20}},
+            {"id": "ses_child_done", "title": "Child 3", "agent": "factory",
              "parentID": "ses_parent", "outcome": "succeeded",
              "time": {"updated": 100, "busy": 10, "idle": 20}},
         ]
@@ -4458,6 +4457,8 @@ class SessionTreeApiTest(unittest.TestCase):
         def fake_api(method, path, body=None, timeout=5):
             if method == "GET" and path == "/api/session":
                 return 200, {"data": raw}
+            if method == "GET" and path == "/api/session/active":
+                return 200, {"data": {"ses_child_running": {"type": "running"}}}
             return 404, {"error": "not found"}
 
         self.bridge._api = fake_api
@@ -4465,17 +4466,26 @@ class SessionTreeApiTest(unittest.TestCase):
         by_id = {s["id"]: s for s in sessions}
         self.assertEqual(by_id["ses_parent"]["parent_id"], None)
         self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_parent"]["status"], "done")
         self.assertEqual(by_id["ses_child_running"]["parent_id"], "ses_parent")
         self.assertEqual(by_id["ses_child_running"]["status"], "running")
+        self.assertEqual(by_id["ses_child_failed"]["status"], "failed")
         self.assertEqual(by_id["ses_child_done"]["status"], "done")
         self.assertEqual(by_id["ses_child_done"]["children_running"], 0)
 
-    def test_session_tool_calls_extracts_shell_calls(self):
+    def test_session_tool_calls_keeps_only_active_or_long_shell_calls(self):
         # opencode returns desc when latest=True; session_history reverses to oldest-first.
         messages_desc = {"data": [
+            {"type": "assistant", "time": {"created": 3000}, "content": [
+                {"type": "tool", "name": "bash", "id": "call_4",
+                 "state": {"status": "completed", "input": {"command": "echo hi"}, "output": "hi\n"},
+                 "time": {"created": 3000}},
+            ]},
             {"type": "assistant", "time": {"created": 2000}, "content": [
-                {"type": "tool", "name": "bash", "id": "call_3",
-                 "state": {"status": "completed", "input": {"command": "echo hi"}, "output": "hi\n"}},
+                {"type": "tool", "name": "shell", "id": "call_3",
+                 "state": {"status": "completed", "input": {"command": "pytest -q"},
+                           "content": [{"type": "text", "text": "ok\n"}]},
+                 "time": {"created": 2000, "ran": 2000, "completed": 9000}},
             ]},
             {"type": "assistant", "time": {"created": 1000}, "content": [
                 {"type": "tool", "name": "shell", "id": "call_1",
@@ -4495,8 +4505,10 @@ class SessionTreeApiTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0]["command"], "sleep 5")
         self.assertEqual(calls[0]["status"], "running")
-        self.assertEqual(calls[1]["command"], "echo hi")
-        self.assertEqual(calls[1]["output"], "hi\n")
+        self.assertEqual(calls[1]["command"], "pytest -q")
+        self.assertEqual(calls[1]["status"], "completed")
+        self.assertEqual(calls[1]["output"], "ok\n")
+        self.assertEqual(calls[1]["time"], 2000)
 
 
 class SessionDetailRouteTest(unittest.TestCase):
@@ -4547,3 +4559,7 @@ class SessionDetailRouteTest(unittest.TestCase):
         self.assertEqual(len(body["tool_calls"]), 1)
         self.assertEqual(body["tool_calls"][0]["command"], "pytest -q")
         self.assertEqual(body["tool_calls"][0]["status"], "running")
+
+
+if __name__ == "__main__":
+    unittest.main()

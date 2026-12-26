@@ -345,32 +345,41 @@ def session_parent_id(session: dict) -> str | None:
     return None
 
 
-def session_status(session: dict) -> str:
-    """Running/done/failed from opencode time and outcome."""
+def active_session_ids() -> set[str]:
+    """Sessions whose agent is running right now (opencode active map)."""
+    status, data = _api("GET", "/api/session/active")
+    if status != 200 or not isinstance(data, dict):
+        return set()
+    active = data.get("data")
+    if not isinstance(active, dict):
+        return set()
+    return {
+        sid for sid, entry in active.items()
+        if isinstance(sid, str) and sid.strip() and entry is not None
+    }
+
+
+def session_status(session: dict, active_ids: set[str] | None = None) -> str:
+    """Running from opencode's active map; failed from the idle outcome."""
+    sid = session.get("id")
+    if isinstance(sid, str) and sid and active_ids and sid in active_ids:
+        return "running"
     outcome = session.get("outcome")
     if isinstance(outcome, str):
         outcome = outcome.strip().lower()
         if outcome in ("failed", "interrupted", "error"):
             return "failed"
-    ts = session.get("time") or {}
-    busy = ts.get("busy")
-    idle = ts.get("idle")
-    if isinstance(busy, (int, float)) and busy > 0:
-        if not isinstance(idle, (int, float)) or busy > idle:
-            return "running"
-    if outcome in ("succeeded",):
-        return "done"
     return "done"
 
 
-def _children_running_count(raw: list, parent_id: str) -> int:
+def _children_running_count(raw: list, parent_id: str, active_ids: set[str]) -> int:
     count = 0
     for s in raw:
         if not isinstance(s, dict):
             continue
         if session_parent_id(s) != parent_id:
             continue
-        if session_status(s) == "running":
+        if session_status(s, active_ids) == "running":
             count += 1
     return count
 
@@ -380,6 +389,10 @@ def list_sessions(limit: int = 20) -> list[dict]:
     if status != 200 or not isinstance(data, dict):
         return []
     raw = data.get("data") or []
+    has_children = any(
+        isinstance(s, dict) and session_parent_id(s) for s in raw
+    )
+    active = active_session_ids() if has_children else set()
     _title_state_prune({
         s.get("id") for s in raw if isinstance(s, dict) and s.get("id")
     })
@@ -412,8 +425,8 @@ def list_sessions(limit: int = 20) -> list[dict]:
             "updated": ts.get("updated"),
             "channel": get_channel(sid).get("channel"),
             "parent_id": session_parent_id(s),
-            "status": session_status(s),
-            "children_running": _children_running_count(raw, sid) if sid else 0,
+            "status": session_status(s, active),
+            "children_running": _children_running_count(raw, sid, active) if sid else 0,
         })
     return result
 
@@ -1144,8 +1157,33 @@ def turn_activity(raw: list, since: int | None = None,
     return activity
 
 
+SHELL_LONG_RUNNING_MS = 5_000
+
+
+def _tool_call_output(state: dict) -> str:
+    for key in ("output", "stdout"):
+        value = state.get(key)
+        if isinstance(value, str) and value:
+            return value
+    content = state.get("content")
+    if isinstance(content, list):
+        texts = [
+            item.get("text") for item in content
+            if isinstance(item, dict) and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
+        ]
+        if texts:
+            return "\n".join(texts)
+    error = state.get("error")
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        return error["message"]
+    if isinstance(error, str):
+        return error
+    return ""
+
+
 def session_tool_calls(sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
-    """Shell tool calls from the session history, oldest first."""
+    """Long-running or still running shell calls from the history, oldest first."""
     status, response = session_history(sid, limit=limit, latest=True)
     if status != 200 or not isinstance(response, dict):
         return []
@@ -1173,6 +1211,17 @@ def session_tool_calls(sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> lis
             status_name = state.get("status")
             if not isinstance(status_name, str) or not status_name.strip():
                 continue
+            status_name = status_name.strip()
+            part_time = part.get("time") if isinstance(part.get("time"), dict) else {}
+            ran = part_time.get("ran")
+            completed = part_time.get("completed")
+            active = status_name.lower() in ("running", "streaming")
+            long_running = (
+                isinstance(ran, (int, float)) and isinstance(completed, (int, float))
+                and completed - ran >= SHELL_LONG_RUNNING_MS
+            )
+            if not active and not long_running:
+                continue
             inp = state.get("input")
             command = ""
             if isinstance(inp, dict):
@@ -1181,21 +1230,19 @@ def session_tool_calls(sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> lis
                     command = raw_cmd
             elif isinstance(inp, str):
                 command = inp
-            output = state.get("output")
-            if not isinstance(output, str):
-                output = state.get("stdout") if isinstance(state.get("stdout"), str) else ""
             call_id = part.get("id")
             if not isinstance(call_id, str) or not call_id.strip():
                 call_id = part.get("callID")
             if not isinstance(call_id, str):
                 call_id = ""
+            created = part_time.get("created")
             calls.append({
                 "id": call_id,
                 "tool": name.strip().lower(),
                 "command": command,
-                "status": status_name.strip(),
-                "output": output,
-                "time": turn_time,
+                "status": status_name,
+                "output": _tool_call_output(state),
+                "time": created if isinstance(created, (int, float)) else turn_time,
             })
     return calls
 
@@ -2918,6 +2965,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "session not found"})
             ts = session.get("time") or {}
             sid = session.get("id") or sid
+            session = {**session, "id": sid}
             detail = {
                 "id": sid,
                 "title": session_title(sid, session),
@@ -2926,7 +2974,7 @@ class Handler(BaseHTTPRequestHandler):
                 "updated": ts.get("updated"),
                 "channel": get_channel(sid).get("channel"),
                 "parent_id": session_parent_id(session),
-                "status": session_status(session),
+                "status": session_status(session, active_session_ids()),
                 "tool_calls": session_tool_calls(sid),
             }
             return self._send(200, detail)

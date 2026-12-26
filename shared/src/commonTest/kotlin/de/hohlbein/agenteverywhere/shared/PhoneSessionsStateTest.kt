@@ -297,6 +297,25 @@ class PhoneSessionsStateTest {
     }
 
     @Test
+    fun previewsLoadedKeepsTreeFieldsFromThePreview() {
+        val loaded = PhoneSessionsState().loaded(listOf(existing))
+        val preview = existing.copy(
+            parentId = "ses_parent",
+            agent = "factory",
+            status = "running",
+            childrenRunning = 3,
+        )
+
+        val updated = loaded.previewsLoaded(listOf(preview))
+
+        val session = updated.sessions!!.single()
+        assertEquals("ses_parent", session.parentId)
+        assertEquals("factory", session.agent)
+        assertEquals("running", session.status)
+        assertEquals(3, session.childrenRunning)
+    }
+
+    @Test
     fun previewsLoadedKeepsTheCachedTitleWhenThePreviewTitleIsBlank() {
         val loaded = PhoneSessionsState().loaded(listOf(existing))
 

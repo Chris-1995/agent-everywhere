@@ -33,6 +33,18 @@ class FileChatListStore(private val file: Path) : ChatListStore {
                         item.optString("page").takeIf { it.isNotBlank() }
                     },
                     pages = parsePages(item.optJSONArray("pages")),
+                    parentId = if (item.isNull("parentId")) {
+                        null
+                    } else {
+                        item.optString("parentId").takeIf { it.isNotBlank() }
+                    },
+                    agent = if (item.isNull("agent")) {
+                        null
+                    } else {
+                        item.optString("agent").takeIf { it.isNotBlank() }
+                    },
+                    status = item.optString("status", ""),
+                    childrenRunning = item.optInt("childrenRunning", 0),
                 )
             }
         }.getOrDefault(emptyList())
@@ -73,6 +85,10 @@ class FileChatListStore(private val file: Path) : ChatListStore {
                 .put("time", entry.time)
                 .put("kind", entry.kind.wire)
             entry.page?.let { item.put("page", it) }
+            entry.parentId?.let { item.put("parentId", it) }
+            entry.agent?.let { item.put("agent", it) }
+            if (entry.status.isNotBlank()) item.put("status", entry.status)
+            if (entry.childrenRunning != 0) item.put("childrenRunning", entry.childrenRunning)
             if (entry.pages.isNotEmpty()) {
                 val pages = JSONArray()
                 entry.pages.forEach { page ->

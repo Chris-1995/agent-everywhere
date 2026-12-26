@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -19,6 +20,7 @@ import de.hohlbein.agenteverywhere.shared.FileModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
+import de.hohlbein.agenteverywhere.shared.SessionToolCall
 import de.hohlbein.agenteverywhere.shared.SessionsFlow
 import de.hohlbein.agenteverywhere.shared.lavishPageUrl
 import de.hohlbein.agenteverywhere.shared.ui.AeSessionTreeScreen
@@ -39,6 +41,7 @@ fun PhoneApp(
     var state by remember { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember { mutableStateOf(initialSession) }
     var treeSession by remember { mutableStateOf<Session?>(null) }
+    var treeCall by remember { mutableStateOf<SessionToolCall?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val chatCache = remember(context) {
@@ -90,6 +93,13 @@ fun PhoneApp(
         active
     }
     val tree = treeSession
+    BackHandler(enabled = tree != null && session == null) {
+        if (treeCall != null) {
+            treeCall = null
+        } else {
+            treeSession = null
+        }
+    }
     if (session != null) {
         val backToList = {
             openSession = null
@@ -117,11 +127,17 @@ fun PhoneApp(
             parent = tree,
             sessions = state.sessions.orEmpty(),
             client = client,
-            onBack = { treeSession = null },
+            onBack = {
+                treeCall = null
+                treeSession = null
+            },
             onOpenSession = { selected ->
+                treeCall = null
                 treeSession = null
                 flow.open(selected)
             },
+            selectedCall = treeCall,
+            onSelectCall = { treeCall = it },
         )
     } else {
         PullToRefreshBox(
@@ -140,6 +156,7 @@ fun PhoneApp(
                     val hasChildren = selected.childrenRunning > 0 ||
                         state.sessions.orEmpty().any { it.parentId == selected.id }
                     if (hasChildren) {
+                        treeCall = null
                         treeSession = selected
                     } else {
                         flow.open(selected)

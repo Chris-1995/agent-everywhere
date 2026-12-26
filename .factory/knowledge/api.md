@@ -300,12 +300,17 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
 ## Session run tree (#203)
 
 `GET /sessions?limit=N` (and `?history=K`) now includes `parent_id` (opencode
-`parentID`, or null), `status` (`running` when `time.busy` is after `time.idle`,
-`failed` for failed/interrupted/error outcome, else `done`) and
-`children_running` (count of direct child sessions whose status is `running`) on
-every session item. Children stay in the list.
+`parentID`, or null), `status` and `children_running` (count of direct child sessions
+whose status is `running`) on every session item. Children stay in the list. Running
+comes from one `GET /api/session/active` map lookup per list, made only when at least one
+session has a parent (`time.busy` is not a running flag); `failed` comes from the
+failed/interrupted/error idle outcome, else `done`.
 
 `GET /sessions/<id>` returns one session detail:
 `{"id","title","agent","kind","updated","channel","parent_id","status","tool_calls":[...]}`.
 `tool_calls` are shell/bash tool parts from the session message history (newest
-window, oldest-first): `{"id","tool","command","status","output","time"}`.
+window, oldest-first) that are still running/streaming or ran at least
+`SHELL_LONG_RUNNING_MS` (5000 ms, `time.ran` to `time.completed`):
+`{"id","tool","command","status","output","time"}`. Output comes from `state.output`/
+`stdout`, text parts of `state.content`, or `state.error`; `time` is the tool part's
+`time.created`.

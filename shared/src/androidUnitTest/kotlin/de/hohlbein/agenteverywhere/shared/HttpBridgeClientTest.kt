@@ -249,6 +249,57 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sessionsParsesParentStatusAndRunningChildren() = withStub(
+        body = """{"sessions":[
+            {"id":"ses_child","title":"Child","kind":"factory","parent_id":"ses_parent",
+             "agent":"factory","status":"running","children_running":2},
+            {"id":"ses_plain","title":"Plain"}
+        ]}""",
+    ) { stub ->
+        val sessions = HttpBridgeClient(stub.url).sessions()
+
+        assertEquals("ses_parent", sessions[0].parentId)
+        assertEquals("factory", sessions[0].agent)
+        assertEquals("running", sessions[0].status)
+        assertEquals(2, sessions[0].childrenRunning)
+        assertEquals(null, sessions[1].parentId)
+        assertEquals("", sessions[1].status)
+        assertEquals(0, sessions[1].childrenRunning)
+    }
+
+    @Test
+    fun sessionDetailParsesSessionAndToolCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_parent" to (200 to """{
+                "id":"ses_parent","title":"Run","kind":"factory","updated":1700,
+                "parent_id":null,"agent":"general","status":"running","children_running":1,
+                "tool_calls":[
+                    {"id":"call_1","tool":"shell","command":"pytest -q",
+                     "status":"running","output":"","time":1600}
+                ]
+            }"""),
+        ),
+    ) { stub ->
+        val detail = HttpBridgeClient(stub.url).sessionDetail("ses_parent")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_parent", request.path)
+        assertEquals("ses_parent", detail.session.id)
+        assertEquals("Run", detail.session.title)
+        assertEquals(SessionKind.FACTORY, detail.session.kind)
+        assertEquals(1700L, detail.session.updated)
+        assertEquals("general", detail.session.agent)
+        assertEquals("running", detail.session.status)
+        assertEquals(1, detail.session.childrenRunning)
+        val call = detail.toolCalls.single()
+        assertEquals(
+            SessionToolCall("call_1", "shell", "pytest -q", "running", "", 1600),
+            call,
+        )
+    }
+
+    @Test
     fun sessionsKeepsBlankTitleEmpty() = withStub(
         body = """{"sessions":[
             {"id":"ses_blank","title":""},

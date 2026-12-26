@@ -236,6 +236,14 @@ class SessionsFlow(
                 page = session.lavishPageUrl() ?: cached.page,
                 pages = session.pages.ifEmpty { cached.pages },
                 updated = if (session.updated > 0) session.updated else cached.updated,
+                parentId = session.parentId ?: cached.parentId,
+                agent = session.agent ?: cached.agent,
+                status = session.status.ifBlank { cached.status },
+                childrenRunning = if (session.childrenRunning > 0) {
+                    session.childrenRunning
+                } else {
+                    cached.childrenRunning
+                },
             )
         }
         listGeneration++

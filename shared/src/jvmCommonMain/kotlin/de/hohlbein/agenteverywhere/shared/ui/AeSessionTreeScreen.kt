@@ -38,6 +38,9 @@ import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionToolCall
 import de.hohlbein.agenteverywhere.shared.ioDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 private const val TREE_DEPTH_LIMIT = 1
@@ -49,28 +52,40 @@ fun AeSessionTreeScreen(
     client: BridgeClient,
     onBack: () -> Unit,
     onOpenSession: (Session) -> Unit,
+    selectedCall: SessionToolCall? = null,
+    onSelectCall: (SessionToolCall?) -> Unit = {},
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
 ) {
-    var toolCalls by remember(parent.id) { mutableStateOf<List<SessionToolCall>?>(null) }
+    var toolCalls by remember(parent.id) { mutableStateOf<Map<String, List<SessionToolCall>>>(emptyMap()) }
     var loading by remember(parent.id) { mutableStateOf(true) }
     var loadError by remember(parent.id) { mutableStateOf<String?>(null) }
-    var selectedCall by remember(parent.id) { mutableStateOf<SessionToolCall?>(null) }
-    LaunchedEffect(parent.id) {
-        loading = true
-        loadError = null
-        val result = withContext(ioDispatcher) { runCatching { client.sessionDetail(parent.id) } }
-        toolCalls = result.getOrNull()?.toolCalls ?: emptyList()
-        loadError = result.exceptionOrNull()?.message
-        loading = false
-    }
     val children = remember(sessions, parent.id) {
         sessions.filter { it.parentId == parent.id }
+    }
+    val ids = remember(parent.id, children) {
+        listOf(parent.id) + children.map { it.id }
+    }
+    LaunchedEffect(ids) {
+        loading = true
+        loadError = null
+        val results = withContext(ioDispatcher) {
+            coroutineScope {
+                ids.map { id ->
+                    async {
+                        id to runCatching { client.sessionDetail(id)?.toolCalls.orEmpty() }
+                    }
+                }.awaitAll()
+            }
+        }
+        toolCalls = results.associate { (id, calls) -> id to calls.getOrDefault(emptyList()) }
+        loadError = results.firstOrNull { it.second.isFailure }?.second?.exceptionOrNull()?.message
+        loading = false
     }
     val call = selectedCall
     if (call != null) {
         AeToolCallOutputScreen(
             call = call,
-            onBack = { selectedCall = null },
+            onBack = { onSelectCall(null) },
             contentPadding = contentPadding,
         )
         return
@@ -145,23 +160,37 @@ fun AeSessionTreeScreen(
                             tag = "tree_session_${parent.id}",
                         )
                     }
-                    items(children, key = { "child_${it.id}" }) { child ->
-                        AeTreeSessionRow(
-                            session = child,
-                            indent = 1,
-                            onClick = { onOpenSession(child) },
-                            tag = "tree_session_${child.id}",
-                        )
-                    }
-                    val calls = toolCalls.orEmpty()
-                    items(calls, key = { "tool_${it.id}_${it.time}_${it.command.hashCode()}" }) { tool ->
+                    items(
+                        toolCalls[parent.id].orEmpty(),
+                        key = { "tool_${parent.id}_${it.id}_${it.time}_${it.command.hashCode()}" },
+                    ) { tool ->
                         AeTreeToolCallRow(
                             call = tool,
                             indent = 1,
-                            onClick = { selectedCall = tool },
+                            onClick = { onSelectCall(tool) },
                         )
                     }
-                    if (!loading && children.isEmpty() && calls.isEmpty()) {
+                    children.forEach { child ->
+                        item(key = "child_${child.id}") {
+                            AeTreeSessionRow(
+                                session = child,
+                                indent = 1,
+                                onClick = { onOpenSession(child) },
+                                tag = "tree_session_${child.id}",
+                            )
+                        }
+                        items(
+                            toolCalls[child.id].orEmpty(),
+                            key = { "tool_${child.id}_${it.id}_${it.time}_${it.command.hashCode()}" },
+                        ) { tool ->
+                            AeTreeToolCallRow(
+                                call = tool,
+                                indent = 2,
+                                onClick = { onSelectCall(tool) },
+                            )
+                        }
+                    }
+                    if (!loading && children.isEmpty() && toolCalls.values.all { it.isEmpty() }) {
                         item(key = "empty") {
                             Text(
                                 "No child sessions or shell calls.",
@@ -205,7 +234,7 @@ private fun AeTreeSessionRow(
             Icon(
                 imageVector = AeIcons.session(session.kind),
                 contentDescription = session.kind.wire,
-                modifier = Modifier.size(DesignTokens.Spacing.Space5.dp),
+                modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
                 tint = AeTheme.colors.inkMuted,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp)) {
@@ -221,7 +250,7 @@ private fun AeTreeSessionRow(
                         session.agent?.takeIf { it.isNotBlank() },
                         session.kind.wire,
                         session.status.takeIf { it.isNotBlank() },
-                        formatTreeTime(session.updated),
+                        session.updated.takeIf { it > 0 }?.let { formatTime(it) },
                     ).joinToString(" · "),
                     modifier = Modifier.testTag("${tag}_meta"),
                     style = AeTheme.type.caption,
@@ -267,7 +296,7 @@ private fun AeTreeToolCallRow(
             Text(
                 listOfNotNull(
                     call.status.takeIf { it.isNotBlank() },
-                    formatTreeTime(call.time),
+                    call.time.takeIf { it > 0 }?.let { formatTime(it) },
                 ).joinToString(" · "),
                 style = AeTheme.type.caption,
                 color = AeTheme.colors.inkMuted,
@@ -317,7 +346,10 @@ private fun AeToolCallOutputScreen(
                     )
                 }
                 Text(
-                    listOfNotNull(call.status.takeIf { it.isNotBlank() }, formatTreeTime(call.time)).joinToString(" · "),
+                    listOfNotNull(
+                        call.status.takeIf { it.isNotBlank() },
+                        call.time.takeIf { it > 0 }?.let { formatTime(it) },
+                    ).joinToString(" · "),
                     style = AeTheme.type.caption,
                     color = AeTheme.colors.inkMuted,
                 )
@@ -357,12 +389,4 @@ private fun AeToolOutputBlock(label: String, value: String) {
             )
         }
     }
-}
-
-private fun formatTreeTime(updated: Long): String? {
-    if (updated <= 0L) return null
-    val totalSeconds = (updated / 1000L).coerceAtLeast(0L)
-    val hours = ((totalSeconds / 3600L) % 24L).toString().padStart(2, '0')
-    val minutes = ((totalSeconds / 60L) % 60L).toString().padStart(2, '0')
-    return "$hours:$minutes"
 }
