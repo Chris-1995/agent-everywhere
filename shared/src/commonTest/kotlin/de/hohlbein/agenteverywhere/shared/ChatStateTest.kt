@@ -17,6 +17,9 @@ private class ChatFakeBridgeClient(
     var updateResult: (String, String?) -> HistoryUpdate? = { _, _ -> null },
     var historyPageResult: (String?) -> HistoryPage? = { null },
     var pendingTurnResult: () -> PendingTurn? = { null },
+    var audioResult: (ByteArray) -> Reply = {
+        Reply("Answer", Message("user", "voice", 2), 3)
+    },
 ) : BridgeClient {
     val said = mutableListOf<String>()
     var onSay: () -> Unit = {}
@@ -29,9 +32,6 @@ private class ChatFakeBridgeClient(
     val historyPageBefores = mutableListOf<String?>()
     var onProgress: ((String, (String) -> Unit) -> Reply)? = null
     var onProgressActivity: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
-    var audioResult: (ByteArray) -> Reply = {
-        Reply("Answer", Message("user", "voice", 2), 3)
-    }
     var onAudioProgress: ((ByteArray, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
     val audioSent = mutableListOf<ByteArray>()
     var pendingTurnCalls = 0
