@@ -77,6 +77,13 @@ class CarVoiceRecorder {
         }
     }
 
+    /** Capture hit the bridge's upload cap and was stopped without keeping the audio. */
+    fun tooLong() {
+        if (state.phase == CarVoicePhase.RECORDING) {
+            state = CarVoiceState(phase = CarVoicePhase.ERROR, error = "Recording too long")
+        }
+    }
+
     fun discard() {
         state = CarVoiceState()
     }
@@ -84,5 +91,8 @@ class CarVoiceRecorder {
     companion object {
         // 16 kHz * 16-bit mono * 0.2 s.
         const val MIN_AUDIO_BYTES: Int = 6_400
+
+        // Bridge AUDIO_MAX_BYTES; 16 kHz mono 16-bit PCM is 32,000 bytes/s (~8:44).
+        const val MAX_AUDIO_BYTES: Int = 16 * 1024 * 1024
     }
 }

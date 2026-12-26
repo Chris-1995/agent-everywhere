@@ -10,8 +10,8 @@ import org.json.JSONObject
 
 private const val TURN_POLL_MS = 1_000L
 private const val TURN_POLL_RETRIES = 10
-// The bridge transcribes before responding: 8 chunks * AUDIO_TIMEOUT 120 s plus turn wait.
-private const val AUDIO_READ_TIMEOUT_MS = 17 * 60 * 1_000
+// The bridge transcribes up to 16 MiB before responding: 9 chunks * 120 s plus the turn.
+private const val AUDIO_READ_TIMEOUT_MS = 19 * 60 * 1_000
 
 class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,

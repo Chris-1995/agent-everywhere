@@ -270,11 +270,13 @@ class ChatState(
         )
     }
 
+    /** Returns true when the send was attempted; failures are reported in [error]. */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
-        return sendTurn(onChanged) { onPartial, onActivity ->
+        sendTurn(onChanged) { onPartial, onActivity ->
             sendReply(client, sessionId, text, onPartial, onActivity)
         }
+        return true
     }
 
     /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */

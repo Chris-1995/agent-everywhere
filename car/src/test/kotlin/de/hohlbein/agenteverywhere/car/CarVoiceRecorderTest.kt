@@ -143,6 +143,26 @@ class CarVoiceRecorderTest {
     }
 
     @Test
+    fun tooLongFailsOnlyWhileRecordingAndDiscards() {
+        val recorder = CarVoiceRecorder()
+        recorder.tooLong()
+        assertEquals(CarVoicePhase.IDLE, recorder.state.phase)
+
+        recorder.start()
+        recorder.tooLong()
+
+        assertEquals(CarVoicePhase.ERROR, recorder.state.phase)
+        assertEquals("Recording too long", recorder.state.error)
+        assertFalse(recorder.state.canRetry)
+        assertNull(recorder.state.recordedPcm)
+    }
+
+    @Test
+    fun recordingCapMatchesTheBridgeUploadLimit() {
+        assertEquals(16 * 1024 * 1024, CarVoiceRecorder.MAX_AUDIO_BYTES)
+    }
+
+    @Test
     fun discardResetsToIdle() {
         val recorder = CarVoiceRecorder()
         recorder.start()

@@ -225,14 +225,22 @@ Application ID: `de.hohlbein.agenteverywhere`.
   and voice error). `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
   `RECORD_AUDIO` permission) on a user tap and requests permission via
   `CarContext.requestPermissions` (parked-safe). Recording reads 16 kHz mono 16-bit PCM
-  until the user stops it (no pause stop); `stopAndSend` uploads through
+  in 512-byte chunks (`CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE`) until the user stops it
+  (no pause stop), capped at `CarVoiceRecorder.MAX_AUDIO_BYTES` = 16 MiB (the bridge's
+  `AUDIO_MAX_BYTES`); reaching the cap stops capture and shows `Recording too long` without
+  keeping the audio. It requests transient-exclusive audio focus (speech/navigation
+  attributes) before `startRecording()`, abandons it on stop, destroy and capture end,
+  and a focus loss stops capture as `Recording stopped`. `stopAndSend` uploads through
   `ChatState.sendAudio`/`BridgeClient.sayAudio` and shows the answer in the same chat.
-  Errors keep the PCM for retry; permission/short-audio errors discard it. A kept
+  Errors keep the PCM for retry; permission/short-audio/too-long errors discard it. A kept
   recording's error row can discard it, an active voice row is reserved within the
   six-item limit, and a host-closed microphone moves the recorder to an error state.
-  `sayAudio` posts to `/sessions/<id>/audio` with a transcription-sized read timeout;
-  `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused keeps the PCM).
-  `CarVoiceRecorder` is the pure state machine covered by car unit tests.
+  `sayAudio` posts to `/sessions/<id>/audio` with a 19-minute read timeout (9 chunks *
+  120 s plus the turn); `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused
+  keeps the PCM). `ChatState.send` returns true for any attempted send, including a
+  failed one whose error the phone restores into the composer; false only for the early
+  blank/not-loaded/waiting guard. `CarVoiceRecorder` is the pure state machine covered
+  by car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service

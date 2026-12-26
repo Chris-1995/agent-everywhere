@@ -1,7 +1,11 @@
 package de.hohlbein.agenteverywhere.car
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.media.CarAudioRecord
@@ -69,6 +73,12 @@ class ChatScreen(
     private var audioRecord: CarAudioRecord? = null
     private var recordingJob: Job? = null
     private var recordingBuffer: ByteArrayOutputStream? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            scope.launch { onAudioFocusLost() }
+        }
+    }
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) load()
@@ -201,26 +211,58 @@ class ChatScreen(
         startRecordingGranted()
     }
 
+    private fun requestAudioFocus(): Boolean {
+        val manager = carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(attributes)
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .build()
+        if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        audioFocusRequest = request
+        return true
+    }
+
+    private fun abandonAudioFocus() {
+        val request = audioFocusRequest ?: return
+        audioFocusRequest = null
+        runCatching {
+            (carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                ?.abandonAudioFocusRequest(request)
+        }
+    }
+
+    private fun onAudioFocusLost() {
+        if (audioRecord == null || voice.state.phase != CarVoicePhase.RECORDING) return
+        stopRecordingCapture(discard = false)
+        voice.captureEnded()
+        invalidate()
+    }
+
     private fun startRecordingGranted() {
         if (!voice.start()) return
+        if (!requestAudioFocus()) {
+            voice.failed("Could not get audio focus", keepForRetry = false)
+            invalidate()
+            return
+        }
         val record = try {
             CarAudioRecord.create(carContext)
         } catch (e: Exception) {
+            abandonAudioFocus()
             voice.failed(e.message ?: "Could not start recording", keepForRetry = false)
             invalidate()
             return
         }
-        val started = try {
+        try {
             record.startRecording()
         } catch (e: Exception) {
             runCatching { record.stopRecording() }
+            abandonAudioFocus()
             voice.failed(e.message ?: "Could not start recording", keepForRetry = false)
-            invalidate()
-            return
-        }
-        if (!started) {
-            runCatching { record.stopRecording() }
-            voice.failed("Could not start recording", keepForRetry = false)
             invalidate()
             return
         }
@@ -228,7 +270,8 @@ class ChatScreen(
         audioRecord = record
         recordingBuffer = buffer
         recordingJob = scope.launch(Dispatchers.IO) {
-            val chunk = ByteArray(4096)
+            val chunk = ByteArray(CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE)
+            var tooLong = false
             while (isActive && voice.state.phase == CarVoicePhase.RECORDING) {
                 val read = try {
                     record.read(chunk, 0, chunk.size)
@@ -236,7 +279,19 @@ class ChatScreen(
                     -1
                 }
                 when {
-                    read > 0 -> buffer.write(chunk, 0, read)
+                    read > 0 -> {
+                        val room = CarVoiceRecorder.MAX_AUDIO_BYTES - buffer.size()
+                        if (read > room) {
+                            if (room > 0) buffer.write(chunk, 0, room)
+                            tooLong = true
+                            break
+                        }
+                        buffer.write(chunk, 0, read)
+                        if (buffer.size() >= CarVoiceRecorder.MAX_AUDIO_BYTES) {
+                            tooLong = true
+                            break
+                        }
+                    }
                     read < 0 -> break
                     else -> delay(50)
                 }
@@ -247,7 +302,8 @@ class ChatScreen(
                 recordingJob = null
                 runCatching { record.stopRecording() }
                 withContext(Dispatchers.Main) {
-                    voice.captureEnded()
+                    abandonAudioFocus()
+                    if (tooLong) voice.tooLong() else voice.captureEnded()
                     invalidate()
                 }
             }
@@ -262,6 +318,7 @@ class ChatScreen(
         audioRecord = null
         recordingBuffer = null
         recordingJob = null
+        abandonAudioFocus()
         scope.launch {
             withContext(Dispatchers.IO) {
                 runCatching { record.stopRecording() }
@@ -279,6 +336,7 @@ class ChatScreen(
     }
 
     private fun discardVoice() {
+        stopRecordingCapture(discard = true)
         voice.discard()
         invalidate()
     }
@@ -292,6 +350,7 @@ class ChatScreen(
         recordingBuffer = null
         recordingJob = null
         runCatching { record.stopRecording() }
+        abandonAudioFocus()
         job?.cancel()
         if (discard) {
             voice.discard()
