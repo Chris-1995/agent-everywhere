@@ -45,6 +45,7 @@ class FileChatListStore(private val file: Path) : ChatListStore {
                     },
                     status = item.optString("status", ""),
                     childrenRunning = item.optInt("childrenRunning", 0),
+                    childrenCount = item.optInt("childrenCount", 0),
                 )
             }
         }.getOrDefault(emptyList())
@@ -89,6 +90,7 @@ class FileChatListStore(private val file: Path) : ChatListStore {
             entry.agent?.let { item.put("agent", it) }
             if (entry.status.isNotBlank()) item.put("status", entry.status)
             if (entry.childrenRunning != 0) item.put("childrenRunning", entry.childrenRunning)
+            if (entry.childrenCount != 0) item.put("childrenCount", entry.childrenCount)
             if (entry.pages.isNotEmpty()) {
                 val pages = JSONArray()
                 entry.pages.forEach { page ->

@@ -12,7 +12,14 @@ data class Session(
     val agent: String? = null,
     val status: String = "",
     val childrenRunning: Int = 0,
+    val childrenCount: Int = 0,
 )
+
+/** Whether tapping this session opens the run tree instead of its chat. */
+fun Session.hasRunTree(localSessions: List<Session> = emptyList()): Boolean =
+    childrenRunning > 0 || childrenCount > 0 ||
+        (kind == SessionKind.FACTORY && parentId == null) ||
+        localSessions.any { it.parentId == id }
 
 /** One Lavish review page attached to a session (bridge `pages` entry). */
 data class SessionPage(
@@ -75,6 +82,14 @@ data class SessionToolCall(
 data class SessionDetail(
     val session: Session,
     val toolCalls: List<SessionToolCall> = emptyList(),
+)
+
+/** One run tree: the parent, its direct children and shell calls per session. */
+data class SessionTree(
+    val session: Session,
+    val children: List<Session> = emptyList(),
+    val toolCalls: Map<String, List<SessionToolCall>> = emptyMap(),
+    val depthLimit: Int = 1,
 )
 
 

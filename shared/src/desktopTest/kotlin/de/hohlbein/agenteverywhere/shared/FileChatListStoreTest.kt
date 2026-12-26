@@ -37,6 +37,7 @@ class FileChatListStoreTest {
                 agent = "factory",
                 status = "running",
                 childrenRunning = 2,
+                childrenCount = 4,
             )
             FileChatListStore(dir.resolve("local-chats.json")).save(listOf(entry))
 

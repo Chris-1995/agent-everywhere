@@ -37,10 +37,8 @@ import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionToolCall
+import de.hohlbein.agenteverywhere.shared.SessionTree
 import de.hohlbein.agenteverywhere.shared.ioDispatcher
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 private const val TREE_DEPTH_LIMIT = 1
@@ -48,7 +46,6 @@ private const val TREE_DEPTH_LIMIT = 1
 @Composable
 fun AeSessionTreeScreen(
     parent: Session,
-    sessions: List<Session>,
     client: BridgeClient,
     onBack: () -> Unit,
     onOpenSession: (Session) -> Unit,
@@ -56,29 +53,24 @@ fun AeSessionTreeScreen(
     onSelectCall: (SessionToolCall?) -> Unit = {},
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
 ) {
-    var toolCalls by remember(parent.id) { mutableStateOf<Map<String, List<SessionToolCall>>>(emptyMap()) }
+    var tree by remember(parent.id) { mutableStateOf<SessionTree?>(null) }
     var loading by remember(parent.id) { mutableStateOf(true) }
     var loadError by remember(parent.id) { mutableStateOf<String?>(null) }
-    val children = remember(sessions, parent.id) {
-        sessions.filter { it.parentId == parent.id }
-    }
-    val ids = remember(parent.id, children) {
-        listOf(parent.id) + children.map { it.id }
-    }
-    LaunchedEffect(ids) {
+    LaunchedEffect(parent.id) {
         loading = true
         loadError = null
-        val results = withContext(ioDispatcher) {
-            coroutineScope {
-                ids.map { id ->
-                    async {
-                        id to runCatching { client.sessionDetail(id)?.toolCalls.orEmpty() }
-                    }
-                }.awaitAll()
+        val result = withContext(ioDispatcher) {
+            runCatching {
+                client.sessionTree(parent.id) ?: SessionTree(
+                    session = parent,
+                    toolCalls = mapOf(
+                        parent.id to client.sessionDetail(parent.id)?.toolCalls.orEmpty(),
+                    ),
+                )
             }
         }
-        toolCalls = results.associate { (id, calls) -> id to calls.getOrDefault(emptyList()) }
-        loadError = results.firstOrNull { it.second.isFailure }?.second?.exceptionOrNull()?.message
+        tree = result.getOrNull()
+        loadError = result.exceptionOrNull()?.message
         loading = false
     }
     val call = selectedCall
@@ -90,6 +82,10 @@ fun AeSessionTreeScreen(
         )
         return
     }
+    val current = tree?.session ?: parent
+    val children = tree?.children.orEmpty()
+    val toolCalls = tree?.toolCalls.orEmpty()
+    val depthLimit = tree?.depthLimit ?: TREE_DEPTH_LIMIT
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = AeTheme.colors.surface,
@@ -116,7 +112,7 @@ fun AeSessionTreeScreen(
                         Text("Back", style = AeTheme.type.label)
                     }
                     Text(
-                        parent.title.ifBlank { "Session" },
+                        current.title.ifBlank { "Session" },
                         modifier = Modifier.weight(1f).testTag("tree_header"),
                         style = AeTheme.type.title,
                         color = AeTheme.colors.ink,
@@ -125,7 +121,7 @@ fun AeSessionTreeScreen(
                     )
                 }
                 Text(
-                    "Depth limit: $TREE_DEPTH_LIMIT level",
+                    "Depth limit: $depthLimit ${if (depthLimit == 1) "level" else "levels"}",
                     modifier = Modifier.testTag("tree_depth_limit"),
                     style = AeTheme.type.caption,
                     color = AeTheme.colors.inkMuted,
@@ -152,17 +148,17 @@ fun AeSessionTreeScreen(
                     modifier = Modifier.fillMaxWidth().weight(1f).testTag("tree_list"),
                     verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                 ) {
-                    item(key = "parent_${parent.id}") {
+                    item(key = "parent_${current.id}") {
                         AeTreeSessionRow(
-                            session = parent,
+                            session = current,
                             indent = 0,
-                            onClick = { onOpenSession(parent) },
-                            tag = "tree_session_${parent.id}",
+                            onClick = { onOpenSession(current) },
+                            tag = "tree_session_${current.id}",
                         )
                     }
                     items(
-                        toolCalls[parent.id].orEmpty(),
-                        key = { "tool_${parent.id}_${it.id}_${it.time}_${it.command.hashCode()}" },
+                        toolCalls[current.id].orEmpty(),
+                        key = { "tool_${current.id}_${it.id}_${it.time}_${it.command.hashCode()}" },
                     ) { tool ->
                         AeTreeToolCallRow(
                             call = tool,

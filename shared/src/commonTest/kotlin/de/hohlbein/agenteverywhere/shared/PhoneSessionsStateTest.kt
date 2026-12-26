@@ -304,6 +304,7 @@ class PhoneSessionsStateTest {
             agent = "factory",
             status = "running",
             childrenRunning = 3,
+            childrenCount = 4,
         )
 
         val updated = loaded.previewsLoaded(listOf(preview))
@@ -313,6 +314,7 @@ class PhoneSessionsStateTest {
         assertEquals("factory", session.agent)
         assertEquals("running", session.status)
         assertEquals(3, session.childrenRunning)
+        assertEquals(4, session.childrenCount)
     }
 
     @Test

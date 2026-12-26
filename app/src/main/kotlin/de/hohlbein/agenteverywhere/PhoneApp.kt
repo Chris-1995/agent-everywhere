@@ -22,6 +22,7 @@ import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.SessionToolCall
 import de.hohlbein.agenteverywhere.shared.SessionsFlow
+import de.hohlbein.agenteverywhere.shared.hasRunTree
 import de.hohlbein.agenteverywhere.shared.lavishPageUrl
 import de.hohlbein.agenteverywhere.shared.ui.AeSessionTreeScreen
 import de.hohlbein.agenteverywhere.shared.ui.AeSessionsScreen
@@ -125,7 +126,6 @@ fun PhoneApp(
     } else if (tree != null) {
         AeSessionTreeScreen(
             parent = tree,
-            sessions = state.sessions.orEmpty(),
             client = client,
             onBack = {
                 treeCall = null
@@ -153,9 +153,7 @@ fun PhoneApp(
                 onRetryLoad = { flow.load() },
                 onCreate = { flow.create() },
                 onOpen = { selected ->
-                    val hasChildren = selected.childrenRunning > 0 ||
-                        state.sessions.orEmpty().any { it.parentId == selected.id }
-                    if (hasChildren) {
+                    if (selected.hasRunTree(state.sessions.orEmpty())) {
                         treeCall = null
                         treeSession = selected
                     } else {

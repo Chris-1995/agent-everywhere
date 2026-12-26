@@ -62,6 +62,7 @@ data class PhoneSessionsState(
                     agent = preview.agent ?: session.agent,
                     status = preview.status.ifBlank { session.status },
                     childrenRunning = preview.childrenRunning,
+                    childrenCount = preview.childrenCount,
                 )
             },
         )

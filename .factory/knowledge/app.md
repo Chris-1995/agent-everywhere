@@ -306,16 +306,21 @@ Application ID: `de.hohlbein.agenteverywhere`.
   test tag `sessions_list` so that test can scroll to the last preview row; without the
   scroll a ten-row list does not compose its last row on shorter screens.
 - Phone run tree (#203): session rows with children (or `children_running > 0`) open
-  `AeSessionTreeScreen` instead of the chat; the row shows `children_running` next to its
-  kind icon. The tree shows the parent row, direct children indented one level (depth limit
-  is visible in the header) and shell tool calls under their session (from
-  `client.sessionDetail(id)`, fetched for the parent and visible children). Tapping a
-  session opens its chat, tapping a tool call opens its command/output screen. Phone
-  `ChatListEntry`, `FileChatListStore`, `toSessions`/`refreshFrom` and
-  `PhoneSessionsState.previewsLoaded` must keep `parentId`, `agent`, `status` and
-  `childrenRunning`; dropping them in the local-list projection makes the count 0 and
-  the tree empty. `PhoneApp` registers a `BackHandler` for the tree: back closes the tool
-  output first, then returns to the session list.
+  `AeSessionTreeScreen` instead of the chat via `Session.hasRunTree(localSessions)`
+  (`childrenRunning > 0 || childrenCount > 0 || root factory run || any local child`), so a finished server
+  run whose children are not in the device-local list still opens its tree; the row shows
+  `children_running` next to its kind icon. The tree loads `client.sessionTree(id)`
+  (`GET /sessions/<id>/tree`) once for the parent and its server-side children, so
+  children that were never opened on this device still appear; `SessionTree` carries the
+  parent, children, per-session `toolCalls` map and `depthLimit`. The tree shows the
+  parent row, direct children indented one level (depth limit is visible in the header)
+  and shell tool calls under their session. Tapping a session opens its chat, tapping a
+  tool call opens its command/output screen. Phone `ChatListEntry`, `FileChatListStore`,
+  `toSessions`/`refreshFrom` and `PhoneSessionsState.previewsLoaded` must keep `parentId`,
+  `agent`, `status`, `childrenRunning` and `childrenCount`; dropping them in the
+  local-list projection makes the count 0 and the tree empty. `PhoneApp` registers a
+  `BackHandler` for the tree: back closes the tool output first, then returns to the
+  session list.
 - Phone sessions and new session (#47, #49): `MainActivity` always shows `PhoneApp`;
   a `session_id` extra becomes `initialSession`/`openRequest` (no `session_kind` means
   decision) so `PhoneApp` routes it through `SessionsFlow` like any other open. `PhoneApp` uses

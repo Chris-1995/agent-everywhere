@@ -98,6 +98,7 @@ class ChatListTest {
             agent = "general",
             status = "running",
             childrenRunning = 2,
+            childrenCount = 3,
         )
         val child = Session(
             id = "ses_child",
@@ -113,6 +114,7 @@ class ChatListTest {
 
         assertEquals("ses_parent", refreshed[0].parentId)
         assertEquals(2, refreshed[0].childrenRunning)
+        assertEquals(3, refreshed[0].childrenCount)
         assertEquals("ses_parent", refreshed[1].parentId)
         assertEquals("factory", refreshed[1].agent)
         val projected = entries.toSessions(serverSessions = listOf(parent, child))
@@ -120,6 +122,26 @@ class ChatListTest {
         assertEquals("factory", projected[1].agent)
         assertEquals("running", projected[1].status)
         assertEquals(2, projected[0].childrenRunning)
+        assertEquals(3, projected[0].childrenCount)
+    }
+
+    @Test
+    fun parentWithServerChildrenOpensTreeEvenWhenChildIsNotLocal() {
+        val parent = Session(
+            id = "ses_parent",
+            title = "Factory run",
+            kind = SessionKind.FACTORY,
+            childrenCount = 1,
+        )
+        val child = Session(id = "ses_child", title = "Build", parentId = "ses_parent")
+
+        assertTrue(parent.hasRunTree(listOf(parent)))
+        assertFalse(child.hasRunTree(listOf(parent, child)))
+        assertTrue(parent.copy(childrenCount = 0, childrenRunning = 1).hasRunTree(emptyList()))
+        // A root factory run still opens its tree even from an old cached entry.
+        assertTrue(parent.copy(childrenCount = 0).hasRunTree(listOf(parent)))
+        val plain = Session(id = "ses_plain", title = "Chat")
+        assertFalse(plain.hasRunTree(listOf(plain)))
     }
 
     @Test

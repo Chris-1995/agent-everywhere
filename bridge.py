@@ -360,39 +360,114 @@ def active_session_ids() -> set[str]:
 
 
 def session_status(session: dict, active_ids: set[str] | None = None) -> str:
-    """Running from opencode's active map; failed from the idle outcome."""
-    sid = session.get("id")
-    if isinstance(sid, str) and sid and active_ids and sid in active_ids:
-        return "running"
+    """Failed from the idle outcome; running from the active map or time.busy/idle.
+
+    `opencode run --standalone` starts its own server process, so its sessions never
+    appear in the background service's active map. `time.busy` is the last run start
+    and `time.idle` the last idle; busy without a newer idle marks a live run.
+    """
     outcome = session.get("outcome")
     if isinstance(outcome, str):
         outcome = outcome.strip().lower()
         if outcome in ("failed", "interrupted", "error"):
             return "failed"
+    sid = session.get("id")
+    if isinstance(sid, str) and sid and active_ids and sid in active_ids:
+        return "running"
+    ts = session.get("time") or {}
+    busy = ts.get("busy")
+    idle = ts.get("idle")
+    if isinstance(busy, (int, float)) and not isinstance(busy, bool) and busy > 0:
+        if (
+            not isinstance(idle, (int, float))
+            or isinstance(idle, bool)
+            or busy > idle
+        ):
+            return "running"
     return "done"
 
 
-def _children_running_count(raw: list, parent_id: str, active_ids: set[str]) -> int:
-    count = 0
+# opencode returns only the newest 50 sessions by default; fetch all pages so
+# children of older runs are still counted and listed in the tree.
+SESSION_FETCH_LIMIT = 2000
+
+
+def fetch_all_sessions() -> list[dict]:
+    """All opencode sessions, following `cursor.next` when the first page is full."""
+    raw: list[dict] = []
+    seen: set[str] = set()
+    cursor = None
+    for _ in range(50):
+        path = f"/api/session?limit={SESSION_FETCH_LIMIT}"
+        if cursor:
+            path += f"&cursor={quote(str(cursor), safe='')}"
+        status, data = _api("GET", path)
+        if status != 200 or not isinstance(data, dict):
+            break
+        page = data.get("data") or []
+        if not isinstance(page, list):
+            break
+        for s in page:
+            if not isinstance(s, dict):
+                continue
+            sid = s.get("id")
+            if isinstance(sid, str):
+                if sid in seen:
+                    continue
+                seen.add(sid)
+            raw.append(s)
+        if len(page) < SESSION_FETCH_LIMIT:
+            break
+        cur = data.get("cursor")
+        nxt = cur.get("next") if isinstance(cur, dict) else None
+        if not nxt or nxt == cursor:
+            break
+        cursor = nxt
+    return raw
+
+
+def _children_by_parent(raw: list) -> dict[str, list[dict]]:
+    children: dict[str, list[dict]] = {}
     for s in raw:
         if not isinstance(s, dict):
             continue
-        if session_parent_id(s) != parent_id:
-            continue
-        if session_status(s, active_ids) == "running":
-            count += 1
-    return count
+        pid = session_parent_id(s)
+        if pid:
+            children.setdefault(pid, []).append(s)
+    return children
+
+
+def _session_item(
+    session: dict,
+    title: str,
+    active_ids: set[str],
+    children_by_parent: dict[str, list[dict]],
+) -> dict:
+    ts = session.get("time") or {}
+    sid = session.get("id") or ""
+    kids = children_by_parent.get(sid, []) if sid else []
+    return {
+        "id": session.get("id"),
+        "title": title,
+        "agent": session.get("agent"),
+        "kind": session_kind(sid, session),
+        "updated": ts.get("updated"),
+        "channel": get_channel(sid).get("channel"),
+        "parent_id": session_parent_id(session),
+        "status": session_status(session, active_ids),
+        "children_running": sum(
+            1 for kid in kids if session_status(kid, active_ids) == "running"
+        ),
+        "children_count": len(kids),
+    }
 
 
 def list_sessions(limit: int = 20) -> list[dict]:
-    status, data = _api("GET", "/api/session")
-    if status != 200 or not isinstance(data, dict):
+    raw = fetch_all_sessions()
+    if not raw:
         return []
-    raw = data.get("data") or []
-    has_children = any(
-        isinstance(s, dict) and session_parent_id(s) for s in raw
-    )
-    active = active_session_ids() if has_children else set()
+    by_parent = _children_by_parent(raw)
+    active = active_session_ids() if by_parent else set()
     _title_state_prune({
         s.get("id") for s in raw if isinstance(s, dict) and s.get("id")
     })
@@ -413,22 +488,73 @@ def list_sessions(limit: int = 20) -> list[dict]:
         titles = []
     result = []
     for s, title in zip(chosen, titles):
-        ts = s.get("time") or {}
         sid = s.get("id") or ""
         if sid and not _needs_title(s):
             _title_state_forget(sid)
-        result.append({
-            "id": s.get("id"),
-            "title": title,
-            "agent": s.get("agent"),
-            "kind": session_kind(sid, s),
-            "updated": ts.get("updated"),
-            "channel": get_channel(sid).get("channel"),
-            "parent_id": session_parent_id(s),
-            "status": session_status(s, active),
-            "children_running": _children_running_count(raw, sid, active) if sid else 0,
-        })
+        result.append(_session_item(s, title, active, by_parent))
     return result
+
+
+TREE_DEPTH_LIMIT = 1
+
+
+def session_tree(parts: list[str]):
+    """Detail for the run tree: parent, direct children and their shell calls."""
+    sid = parts[0]
+    status, response = _api("GET", f"/api/session/{sid}")
+    if status != 200 or not isinstance(response, dict):
+        return status, response if isinstance(response, dict) else {
+            "error": "session not found"}
+    session = response.get("data") if isinstance(response.get("data"), dict) else response
+    if not isinstance(session, dict):
+        return 404, {"error": "session not found"}
+    sid = session.get("id") or sid
+    session = {**session, "id": sid}
+    children_raw: list[dict] = []
+    if TREE_DEPTH_LIMIT >= 1:
+        cstatus, cdata = _api(
+            "GET", f"/api/session?parentID={quote(sid, safe='')}&limit=200")
+        if cstatus == 200 and isinstance(cdata, dict):
+            items = cdata.get("data") or []
+            if isinstance(items, list):
+                children_raw = [c for c in items if isinstance(c, dict)]
+                children_raw.sort(
+                    key=lambda s: (s.get("time") or {}).get("updated") or 0,
+                    reverse=True,
+                )
+    by_parent = {sid: children_raw}
+    parent_item = _session_item(
+        session, session_title(sid, session), set(), by_parent)
+    children = [
+        _session_item(
+            child,
+            session_title(child.get("id") or "", child),
+            set(),
+            {},
+        )
+        for child in children_raw
+    ]
+    ids = list(dict.fromkeys(
+        [sid] + [
+            c.get("id") for c in children_raw
+            if isinstance(c.get("id"), str) and c.get("id")
+        ]
+    ))
+    tool_calls: dict[str, list[dict]] = {}
+    if ids:
+        with ThreadPoolExecutor(max_workers=min(5, len(ids))) as pool:
+            futures = {i: pool.submit(session_tool_calls, i) for i in ids}
+            for i, future in futures.items():
+                try:
+                    tool_calls[i] = future.result()
+                except Exception:
+                    tool_calls[i] = []
+    return 200, {
+        "session": parent_item,
+        "children": children,
+        "tool_calls": tool_calls,
+        "depth_limit": TREE_DEPTH_LIMIT,
+    }
 
 
 def _history_cache_get(
@@ -2955,6 +3081,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(502, {"error": str(exc)})
             return self._send(200, page)
 
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "tree":
+            status, payload = session_tree([parts[1]])
+            return self._send(status, payload)
+
         if len(parts) == 2 and parts[0] == "sessions":
             sid = parts[1]
             status, response = _api("GET", f"/api/session/{sid}")
@@ -2974,7 +3104,7 @@ class Handler(BaseHTTPRequestHandler):
                 "updated": ts.get("updated"),
                 "channel": get_channel(sid).get("channel"),
                 "parent_id": session_parent_id(session),
-                "status": session_status(session, active_session_ids()),
+                "status": session_status(session),
                 "tool_calls": session_tool_calls(sid),
             }
             return self._send(200, detail)

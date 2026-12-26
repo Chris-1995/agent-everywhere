@@ -16,6 +16,7 @@ data class ChatListEntry(
     val agent: String? = null,
     val status: String = "",
     val childrenRunning: Int = 0,
+    val childrenCount: Int = 0,
 )
 
 interface ChatListStore {
@@ -48,6 +49,7 @@ fun Session.toChatListEntry(): ChatListEntry {
         agent = agent,
         status = status,
         childrenRunning = childrenRunning,
+        childrenCount = childrenCount,
     )
 }
 
@@ -66,6 +68,7 @@ fun ChatListEntry.toSession(): Session = Session(
     agent = agent,
     status = status,
     childrenRunning = childrenRunning,
+    childrenCount = childrenCount,
 )
 
 fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
@@ -81,6 +84,7 @@ fun ChatListEntry.updatedFrom(session: Session): ChatListEntry {
         agent = session.agent ?: agent,
         status = session.status.ifBlank { status },
         childrenRunning = session.childrenRunning,
+        childrenCount = session.childrenCount,
     )
 }
 
@@ -104,6 +108,7 @@ private fun Session.updatedFrom(session: Session): Session = copy(
     agent = session.agent ?: agent,
     status = session.status.ifBlank { status },
     childrenRunning = session.childrenRunning,
+    childrenCount = session.childrenCount,
 )
 
 fun List<Session>.updatedWithSession(session: Session): List<Session> =
@@ -147,6 +152,7 @@ fun List<ChatListEntry>.toSessions(
             agent = server?.agent ?: cached.agent,
             status = server?.status?.ifBlank { cached.status } ?: cached.status,
             childrenRunning = server?.childrenRunning ?: cached.childrenRunning,
+            childrenCount = server?.childrenCount ?: cached.childrenCount,
         )
     }
 }

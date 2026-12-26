@@ -252,7 +252,7 @@ class HttpBridgeClientTest {
     fun sessionsParsesParentStatusAndRunningChildren() = withStub(
         body = """{"sessions":[
             {"id":"ses_child","title":"Child","kind":"factory","parent_id":"ses_parent",
-             "agent":"factory","status":"running","children_running":2},
+             "agent":"factory","status":"running","children_running":2,"children_count":3},
             {"id":"ses_plain","title":"Plain"}
         ]}""",
     ) { stub ->
@@ -262,9 +262,11 @@ class HttpBridgeClientTest {
         assertEquals("factory", sessions[0].agent)
         assertEquals("running", sessions[0].status)
         assertEquals(2, sessions[0].childrenRunning)
+        assertEquals(3, sessions[0].childrenCount)
         assertEquals(null, sessions[1].parentId)
         assertEquals("", sessions[1].status)
         assertEquals(0, sessions[1].childrenRunning)
+        assertEquals(0, sessions[1].childrenCount)
     }
 
     @Test
@@ -273,6 +275,7 @@ class HttpBridgeClientTest {
             "/sessions/ses_parent" to (200 to """{
                 "id":"ses_parent","title":"Run","kind":"factory","updated":1700,
                 "parent_id":null,"agent":"general","status":"running","children_running":1,
+                "children_count":2,
                 "tool_calls":[
                     {"id":"call_1","tool":"shell","command":"pytest -q",
                      "status":"running","output":"","time":1600}
@@ -292,11 +295,51 @@ class HttpBridgeClientTest {
         assertEquals("general", detail.session.agent)
         assertEquals("running", detail.session.status)
         assertEquals(1, detail.session.childrenRunning)
+        assertEquals(2, detail.session.childrenCount)
         val call = detail.toolCalls.single()
         assertEquals(
             SessionToolCall("call_1", "shell", "pytest -q", "running", "", 1600),
             call,
         )
+    }
+
+    @Test
+    fun sessionTreeParsesChildrenAndToolCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_parent/tree" to (200 to """{
+                "session":{"id":"ses_parent","title":"Run","kind":"factory","updated":1700,
+                    "parent_id":null,"agent":"general","status":"running",
+                    "children_running":1,"children_count":1},
+                "children":[
+                    {"id":"ses_child","title":"Build","kind":"factory","updated":1600,
+                     "parent_id":"ses_parent","agent":"factory","status":"running",
+                     "children_running":0,"children_count":0}
+                ],
+                "tool_calls":{
+                    "ses_parent":[{"id":"call_0","tool":"shell","command":"make",
+                        "status":"completed","output":"ok","time":1500}],
+                    "ses_child":[{"id":"call_1","tool":"shell","command":"pytest -q",
+                        "status":"running","output":"","time":1600}]
+                },
+                "depth_limit":1
+            }"""),
+        ),
+    ) { stub ->
+        val tree = HttpBridgeClient(stub.url).sessionTree("ses_parent")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_parent/tree", request.path)
+        assertEquals("ses_parent", tree.session.id)
+        assertEquals(1, tree.session.childrenCount)
+        val child = tree.children.single()
+        assertEquals("ses_child", child.id)
+        assertEquals("ses_parent", child.parentId)
+        assertEquals("factory", child.agent)
+        assertEquals("running", child.status)
+        assertEquals(1, tree.depthLimit)
+        assertEquals("make", tree.toolCalls.getValue("ses_parent").single().command)
+        assertEquals("pytest -q", tree.toolCalls.getValue("ses_child").single().command)
     }
 
     @Test

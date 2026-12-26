@@ -45,7 +45,7 @@ def _fake_opencode(sessions: int, latency: float, messages: int,
     def run(cmd, **kwargs):
         time.sleep(latency)
         path = cmd[3]
-        if path == "/api/session":
+        if path.split("?")[0] == "/api/session":
             data = {"data": [
                 {
                     "id": f"ses_{index}",

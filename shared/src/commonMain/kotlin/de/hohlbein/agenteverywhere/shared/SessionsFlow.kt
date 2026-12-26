@@ -244,6 +244,11 @@ class SessionsFlow(
                 } else {
                     cached.childrenRunning
                 },
+                childrenCount = if (session.childrenCount > 0) {
+                    session.childrenCount
+                } else {
+                    cached.childrenCount
+                },
             )
         }
         listGeneration++
