@@ -70,6 +70,7 @@ import de.hohlbein.agenteverywhere.shared.MarkdownControlEvent
 import de.hohlbein.agenteverywhere.shared.MarkdownControlState
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.MessagePageButton
+import de.hohlbein.agenteverywhere.shared.MessageState
 import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
 import de.hohlbein.agenteverywhere.shared.ModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
@@ -505,6 +506,13 @@ private class InputDraft(var value: String)
 internal fun messageControlStateKey(message: Message): String =
     "${message.role}|${message.time}|${message.text.hashCode()}"
 
+internal fun messageStateLabel(state: MessageState): String = when (state) {
+    MessageState.Sending -> "Sending"
+    MessageState.Queued -> "Queued"
+    MessageState.Delivered -> "Delivered"
+    MessageState.Failed -> "Failed"
+}
+
 /**
  * Stable per-message keys in oldest-first order. An occurrence suffix separates
  * duplicates with the same role, time and text, counted from the oldest side so
@@ -613,6 +621,22 @@ private fun AeMessageRow(
                         style = AeTheme.type.caption,
                         color = AeTheme.colors.inkMuted,
                     )
+                    if (fromUser) {
+                        val state = message.state ?: MessageState.Delivered
+                        Spacer(Modifier.width(DesignTokens.Spacing.Space2.dp))
+                        Text(
+                            messageStateLabel(state),
+                            modifier = Modifier.testTag(
+                                "message_state_${state.name.lowercase()}",
+                            ),
+                            style = AeTheme.type.caption,
+                            color = if (state == MessageState.Failed) {
+                                AeTheme.colors.danger
+                            } else {
+                                AeTheme.colors.inkMuted
+                            },
+                        )
+                    }
                     if (message.time > 0) {
                         Spacer(Modifier.weight(1f))
                         Text(

@@ -134,7 +134,8 @@ class PhoneChatUiTest {
         val ui = phoneChatUi(state, "")
         assertNull(ui.error)
         assertTrue(ui.bridgeOffline)
-        assertEquals(listOf("Hello"), ui.messages.map { it.text })
+        assertEquals(listOf("Hello", "Are you there?"), ui.messages.map { it.text })
+        assertEquals(MessageState.Failed, ui.messages.last().state)
     }
 
     @Test
@@ -151,6 +152,19 @@ class PhoneChatUiTest {
         val ui = phoneChatUi(state, "")
         assertEquals("model unavailable", ui.error)
         assertFalse(ui.bridgeOffline)
+    }
+
+    @Test
+    fun historyBubblesShowDeliveredState() = runBlocking {
+        val client = PhoneChatFakeClient(
+            historyResult = { listOf(Message("user", "Hello", 1), Message("assistant", "Hi", 2)) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val messages = phoneChatUi(state, "").messages
+        assertEquals(MessageState.Delivered, messages.first().state)
+        assertNull(messages.last().state)
     }
 
     @Test

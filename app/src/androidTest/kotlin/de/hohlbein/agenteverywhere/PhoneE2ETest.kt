@@ -413,10 +413,13 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("What happened last night?")
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
+        waitForText("What happened last night?")
+        waitForTag("message_state_sending")
         waitForText("Denkt nach…")
         screenshot("04-chat-waiting")
         server.sayGate?.countDown()
         waitForText("Answer from bridge")
+        waitForTag("message_state_delivered")
         assertFalse(hasText("Denkt nach…"))
 
         server.sayFailureStatus = 503
@@ -424,6 +427,7 @@ class PhoneE2ETest {
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
         waitForText("Send failed")
+        waitForTag("message_state_failed")
         waitForInputText("Please retry this")
         onNodeWithTag("chat_input").assertTextContains("Please retry this")
         screenshot("05-chat-send-error")
@@ -445,7 +449,9 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("What changed last night?")
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
+        waitForText("What changed last night?")
         waitForText("Denkt nach…")
+        waitForTag("message_state_queued")
 
         server.partialAnswer = partialOne
         waitForText(partialOne)
@@ -462,6 +468,7 @@ class PhoneE2ETest {
 
         server.finishStreamedTurn = true
         waitForText("What changed last night?")
+        waitForTag("message_state_delivered")
         assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
         assertFalse(hasText(partialTwo))
         assertFalse(hasText("Denkt nach…"))

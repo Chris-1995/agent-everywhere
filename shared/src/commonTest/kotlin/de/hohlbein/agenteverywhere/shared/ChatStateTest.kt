@@ -19,6 +19,7 @@ private class ChatFakeBridgeClient(
 ) : BridgeClient {
     val said = mutableListOf<String>()
     var onSay: () -> Unit = {}
+    var onSayAccepted: ((String, (Message) -> Unit) -> Unit)? = null
     var historyCalls = 0
     var hashCalls = 0
     var updateCalls = 0
@@ -77,9 +78,18 @@ private class ChatFakeBridgeClient(
         text: String,
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
+    ): Reply = say(sessionId, text, onPartial, onActivity) {}
+
+    override fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
     ): Reply {
         said += text
         onSay()
+        onSayAccepted?.invoke(text, onAccepted)
         onProgressActivity?.let { return it(text, onPartial, onActivity) }
         return onProgress?.invoke(text, onPartial) ?: sayResult(text)
     }
@@ -290,7 +300,11 @@ class ChatStateTest {
             listOf("First", "First second"),
             previews.map { it.last().text },
         )
-        assertTrue(previews.all { it.dropLast(1).map { message -> message.text } == listOf("Hello") })
+        assertTrue(
+            previews.all {
+                it.dropLast(1).map { message -> message.text } == listOf("Hello", "Question")
+            },
+        )
         assertTrue(previews.all { it.last().role == "assistant" && it.last().time == 0L })
         assertFalse(state.waiting)
         assertEquals("", state.partialAnswer)
@@ -343,7 +357,9 @@ class ChatStateTest {
         assertFalse(state.waiting)
         assertEquals("turn failed", state.error)
         assertFalse(state.unreachable)
-        assertEquals(listOf("Hello"), phoneChatUi(state, "").messages.map { it.text })
+        val messages = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "Question"), messages.map { it.text })
+        assertEquals(MessageState.Failed, messages.last().state)
     }
 
     @Test
@@ -588,7 +604,9 @@ class ChatStateTest {
         assertFalse(state.waiting)
         assertEquals("Bridge down", state.error)
         assertTrue(state.unreachable)
-        assertEquals(listOf("Hello"), state.messages!!.map { it.text })
+        val messages = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "Are you there?"), messages.map { it.text })
+        assertEquals(MessageState.Failed, messages.last().state)
     }
 
     @Test
@@ -1439,5 +1457,120 @@ class ChatStateTest {
         state.send("Show it")
 
         assertEquals(listOf(url, url), state.messages!!.map { it.page })
+    }
+
+    @Test
+    fun sendShowsOptimisticSendingQueuedAndDeliveredStates() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val entered = CompletableDeferred<Unit>()
+        val acceptedGate = CompletableDeferred<Unit>()
+        val queuedSeen = CompletableDeferred<Unit>()
+        val finishGate = CompletableDeferred<Unit>()
+        client.onSayAccepted = { text, onAccepted ->
+            entered.complete(Unit)
+            runBlocking { acceptedGate.await() }
+            onAccepted(Message("user", text, 10, id = "m1"))
+            runBlocking { finishGate.await() }
+        }
+        client.sayResult = { Reply("Answer", Message("user", it, 10, id = "m1"), 20) }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val states = mutableListOf<MessageState?>()
+        val job = launch {
+            state.send("Optimistic") {
+                val message = phoneChatUi(state, "").messages
+                    .lastOrNull { it.text == "Optimistic" }
+                if (message != null && states.lastOrNull() != message.state) {
+                    states += message.state
+                }
+                if (message?.state == MessageState.Queued) queuedSeen.complete(Unit)
+            }
+        }
+
+        entered.await()
+        assertEquals(MessageState.Sending, phoneChatUi(state, "").messages.last().state)
+        acceptedGate.complete(Unit)
+        queuedSeen.await()
+        assertEquals(MessageState.Queued, phoneChatUi(state, "").messages.last().state)
+        finishGate.complete(Unit)
+        job.join()
+
+        val last = phoneChatUi(state, "").messages.last { it.role == "user" }
+        assertEquals("Optimistic", last.text)
+        assertEquals(MessageState.Delivered, last.state)
+        assertEquals(
+            listOf(MessageState.Sending, MessageState.Queued, MessageState.Delivered),
+            states,
+        )
+        assertTrue(state.messages!!.none { it.state == MessageState.Sending })
+    }
+
+    @Test
+    fun reloadReconcilesQueuedOptimisticMessageByMessageIdWithoutDuplicates() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val client = ChatFakeBridgeClient(historyResult = { listOf(hello) })
+        val acceptedGate = CompletableDeferred<Unit>()
+        val queuedSeen = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        client.onSayAccepted = { text, onAccepted ->
+            runBlocking { acceptedGate.await() }
+            onAccepted(Message("user", text, 10, id = "m1"))
+            runBlocking { release.await() }
+        }
+        client.sayResult = { Reply("Answer", Message("user", it, 10, id = "m1"), 20) }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val job = launch {
+            state.send("Optimistic") {
+                if (phoneChatUi(state, "").messages.lastOrNull { it.text == "Optimistic" }?.state ==
+                    MessageState.Queued
+                ) {
+                    queuedSeen.complete(Unit)
+                }
+            }
+        }
+        acceptedGate.complete(Unit)
+        queuedSeen.await()
+
+        val stored = Message("user", "Optimistic", 10, id = "m1")
+        client.historyResult = { listOf(hello, stored) }
+        state.load()
+
+        val reloaded = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "Optimistic"), reloaded.map { it.text })
+        assertEquals(MessageState.Delivered, reloaded.last().state)
+
+        release.complete(Unit)
+        job.join()
+
+        val finished = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "Optimistic", "Answer"), finished.map { it.text })
+        assertEquals(1, finished.count { it.text == "Optimistic" })
+    }
+
+    @Test
+    fun reloadDropsAFailedOptimisticMessageTheBridgeNeverAccepted() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(hello) },
+            sayResult = { throw BridgeResponseException(503, "Send failed") },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Please retry this")
+
+        val failed = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "Please retry this"), failed.map { it.text })
+        assertEquals(MessageState.Failed, failed.last().state)
+
+        state.load()
+
+        assertEquals(
+            listOf("Hello"),
+            phoneChatUi(state, "").messages.map { it.text },
+        )
     }
 }

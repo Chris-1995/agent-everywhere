@@ -1105,3 +1105,27 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Optimistic sent messages (#202, 2026-12-27)
+
+- `Message` carries `id` (bridge message id when provided), `state: MessageState?`
+  (`Sending`, `Queued`, `Delivered`, `Failed`) and `localId` for the optimistic copy.
+  `ChatState.send` appends a `Sending` user bubble before calling `sendReply`; the
+  `BridgeClient.say` / `sendReply` `onAccepted` callback reports the stored user message
+  from the bridge response and moves the bubble to `Queued`, success replaces it with the
+  stored turn (`Delivered` in `phoneChatMessages`), failure keeps it marked `Failed` while
+  the screen restores the text through `restoreFailedSend`. `HttpBridgeClient` calls
+  `onAccepted` after `POST /sessions/<id>/say` (both 200 and 202) and parses optional
+  `id` on history/reply messages.
+- History merge uses `messageKey` (now the bridge `id` when present, else `role|time`);
+  `mergeChatMessages`/`mergeOlderMessages`/`splitOlderMessages` match by id when both
+  sides have one. On reload `ChatState` reconciles optimistic bubbles against incoming
+  history by id/time/text, drops a matched optimistic copy (history authoritative), drops
+  failed unaccepted sends, and keeps still-pending sends. Cache writes exclude
+  optimistic copies. `AeChatScreen` renders one state marker on each user bubble
+  (`Sending`/`Queued`/`Delivered`/`Failed`, test tags `message_state_<state>`), with
+  history bubbles shown as `Delivered`.
+- Tests: shared `ChatStateTest` covers the sending → queued → delivered transitions,
+  reload reconciliation without duplicates and dropping an unaccepted failed bubble;
+  `ChatCacheTest` covers bridge-id merge; `PhoneChatUiTest` covers delivered/failed
+  markers; `PhoneE2ETest` asserts the tags around a gated send and a streamed turn.

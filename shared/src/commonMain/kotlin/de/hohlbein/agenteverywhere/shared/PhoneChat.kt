@@ -22,7 +22,16 @@ fun phoneChatMessages(state: ChatState): List<Message> {
         .takeIf { state.waiting && it.isNotBlank() }
         ?.let { Message(role = "assistant", text = it) }
     val messages = if (partial == null) state.messages.orEmpty() else state.messages.orEmpty() + partial
-    return messages.filter { it.text.isNotBlank() }
+    return messages
+        .filter { it.text.isNotBlank() }
+        .map { message ->
+            // A bubble without an optimistic state is a stored, delivered message.
+            if (message.role == "user" && message.state == null) {
+                message.copy(state = MessageState.Delivered)
+            } else {
+                message
+            }
+        }
 }
 
 fun phoneChatUi(

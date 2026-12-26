@@ -19,6 +19,7 @@ private const val FALLBACK_ERROR = "Could not reach the bridge"
 private sealed interface SendUpdate {
     data class Partial(val text: String) : SendUpdate
     data class Activity(val activity: ToolActivity?) : SendUpdate
+    data class Accepted(val user: Message) : SendUpdate
 }
 
 /** A fetched older page separated from newer tail messages the bridge returned too. */
@@ -54,6 +55,7 @@ class ChatState(
     private var olderNext: String? = null
     private var olderExhausted: Boolean = false
     private var historyHash: String? = null
+    private var localSendSeq = 0L
     var partialAnswer: String = ""
         private set
     var activity: ToolActivity? = null
@@ -90,11 +92,15 @@ class ChatState(
         result.onSuccess { update ->
             val incoming = update.messages.filter { it.text.isNotBlank() }
             val cleared = update.reset && incoming.isEmpty()
-            messages = when {
+            val current = messages.orEmpty()
+            val confirmed = current.filterNot(::isOptimistic)
+            val merged = when {
                 cleared -> emptyList()
-                update.changed -> mergeChatMessages(messages.orEmpty(), incoming)
-                else -> messages ?: emptyList()
+                update.changed -> mergeChatMessages(confirmed, incoming)
+                else -> confirmed
             }
+            // History is authoritative for matched messages; unaccepted failed sends go away.
+            messages = merged + remainingOptimistic(current, incoming)
             update.hash?.let { historyHash = it }
             if (cleared) {
                 olderNext = null
@@ -122,7 +128,7 @@ class ChatState(
     suspend fun loadOlder(): Boolean {
         if (loadingOlder || !hasMoreOlder || messages == null) return false
         loadingOlder = true
-        val current = messages.orEmpty()
+        val current = messages.orEmpty().filterNot(::isOptimistic)
         val result = try {
             withContext(ioDispatcher) {
                 try {
@@ -142,8 +148,13 @@ class ChatState(
                 loadedPage = true
                 // Merge into the latest list: a send or refresh may have finished while
                 // the older page was in flight. Newer tail messages belong at the end.
-                val withOlder = mergeOlderMessages(messages.orEmpty(), page.older)
-                messages = mergeChatMessages(withOlder, page.newer)
+                val latest = messages.orEmpty()
+                val withOlder = mergeOlderMessages(
+                    latest.filterNot(::isOptimistic),
+                    page.older,
+                )
+                messages = mergeChatMessages(withOlder, page.newer) +
+                    latest.filter(::isOptimistic)
                 val more = page.hasMore && page.next != null
                 olderNext = if (more) page.next else null
                 hasMoreOlder = more
@@ -252,6 +263,14 @@ class ChatState(
 
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
+        val localId = "local-${++localSendSeq}"
+        val optimistic = Message(
+            role = "user",
+            text = text,
+            state = MessageState.Sending,
+            localId = localId,
+        )
+        messages = messages.orEmpty() + optimistic
         waiting = true
         partialAnswer = ""
         activity = null
@@ -267,6 +286,7 @@ class ChatState(
                         text,
                         onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
                         onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                        onAccepted = { user -> updates.trySend(SendUpdate.Accepted(user)) },
                     )
                 }.also { updates.close() }
             }
@@ -280,6 +300,26 @@ class ChatState(
                         activity = update.activity
                         onChanged()
                     }
+                    is SendUpdate.Accepted -> {
+                        val accepted = update.user
+                        val current = messages.orEmpty()
+                        val updated = current.map { message ->
+                            if (message.localId == localId) {
+                                message.copy(
+                                    id = accepted.id,
+                                    time = accepted.time,
+                                    page = accepted.page ?: message.page,
+                                    state = MessageState.Queued,
+                                )
+                            } else {
+                                message
+                            }
+                        }
+                        if (updated != current) {
+                            messages = updated
+                            onChanged()
+                        }
+                    }
                 }
             }
             reply.await()
@@ -288,18 +328,29 @@ class ChatState(
             val reply = result.getOrThrow()
             partialAnswer = ""
             applyPending(null)
-            // A sent turn is always newer than the cached list; append it even when
-            // the bridge reuses timestamps for several turns.
-            messages = (messages.orEmpty() + listOf(
-                reply.user,
-                Message("assistant", reply.answer, reply.time, page = reply.page),
-            )).filter { it.text.isNotBlank() }
+            // Replace the optimistic bubble with the stored turn, keeping an already
+            // loaded copy from a concurrent history refresh in its newest position.
+            val confirmed = messages.orEmpty().filterNot { it.localId == localId }
+            messages = appendSent(
+                confirmed,
+                listOf(
+                    reply.user,
+                    Message("assistant", reply.answer, reply.time, page = reply.page),
+                ),
+            )
             unreachable = false
         } else {
             val failure = result.exceptionOrNull()!!
             partialAnswer = ""
             // A 409 means a turn still runs elsewhere; keep its activity visible.
             applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
+            messages = messages.orEmpty().map { message ->
+                if (message.localId == localId) {
+                    message.copy(state = MessageState.Failed)
+                } else {
+                    message
+                }
+            }
             error = failure.message ?: FALLBACK_ERROR
             unreachable = failure.isBridgeUnreachable()
         }
@@ -312,6 +363,51 @@ class ChatState(
             withContext(ioDispatcher) { saveCache() }
         }
         return true
+    }
+
+    private fun isOptimistic(message: Message): Boolean =
+        message.state != null && message.state != MessageState.Delivered
+
+    private fun remainingOptimistic(current: List<Message>, incoming: List<Message>): List<Message> {
+        val optimistic = current.filter(::isOptimistic)
+        if (optimistic.isEmpty()) return emptyList()
+        return optimistic.filter { message ->
+            val matched = incoming.any { it.isSameMessage(message) } ||
+                (message.state == MessageState.Sending && message.time == 0L &&
+                    incoming.any { it.role == message.role && it.text == message.text })
+            if (matched) {
+                false
+            } else {
+                // A failed send never reached the bridge and disappears on reload.
+                message.state != MessageState.Failed
+            }
+        }
+    }
+
+    private fun Message.isSameMessage(other: Message): Boolean {
+        val aId = id?.trim()?.takeIf { it.isNotEmpty() }
+        val bId = other.id?.trim()?.takeIf { it.isNotEmpty() }
+        if (aId != null && bId != null) return aId == bId
+        return role == other.role && time == other.time &&
+            (role == "assistant" || text == other.text)
+    }
+
+    /** Appends a confirmed turn, replacing an identical already-loaded copy in place. */
+    private fun appendSent(known: List<Message>, sent: List<Message>): List<Message> {
+        var result = known
+        for (message in sent) {
+            if (message.text.isBlank()) continue
+            result = result.filterNot {
+                val aId = it.id?.trim()?.takeIf { id -> id.isNotEmpty() }
+                val bId = message.id?.trim()?.takeIf { id -> id.isNotEmpty() }
+                if (aId != null && bId != null) {
+                    aId == bId
+                } else {
+                    it.role == message.role && it.time == message.time && it.text == message.text
+                }
+            } + message
+        }
+        return result
     }
 
     /**
@@ -332,7 +428,7 @@ class ChatState(
 
     private fun saveCache() {
         val store = cache ?: return
-        val current = messages ?: return
+        val current = messages?.filterNot(::isOptimistic) ?: return
         runCatching {
             store.save(
                 sessionId,

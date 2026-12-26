@@ -45,6 +45,15 @@ interface BridgeClient {
         onActivity: (ToolActivity?) -> Unit,
     ): Reply = say(sessionId, text, onPartial)
 
+    /** Same as [say], also reporting the stored user message once the bridge accepts it. */
+    fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
+    ): Reply = say(sessionId, text, onPartial, onActivity)
+
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
             session.copy(
@@ -97,7 +106,8 @@ fun sendReply(
     text: String,
     onPartial: (String) -> Unit = {},
     onActivity: (ToolActivity?) -> Unit = {},
-): Reply = client.say(sessionId, text, onPartial, onActivity)
+    onAccepted: (Message) -> Unit = {},
+): Reply = client.say(sessionId, text, onPartial, onActivity, onAccepted)
 
 /** Updates the channel card when a screen opens a session; a failed update stays silent. */
 suspend fun BridgeClient.syncChannel(sessionId: String, channel: String) {

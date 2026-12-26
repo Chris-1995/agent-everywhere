@@ -25,10 +25,12 @@ interface ChatCacheStore {
 }
 
 /**
- * Identity used to match a cached message with its bridge counterpart.
- * Role and time stay stable when text or agent metadata changes.
+ * Identity used to match a cached message with its bridge counterpart: the bridge
+ * message id when present, otherwise role and time, which stay stable when text or
+ * agent metadata changes.
  */
-fun messageKey(message: Message): String = "${message.role}|${message.time}"
+fun messageKey(message: Message): String =
+    message.id?.trim()?.takeIf { it.isNotEmpty() } ?: "${message.role}|${message.time}"
 
 /** Unmatched messages before the loaded window and after it. */
 data class OlderSplit(
@@ -41,8 +43,12 @@ data class OlderSplit(
  * version at the same role/time; user text never changes, so a user message
  * with another text at a replaying timestamp is a distinct turn.
  */
-private fun sameTurn(a: Message, b: Message): Boolean =
-    messageKey(a) == messageKey(b) && (a.role == "assistant" || a.text == b.text)
+private fun sameTurn(a: Message, b: Message): Boolean {
+    val aId = a.id?.trim()?.takeIf { it.isNotEmpty() }
+    val bId = b.id?.trim()?.takeIf { it.isNotEmpty() }
+    if (aId != null && bId != null) return aId == bId
+    return messageKey(a) == messageKey(b) && (a.role == "assistant" || a.text == b.text)
+}
 
 /**
  * Splits a bridge page window (oldest first) around the loaded messages.
@@ -167,11 +173,15 @@ private fun dropDuplicates(cached: List<Message>, incoming: List<Message>): List
 }
 
 /** Same turn; an assistant turn may also continue and replace its cached partial answer. */
-private fun messagesMatch(cached: Message, incoming: Message, continuation: Boolean): Boolean =
-    messageKey(cached) == messageKey(incoming) ||
+private fun messagesMatch(cached: Message, incoming: Message, continuation: Boolean): Boolean {
+    val cachedId = cached.id?.trim()?.takeIf { it.isNotEmpty() }
+    val incomingId = incoming.id?.trim()?.takeIf { it.isNotEmpty() }
+    if (cachedId != null && incomingId != null) return cachedId == incomingId
+    return messageKey(cached) == messageKey(incoming) ||
         (continuation &&
             cached.role == "assistant" &&
             incoming.role == "assistant" &&
             cached.text.isNotBlank() &&
             cached.time <= incoming.time &&
             incoming.text.startsWith(cached.text))
+}

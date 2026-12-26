@@ -502,3 +502,11 @@ recognition, no cached answers.
   or decision screen; local removal still never deletes server sessions. Rows stay within
   the host's six-item and text limits, with a search-to-narrow hint when the list is
   truncated.
+
+- Sent message states (#202, 2026-12-27): a user message appears immediately as an
+  optimistic bubble with one of four states (`Sending`, `Queued`, `Delivered`, `Failed`).
+  The bridge response's user message moves it to `Queued`, the finished reply replaces
+  it as delivered, and history reload reconciles by message id (bridge `id`, else
+  `role|time`) so matched copies are not duplicated and failed messages the bridge never
+  accepted disappear. A failed send keeps its failed marker until reload and restores
+  its text through `restoreFailedSend`, merging with any newer draft.

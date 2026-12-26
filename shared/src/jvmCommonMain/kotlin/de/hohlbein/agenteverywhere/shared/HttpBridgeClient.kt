@@ -89,6 +89,7 @@ class HttpBridgeClient(
                     agent = optionalString(item, "agent"),
                     activity = parseToolActivity(item.optJSONObject("activity")),
                     page = optionalString(item, "page"),
+                    id = optionalString(item, "id"),
                 )
             }
         }
@@ -171,11 +172,24 @@ class HttpBridgeClient(
         text: String,
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
+    ): Reply = say(sessionId, text, onPartial, onActivity) {}
+
+    override fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
     ): Reply {
         val body = JSONObject().put("text", text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
         val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
-        if (!response.optBoolean("pending", false)) return parseReply(response, text)
+        if (!response.optBoolean("pending", false)) {
+            val reply = parseReply(response, text)
+            onAccepted(reply.user)
+            return reply
+        }
+        onAccepted(parseReply(response, text).user)
         val turn = response.optString("turn")
         val path = if (turn.isEmpty()) {
             "/sessions/$sessionId/turn"
@@ -239,6 +253,7 @@ class HttpBridgeClient(
                 text = user.optString("text", fallbackText),
                 time = user.optLong("time", 0L),
                 page = optionalString(user, "page"),
+                id = optionalString(user, "id"),
             ),
             time = response.optLong("time", 0L),
             page = optionalString(response, "page"),

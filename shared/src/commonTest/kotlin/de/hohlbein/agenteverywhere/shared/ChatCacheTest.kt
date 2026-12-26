@@ -60,9 +60,31 @@ class ChatCacheTest {
     }
 
     @Test
+    fun mergeReplacesTheSameBridgeIdEvenWhenTimeDiffers() {
+        val older = Message("user", "One", 1, id = "m1")
+        val answer = Message("assistant", "Two", 2, id = "m2")
+        val changedTime = Message("user", "One", 5, id = "m1")
+
+        val merged = mergeChatMessages(
+            listOf(older, answer),
+            listOf(changedTime, answer),
+        )
+
+        assertEquals(listOf(changedTime, answer), merged)
+    }
+
+    @Test
     fun mergeWithEmptyIncomingKeepsTheCacheUnchanged() {
         val cached = listOf(Message("user", "One", 1))
         assertEquals(cached, mergeChatMessages(cached, emptyList()))
+    }
+
+    @Test
+    fun messageIdentityUsesTheBridgeIdWhenPresent() {
+        val first = Message("user", "One", 1, id = "m1")
+        val moved = Message("user", "One", 99, id = "m1")
+        assertEquals(messageKey(first), messageKey(moved))
+        assertEquals(moved, mergeChatMessages(listOf(first), listOf(moved)).single())
     }
 
     @Test
