@@ -368,12 +368,30 @@ private fun AeSessionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
         ) {
-            Icon(
-                imageVector = AeIcons.session(session.kind),
-                contentDescription = session.kind.wire,
-                modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
-                tint = AeTheme.colors.inkMuted,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+            ) {
+                Icon(
+                    imageVector = AeIcons.session(session.kind),
+                    contentDescription = session.kind.wire,
+                    modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                    tint = AeTheme.colors.inkMuted,
+                )
+                if (session.childrenRunning > 0) {
+                    Text(
+                        session.childrenRunning.toString(),
+                        modifier = Modifier
+                            .testTag("session_children_running_${session.id}")
+                            // Own semantics node: the row's clickable surface merges its
+                            // descendants, which would hide this count from the merged tree.
+                            .semantics(mergeDescendants = true) {},
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),

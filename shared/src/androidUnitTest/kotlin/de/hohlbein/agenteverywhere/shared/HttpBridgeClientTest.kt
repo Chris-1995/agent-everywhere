@@ -255,6 +255,115 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sessionsParsesParentStatusAndRunningChildren() = withStub(
+        body = """{"sessions":[
+            {"id":"ses_child","title":"Child","kind":"factory","parent_id":"ses_parent",
+             "agent":"factory","status":"running","children_running":2,"children_count":3},
+            {"id":"ses_plain","title":"Plain"}
+        ]}""",
+    ) { stub ->
+        val sessions = HttpBridgeClient(stub.url).sessions()
+
+        assertEquals("ses_parent", sessions[0].parentId)
+        assertEquals("factory", sessions[0].agent)
+        assertEquals("running", sessions[0].status)
+        assertEquals(2, sessions[0].childrenRunning)
+        assertEquals(3, sessions[0].childrenCount)
+        assertEquals(null, sessions[1].parentId)
+        assertEquals("", sessions[1].status)
+        assertEquals(0, sessions[1].childrenRunning)
+        assertEquals(0, sessions[1].childrenCount)
+    }
+
+    @Test
+    fun sessionDetailParsesSessionAndToolCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_parent" to (200 to """{
+                "id":"ses_parent","title":"Run","kind":"factory","updated":1700,
+                "parent_id":null,"agent":"general","status":"running","children_running":1,
+                "children_count":2,
+                "tool_calls":[
+                    {"id":"call_1","tool":"shell","command":"pytest -q",
+                     "status":"running","output":"","time":1600}
+                ]
+            }"""),
+        ),
+    ) { stub ->
+        val detail = HttpBridgeClient(stub.url).sessionDetail("ses_parent")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_parent", request.path)
+        assertEquals("ses_parent", detail.session.id)
+        assertEquals("Run", detail.session.title)
+        assertEquals(SessionKind.FACTORY, detail.session.kind)
+        assertEquals(1700L, detail.session.updated)
+        assertEquals("general", detail.session.agent)
+        assertEquals("running", detail.session.status)
+        assertEquals(1, detail.session.childrenRunning)
+        assertEquals(2, detail.session.childrenCount)
+        val call = detail.toolCalls.single()
+        assertEquals(
+            SessionToolCall("call_1", "shell", "pytest -q", "running", "", 1600),
+            call,
+        )
+    }
+
+    @Test
+    fun sessionTreeParsesChildrenWithoutToolCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_parent/tree" to (200 to """{
+                "session":{"id":"ses_parent","title":"Run","kind":"factory","updated":1700,
+                    "parent_id":null,"agent":"general","status":"running",
+                    "children_running":1,"children_count":1},
+                "children":[
+                    {"id":"ses_child","title":"Build","kind":"factory","updated":1600,
+                     "parent_id":"ses_parent","agent":"factory","status":"running",
+                     "children_running":0,"children_count":0}
+                ],
+                "depth_limit":1
+            }"""),
+        ),
+    ) { stub ->
+        val tree = HttpBridgeClient(stub.url).sessionTree("ses_parent")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_parent/tree", request.path)
+        assertEquals("ses_parent", tree.session.id)
+        assertEquals(1, tree.session.childrenCount)
+        val child = tree.children.single()
+        assertEquals("ses_child", child.id)
+        assertEquals("ses_parent", child.parentId)
+        assertEquals("factory", child.agent)
+        assertEquals("running", child.status)
+        assertEquals(1, tree.depthLimit)
+        assertTrue(tree.toolCalls.isEmpty())
+    }
+
+    @Test
+    fun sessionToolCallsParsesShellCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_child/tools" to (200 to """{
+                "tool_calls":[
+                    {"id":"call_1","tool":"shell","command":"pytest -q",
+                     "status":"running","output":"12 passed","time":1600}
+                ]
+            }"""),
+        ),
+    ) { stub ->
+        val calls = HttpBridgeClient(stub.url).sessionToolCalls("ses_child")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_child/tools", request.path)
+        assertEquals(
+            SessionToolCall("call_1", "shell", "pytest -q", "running", "12 passed", 1600),
+            calls.single(),
+        )
+    }
+
+    @Test
     fun sessionsKeepsBlankTitleEmpty() = withStub(
         body = """{"sessions":[
             {"id":"ses_blank","title":""},

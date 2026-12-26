@@ -304,3 +304,40 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   input screen shares the page state with its parent, hands the updated model back and
   the parent skips the immediate ON_START reload so the submitted value is not
   overwritten by the old artifact HTML.
+
+## Session run tree (#203)
+
+`GET /sessions?limit=N` (and `?history=K`) includes `parent_id` (opencode
+`parentID`, or null), `status`, `children_running` (count of direct child sessions
+whose status is `running`) and `children_count` (all direct children) on every session
+item. Children stay in the list. The bridge reads all opencode sessions in one call
+(`GET /api/session?limit=2000`, following `cursor.next` if full) so children of older
+runs beyond opencode's default newest-50 window are found; it still returns only the
+newest `limit` sessions. A list without `history` stores that snapshot for
+`SESSION_SNAPSHOT_TTL` (3 s); the phone's following `?history=K` request reuses it, so
+one refresh pays one opencode list call. Status: `failed` from the failed/interrupted/
+error idle outcome; `running` when `time.busy` is set and `time.idle` is missing or
+`busy > idle`; else `done`. No `GET /api/session/active` call is made: the busy/idle
+rule also covers factory runs started with `opencode run --standalone`, which never
+appear in the active map.
+
+`GET /sessions/<id>` returns one session detail built through `_session_item`:
+`{"id","title","agent","kind","updated","channel","parent_id","status",
+"children_running","children_count","tool_calls":[...]}` (children fetched with the
+`parentID` filter like the tree).
+`GET /sessions/<id>/tree` returns the run tree rows immediately:
+`{"session": <session item>, "children": [<session item>...], "depth_limit": 1}`.
+Children are fetched with `GET /api/session?parentID=<id>&limit=200`, so they work
+even when they are not in the list; the tree stops at direct children (depth limit 1).
+Blank parent/child titles are derived through `session_title` concurrently in a small
+pool (up to 5 workers) like `list_sessions`, not one after another, so non-blank stored
+titles need no history call and blank ones do not serialize; no shell-call history is
+fetched by `/tree`.
+`GET /sessions/<id>/tools` returns `{"tool_calls":[...]}` for one session; the phone
+tree loads it lazily per visible row. `tool_calls` are shell/bash tool parts from the
+session message history (newest window, oldest-first) that are still running/streaming
+or ran at least `SHELL_LONG_RUNNING_MS` (5000 ms, `time.ran` to `time.completed`):
+`{"id","tool","command","status","output","time"}`. Output comes from `state.output`/
+`stdout`, text parts of `state.content`, or `state.error`; `time` is the tool part's
+`time.created`. `tools/session_load_timing.py` seeds a running child of `ses_0` and
+asserts the two-phase load makes one list call and no active-map call.
