@@ -797,7 +797,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   accepts first-connect onboarding on the emulator screen, opens the Android Auto app
   grid, taps Agent Everywhere (pinned Android Auto 18.2, 720p DHU layout) and asserts
   that the car screen requests `GET /sessions?limit=10&history=5` from the fake bridge.
-  It uploads DHU screenshots plus logcat/UI dumps as `car-e2e-results`. Debug
+  It uploads DHU screenshots plus logcat/UI dumps as `car-e2e-results`. Before installing
+  packages the driver disables the Play Store (`pm disable-user --user 0 com.android.vending`,
+  `settings put global auto_update_apps 0`): on the Play image a Play services auto-update
+  a couple of minutes after boot kills the gearhead projection process, after which the
+  DHU TLS handshake never completes (seen in #168 round 4). Debug
   builds read the global setting `ae_debug_bridge_url` (`DebugBridge.kt`,
   `shared/src/androidMain`); the car `SessionsScreen` uses it only when debuggable and
   release keeps `DEFAULT_BRIDGE_URL`. The job points it at `http://127.0.0.1:8765`,

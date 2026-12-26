@@ -213,6 +213,20 @@ def wait_boot() -> None:
     log(f"boot complete: {shell('getprop ro.build.version.release')} / {shell('getprop ro.product.cpu.abilist')}")
 
 
+def disable_play_store_updates() -> None:
+    """Stop the Play Store from updating Play services while the test runs.
+
+    The Play image can install a Play services update a couple of minutes after boot;
+    that kills the Android Auto projection process and the head unit server stops
+    completing the DHU TLS handshake. Android Auto and the app are installed over adb,
+    so the store is not needed during the run.
+    """
+    log("disabling Play Store auto-updates")
+    shell("settings put global auto_update_apps 0")
+    out = shell("pm disable-user --user 0 com.android.vending")
+    log(f"Play Store disabled: {out or 'no output'}")
+
+
 def install_packages() -> None:
     apks = [
         APK_DIR / "base.apk",
@@ -941,6 +955,7 @@ def main() -> int:
     try:
         log(f"output directory {OUT}")
         wait_boot()
+        disable_play_store_updates()
         bridge_log = OUT / "fake-bridge.log"
         fake = subprocess.Popen(
             [

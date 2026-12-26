@@ -290,7 +290,10 @@ screen, opens the Android Auto app grid and taps Agent Everywhere (pinned Androi
 `GET /sessions?limit=10&history=5` from the fake bridge. Accepting onboarding can drop
 the DHU connection; the driver reconnects before continuing when the DHU process exited. DHU screenshots, the emulator's
 `logcat` and UI dumps are uploaded under `build/outputs/car-e2e/` as artifact
-`car-e2e-results`.
+`car-e2e-results`. Right after boot the driver disables the Play Store
+(`pm disable-user --user 0 com.android.vending`, `settings put global auto_update_apps 0`);
+otherwise an automatic Play services update can kill the Android Auto projection process
+mid-test and the DHU TLS handshake never completes.
 
 Debug builds take the bridge URL from the global setting `ae_debug_bridge_url`
 (`DebugBridge.kt` in `shared/androidMain`); the car `SessionsScreen` uses it when the
