@@ -16,6 +16,8 @@ const val CHAT_HISTORY_LIMIT = 100
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
+enum class AudioSendResult { SENT, FAILED, REFUSED }
+
 private sealed interface SendUpdate {
     data class Partial(val text: String) : SendUpdate
     data class Activity(val activity: ToolActivity?) : SendUpdate
@@ -268,8 +270,28 @@ class ChatState(
         )
     }
 
+    /** Returns true when the send was attempted; failures are reported in [error]. */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
+        sendTurn(onChanged) { onPartial, onActivity ->
+            sendReply(client, sessionId, text, onPartial, onActivity)
+        }
+        return true
+    }
+
+    /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
+    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
+        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
+        val sent = sendTurn(onChanged) { onPartial, onActivity ->
+            client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
+        }
+        return if (sent) AudioSendResult.SENT else AudioSendResult.FAILED
+    }
+
+    private suspend fun sendTurn(
+        onChanged: () -> Unit,
+        request: ((String) -> Unit, (ToolActivity?) -> Unit) -> Reply,
+    ): Boolean {
         fun changed() {
             onChanged()
             notifyChanged()
@@ -283,12 +305,9 @@ class ChatState(
             val updates = Channel<SendUpdate>(Channel.UNLIMITED)
             val reply = async(ioDispatcher) {
                 runCatching {
-                    sendReply(
-                        client,
-                        sessionId,
-                        text,
-                        onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
-                        onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                    request(
+                        { partial -> updates.trySend(SendUpdate.Partial(partial)) },
+                        { activity -> updates.trySend(SendUpdate.Activity(activity)) },
                     )
                 }.also { updates.close() }
             }
@@ -333,7 +352,7 @@ class ChatState(
             // round trip on the answer/notification path.
             withContext(ioDispatcher) { saveCache() }
         }
-        return true
+        return result.isSuccess
     }
 
     /**

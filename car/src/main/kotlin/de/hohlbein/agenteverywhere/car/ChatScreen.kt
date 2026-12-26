@@ -1,12 +1,20 @@
 package de.hohlbein.agenteverywhere.car
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
+import androidx.car.app.media.CarAudioRecord
 import androidx.car.app.model.Template
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.ACTIVITY_POLL_MS
+import de.hohlbein.agenteverywhere.shared.AudioSendResult
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.CHAT_HISTORY_LIMIT
 import de.hohlbein.agenteverywhere.shared.ChatState
@@ -21,6 +29,7 @@ import de.hohlbein.agenteverywhere.shared.shouldReloadOnVpnReconnect
 import de.hohlbein.agenteverywhere.shared.syncChannel
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -29,7 +38,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ChatScreen(
     carContext: CarContext,
@@ -58,6 +69,16 @@ class ChatScreen(
     )
     private var loadInFlight = false
     private var pendingPoll: Job? = null
+    private val voice = CarVoiceRecorder()
+    private var audioRecord: CarAudioRecord? = null
+    private var recordingJob: Job? = null
+    private var recordingBuffer: ByteArrayOutputStream? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            scope.launch { onAudioFocusLost() }
+        }
+    }
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) load()
@@ -72,6 +93,7 @@ class ChatScreen(
                 when (event) {
                     Lifecycle.Event.ON_START -> invalidate()
                     Lifecycle.Event.ON_DESTROY -> {
+                        stopRecordingCapture(discard = true)
                         vpn.stop()
                         scope.cancel()
                     }
@@ -160,6 +182,221 @@ class ChatScreen(
         }
     }
 
+    private fun onVoiceAction() {
+        when (voice.state.phase) {
+            CarVoicePhase.RECORDING -> stopAndSend()
+            CarVoicePhase.TRANSCRIBING -> Unit
+            CarVoicePhase.ERROR -> {
+                val pcm = voice.state.recordedPcm
+                if (pcm != null && pcm.isNotEmpty()) uploadVoice(voice.retry() ?: return) else startRecording()
+            }
+            CarVoicePhase.IDLE -> startRecording()
+        }
+    }
+
+    private fun startRecording() {
+        if (state.loading || state.waiting) return
+        if (carContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            // Parked-safe path: user initiated the recording action.
+            carContext.requestPermissions(listOf(Manifest.permission.RECORD_AUDIO)) { granted, _ ->
+                if (granted.contains(Manifest.permission.RECORD_AUDIO)) {
+                    startRecordingGranted()
+                } else {
+                    voice.permissionDenied()
+                    invalidate()
+                }
+            }
+            return
+        }
+        startRecordingGranted()
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val manager = carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(attributes)
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .build()
+        if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        audioFocusRequest = request
+        return true
+    }
+
+    private fun abandonAudioFocus() {
+        val request = audioFocusRequest ?: return
+        audioFocusRequest = null
+        runCatching {
+            (carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+                ?.abandonAudioFocusRequest(request)
+        }
+    }
+
+    private fun onAudioFocusLost() {
+        if (audioRecord == null || voice.state.phase != CarVoicePhase.RECORDING) return
+        stopRecordingCapture(discard = false)
+        voice.captureEnded()
+        invalidate()
+    }
+
+    private fun startRecordingGranted() {
+        if (!voice.start()) return
+        if (!requestAudioFocus()) {
+            voice.failed("Could not get audio focus", keepForRetry = false)
+            invalidate()
+            return
+        }
+        val record = try {
+            CarAudioRecord.create(carContext)
+        } catch (e: Exception) {
+            abandonAudioFocus()
+            voice.failed(e.message ?: "Could not start recording", keepForRetry = false)
+            invalidate()
+            return
+        }
+        try {
+            record.startRecording()
+        } catch (e: Exception) {
+            runCatching { record.stopRecording() }
+            abandonAudioFocus()
+            voice.failed(e.message ?: "Could not start recording", keepForRetry = false)
+            invalidate()
+            return
+        }
+        val buffer = ByteArrayOutputStream()
+        audioRecord = record
+        recordingBuffer = buffer
+        recordingJob = scope.launch(Dispatchers.IO) {
+            val chunk = ByteArray(CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE)
+            var tooLong = false
+            while (isActive && voice.state.phase == CarVoicePhase.RECORDING) {
+                val read = try {
+                    record.read(chunk, 0, chunk.size)
+                } catch (_: Exception) {
+                    -1
+                }
+                when {
+                    read > 0 -> {
+                        val room = CarVoiceRecorder.MAX_AUDIO_BYTES - buffer.size()
+                        if (read > room) {
+                            if (room > 0) buffer.write(chunk, 0, room)
+                            tooLong = true
+                            break
+                        }
+                        buffer.write(chunk, 0, read)
+                        if (buffer.size() >= CarVoiceRecorder.MAX_AUDIO_BYTES) {
+                            tooLong = true
+                            break
+                        }
+                    }
+                    read < 0 -> break
+                    else -> delay(50)
+                }
+            }
+            if (audioRecord === record && voice.state.phase == CarVoicePhase.RECORDING) {
+                audioRecord = null
+                recordingBuffer = null
+                recordingJob = null
+                runCatching { record.stopRecording() }
+                withContext(Dispatchers.Main) {
+                    abandonAudioFocus()
+                    if (tooLong) voice.tooLong() else voice.captureEnded()
+                    invalidate()
+                }
+            }
+        }
+        invalidate()
+    }
+
+    private fun stopAndSend() {
+        val record = audioRecord ?: return
+        val buffer = recordingBuffer ?: return
+        val job = recordingJob
+        audioRecord = null
+        recordingBuffer = null
+        recordingJob = null
+        abandonAudioFocus()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { record.stopRecording() }
+                job?.join()
+            }
+            val pcm = buffer.toByteArray()
+            val toSend = voice.stop(pcm)
+            if (toSend == null) {
+                invalidate()
+                return@launch
+            }
+            invalidate()
+            uploadVoice(toSend)
+        }
+    }
+
+    private fun discardVoice() {
+        stopRecordingCapture(discard = true)
+        voice.discard()
+        invalidate()
+    }
+
+    /** Stops capture; when [discard] is true the bytes are dropped. */
+    private fun stopRecordingCapture(discard: Boolean): ByteArray? {
+        val record = audioRecord ?: return null
+        val buffer = recordingBuffer
+        val job = recordingJob
+        audioRecord = null
+        recordingBuffer = null
+        recordingJob = null
+        runCatching { record.stopRecording() }
+        abandonAudioFocus()
+        job?.cancel()
+        if (discard) {
+            voice.discard()
+            return null
+        }
+        return buffer?.toByteArray()
+    }
+
+    private fun uploadVoice(pcm: ByteArray) {
+        scope.launch {
+            when (state.sendAudio(pcm, ::invalidate)) {
+                AudioSendResult.SENT -> {
+                    followPendingTurn()
+                    voice.sent()
+                    state.messages?.lastOrNull()
+                        ?.takeIf { it.role == "assistant" }
+                        ?.let {
+                            postAnswerNotification(
+                                carContext,
+                                session.id,
+                                sessionTitle(session.title),
+                                it,
+                                session.kind,
+                            )
+                        }
+                }
+                AudioSendResult.FAILED -> {
+                    followPendingTurn()
+                    // Keep the recording for retry on upload/network/transcription errors.
+                    voice.failed(
+                        state.error ?: "Could not send voice message",
+                        keepForRetry = true,
+                    )
+                }
+                AudioSendResult.REFUSED -> {
+                    // A turn started elsewhere while recording; keep the PCM retryable.
+                    voice.failed(
+                        state.error ?: "A turn is already running",
+                        keepForRetry = true,
+                    )
+                }
+            }
+            invalidate()
+        }
+    }
+
     override fun onGetTemplate(): Template {
         val status = ConnectionStatus.of(
             bridgeStatus(checking = state.messages == null || state.reloading, unreachable = state.unreachable),
@@ -189,6 +426,9 @@ class ChatScreen(
                 modelPicker.state.loading,
             ),
             onOpenModel = ::openModel,
+            voice = voice.state,
+            onVoice = ::onVoiceAction,
+            onDiscardVoice = ::discardVoice,
         )
     }
 }
