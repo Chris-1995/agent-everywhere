@@ -1,3 +1,5 @@
+import java.time.LocalDate
+import java.time.ZoneOffset
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
@@ -7,7 +9,7 @@ plugins {
 }
 
 val appVersionName = providers.gradleProperty("appVersionName").getOrElse("0.1.0")
-val buildDate = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
+val buildDate = LocalDate.now(ZoneOffset.UTC).toString()
 val buildInfoSource = layout.buildDirectory.dir("generated/buildInfo/kotlin")
 val generateBuildInfo = tasks.register("generateBuildInfo") {
     val outputDir = buildInfoSource

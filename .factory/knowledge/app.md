@@ -636,7 +636,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `app/build.gradle.kts` (`buildConfig = true`, `LocalDate.now(ZoneOffset.UTC)`); desktop
   gets `desktopVersionInfo` (`versionCode = null`) from the `generateBuildInfo` task in
   `desktop/build.gradle.kts`, which declares `buildDate` and `appVersionName` as task
-  inputs so a new date reruns it.
+  inputs so a new date reruns it. In Gradle Kotlin DSL `java.time.LocalDate` does not
+  resolve (`java` is the Java extension); import `java.time.LocalDate`/`ZoneOffset` at
+  the top of the script.
 
 ## Session delete (#51; local-list switch #113, #116)
 
