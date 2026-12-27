@@ -717,6 +717,60 @@ class CarPageHtmlTest(unittest.TestCase):
                     self.bridge.fetch_lavish_html(url)
 
 
+HISTORY_WINDOW_FIXTURE = ROOT / "tests" / "fixtures" / "history_window.json"
+
+
+class HistoryWindowFixtureTest(unittest.TestCase):
+    """Window boundaries from fixed raw messages, shared with the Kotlin tests."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+        self.fixture = json.loads(HISTORY_WINDOW_FIXTURE.read_text())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fixture_matches_bridge_window_constants(self):
+        self.assertEqual(self.fixture["window"], self.bridge.HISTORY_HASH_LIMIT)
+        self.assertEqual(self.fixture["lookback"], self.bridge.HISTORY_HASH_LOOKBACK)
+        self.assertEqual(self.fixture["fetch"], self.bridge.HISTORY_HASH_FETCH)
+
+    def test_fixture_window_hashes_and_boundaries(self):
+        for case in self.fixture["cases"]:
+            window = self.bridge.HistoryWindow(case["raw"])
+            self.assertEqual(case["windowHash"], window.window_hash(), case["name"])
+            for boundary in case["boundaries"]:
+                end = boundary["end"]
+                start = max(0, end - self.fixture["window"])
+                self.assertEqual(
+                    boundary["hash"], window.range_hash(start, end),
+                    (case["name"], end),
+                )
+                expected = end if boundary.get("match", True) else None
+                self.assertEqual(
+                    expected,
+                    window.find_end(boundary["hash"], case["truncated"]),
+                    (case["name"], end),
+                )
+            previous = case.get("previous")
+            if previous:
+                self.assertEqual(
+                    previous["windowHash"],
+                    self.bridge.HistoryWindow(previous["raw"]).window_hash(),
+                    case["name"],
+                )
+                self.assertNotEqual(case["windowHash"], previous["windowHash"], case["name"])
+
+    def test_fixture_delta_documents(self):
+        for case in self.fixture["cases"]:
+            window = self.bridge.HistoryWindow(case["raw"])
+            for delta in case["deltas"]:
+                truncated = delta.get("truncated", case["truncated"])
+                document = window.delta(delta["after"], delta["limit"], truncated)
+                self.assertEqual(delta["expected"], document, (case["name"], delta["after"]))
+
+
 class BridgeHttpTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

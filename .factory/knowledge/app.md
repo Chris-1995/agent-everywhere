@@ -23,7 +23,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   question in card order (end flag only on the last call for `SEND_AND_END`).
   `BridgeClient` interface (`sessions(limit)`,
   `createSession(title = "", channel, device, agent)` returning the new session id,
-  `history(sessionId, limit)`, `say(sessionId, text)`,
+  `history(sessionId, limit)`, `say(sessionId, text)`, `sayAudio(sessionId, pcm16Mono16k)`,
   `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
   `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
   `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
@@ -43,7 +43,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
   decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
   and a second send while waiting, and load/send drop blank messages while keeping all
-  loaded pages. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  loaded pages. Raw-message history window fixtures shared with the bridge tests are in
+  `tests/fixtures/history_window.json`. `PhoneChat.kt` maps that state for the phone
+  (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain
@@ -221,6 +223,26 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
   Text goes unchanged to the bridge, no second confirmation.
+- Car voice recording: `ChatTemplate` shows a voice row (idle/recording/transcribing/retry
+  and voice error). `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
+  `RECORD_AUDIO` permission) on a user tap and requests permission via
+  `CarContext.requestPermissions` (parked-safe). Recording reads 16 kHz mono 16-bit PCM
+  in 512-byte chunks (`CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE`) until the user stops it
+  (no pause stop), capped at `CarVoiceRecorder.MAX_AUDIO_BYTES` = 16 MiB (the bridge's
+  `AUDIO_MAX_BYTES`); reaching the cap stops capture and shows `Recording too long` without
+  keeping the audio. It requests transient-exclusive audio focus (speech/navigation
+  attributes) before `startRecording()`, abandons it on stop, destroy and capture end,
+  and a focus loss stops capture as `Recording stopped`. `stopAndSend` uploads through
+  `ChatState.sendAudio`/`BridgeClient.sayAudio` and shows the answer in the same chat.
+  Errors keep the PCM for retry; permission/short-audio/too-long errors discard it. A kept
+  recording's error row can discard it, an active voice row is reserved within the
+  six-item limit, and a host-closed microphone moves the recorder to an error state.
+  `sayAudio` posts to `/sessions/<id>/audio` with a 19-minute read timeout (9 chunks *
+  120 s plus the turn); `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused
+  keeps the PCM). `ChatState.send` returns true for any attempted send, including a
+  failed one whose error the phone restores into the composer; false only for the early
+  blank/not-loaded/waiting guard. `CarVoiceRecorder` is the pure state machine covered
+  by car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service
@@ -598,14 +620,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `hide_error_dialogs 1` and broadcasts `CLOSE_SYSTEM_DIALOGS` to clear the boot-time
   launcher ANR dialog. The IME's own paste gesture stays a manual emulator/phone check in
   `docs/testing.md`.
-- Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
-  shared car helper with the session kind; tapping it launches `MainActivity` with
-  `session_id`, `session_title` and `session_kind`, which opens
-  `PhoneApp(initialSession = ...)` directly in the chat or decision screen, and
-  `onNewIntent` updates an already running activity. A `session_id` without kind opens
-  through `PhoneApp` as a decision session, so it is added to the local list like any
-  other open. Notification replies use the same `NotificationReplyService` and
-  `sendReply` path as the car, and mark-as-read cancels the notification.
+- Phone notifications (#52, #200): the answer card is the shared car notification
+  (`postAnswerNotification`): `MessagingStyle` with the full answer as plain text and
+  the session title, reply (`RemoteInput`) and mark-as-read actions, and
+  `VISIBILITY_PUBLIC` so the text stays readable on the lock screen. One notification
+  id per session, so a second answer updates the same card instead of stacking; every
+  answer re-alerts (no `FLAG_ONLY_ALERT_ONCE`) on the high-importance `messages`
+  channel. Tapping it launches `MainActivity` with `session_id`, `session_title` and
+  `session_kind`, which opens `PhoneApp(initialSession = ...)` directly in the chat or
+  decision screen, and `onNewIntent` updates an already running activity. A
+  `session_id` without kind opens through `PhoneApp` as a decision session, so it is
+  added to the local list like any other open. Notification replies use the same
+  `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
+  the notification. `VisibleChat` (car `CarNotifications.kt`) holds the resumed chat
+  session: `postAnswerNotification` skips it, and `SessionPresence` in `PhoneApp`
+  cancels the card when a session opens (chat or decision) and clears the gate on
+  pause; `MainActivity.applyIntent` cancels on a session intent too. The phone chat no
+  longer posts a card for its own answers.
 - Phone local removal (#83, #113, #116): the pull-to-refresh overlay indicator is
   disabled (#71) and reloads show the content `Reloading sessions` row. Each row overflow
   opens `Remove from list` (test tag `session_remove_<id>`); confirming
@@ -622,6 +653,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   "Send and end" (maps to `Closed("Decision sent")`). A 404 from card or a decision maps
   to `Closed`, other failures to `Failed("Could not load the card")` or `Open.error`.
   `app` declares `kotlinx-coroutines-android:1.9.0` directly.
+
+- App version (#184): `AppVersionInfo(versionCode: Int?, versionName, buildDate)` in
+  `shared/commonMain/AppVersionInfo.kt` formats `versionLine` as
+  `<versionCode> · built <yyyy-MM-dd>`, or `built <yyyy-MM-dd>` when `versionCode` is null
+  (both covered by `AppVersionInfoTest`). `AeSessionsScreen` takes `versionInfo` and shows
+  a quiet `About` entry below the last session row (`sessions_about`); `AeAboutDialog`
+  shows the line, `versionName` and copies the exact line to the clipboard via
+  `LocalClipboardManager` (tags `about_dialog`, `about_version`, `about_close`, E2E
+  `aboutDialog_showsVersionAndCopiesTheLine`). `appVersionName` in `gradle.properties` is
+  the single source for the version name read by both `app` and `desktop`. Phone builds
+  the values from `BuildConfig.VERSION_CODE`/`VERSION_NAME` and `BUILD_DATE`, generated in
+  `app/build.gradle.kts` (`buildConfig = true`, `LocalDate.now(ZoneOffset.UTC)`); desktop
+  gets `desktopVersionInfo` (`versionCode = null`) from the `generateBuildInfo` task in
+  `desktop/build.gradle.kts`, which declares `buildDate` and `appVersionName` as task
+  inputs so a new date reruns it. In Gradle Kotlin DSL `java.time.LocalDate` does not
+  resolve (`java` is the Java extension); import `java.time.LocalDate`/`ZoneOffset` at
+  the top of the script.
 
 ## Session delete (#51; local-list switch #113, #116)
 
@@ -1194,3 +1242,31 @@ Application ID: `de.hohlbein.agenteverywhere`.
   refresh, reconnect, control events, failed send, model choice, older pages, listener
   removal and closing the controller; the instrumented E2E suite keeps layout, gestures,
   navigation and screen wiring.
+## Car template limits (#218, 2026-12-27)
+
+- Verified from the Car App Library docs/source (no car run): `ListTemplate` rows come
+  from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`; the library default
+  and minimum is 6 (`content_limit_list` in `integers.xml`), the host may allow more, and
+  `ListTemplate.Builder.build()` keeps at most 100 items (`MAX_ALLOWED_ITEMS`). Row title
+  is mandatory and up to 2 lines (wrapped or after a line break) per the Rows design
+  guide (https://developer.android.com/design/ui/cars/guides/components/row); the
+  `setTitle` javadoc states no line count. `Row.addText` secondary text is up to 2 lines
+  in a `ListTemplate` (two strings: one line each; one string: wraps up to 2 lines;
+  longer text is truncated while driving, shown in full only when parked). The library
+  sets no character counts, so the 80/120 char caps in `bridge.py` and
+  `CarPageTemplate.kt` are app budgets.
+- `CarPageTemplate` uses the 6-row default as a fixed cap. Status rows take 0-2 rows
+  (plus 1 interaction-error row when present), and a phone-hint row takes 1 when content
+  is pruned. Microphone/input rows: a single input is always 1 row (`Speak answer`).
+  Several inputs with page content take 2 rows when there is no status row (1 input +
+  `More fields on the phone`, via `CAR_PAGE_CONTENT_RESERVE = 4`), but only 1 row with 1
+  or 2 status rows (reserve shrinks to `budget - 1`, detail says `N more fields`).
+  Several inputs without page content (pure form page) have `contentReserve = 0` and may
+  use all `6 - statusRows.size` rows: up to 6 with no status row (6 input rows, or 5 +
+  `More fields on the phone` for >6 inputs), 5 with one, 4 with two. So there is no
+  fixed 3-row reserve: with content it is 1-4 rows including status, and without content
+  the 0-2 status rows sit beside up to 6 - status rows of inputs. `bridge.py` still
+  keeps `CAR_PAGE_MAX_ROWS = 5` assuming one reserved row; #219 makes the bridge own the
+  final row budget. Details in
+  `docs/architecture.md` section "Car template limits".
+

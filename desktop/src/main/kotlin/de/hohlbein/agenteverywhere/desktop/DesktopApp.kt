@@ -137,6 +137,7 @@ private fun DesktopScreens(
         AeSessionsScreen(
             state = state,
             client = client,
+            versionInfo = desktopVersionInfo,
             vpnConnected = true,
             onRetryLoad = { flow.load() },
             onCreate = { flow.create() },
