@@ -1162,3 +1162,21 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Fake bridge fixtures (#216, 2026-12-27)
+
+- The shared wire fixtures live in `fixtures/bridge/*.json`. Both fake bridges load
+  fixtures from there instead of hand-encoding models: `.github/scripts/car-fake-bridge.py`
+  reads `models.json` and `session-with-pages.json` relative to the repository, and
+  `FakeBridgeServer.kt` reads the same two files from the androidTest assets wired in
+  `app/build.gradle.kts` (`sourceSets.androidTest.assets.srcDir("../fixtures/bridge")`).
+- Both fakes keep their routes and request recording. The phone fake serves the fixture
+  session until a test calls `addSession`, so the fresh-install E2E sees the fixture
+  session and a fixture change shows up there; the car fake serves `/sessions`,
+  `/sessions/<id>/history` and `/models` from the fixtures. Dynamic phone models
+  (sessions, messages, history updates, decision cards, replies, pending turns) are
+  encoded through `BridgeProtocolCodec`; the fakes no longer build those JSON shapes
+  themselves.
+- `tests/test_fake_bridges.py` checks the car fake's fixture-backed responses and that
+  both fakes reference the same fixture files. The phone fake's fixture loading is only
+  exercised by the Android E2E suite.

@@ -731,6 +731,26 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun addExisting_showsFixtureSessionFromSharedFixtures() {
+        val fixtureText = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("session-with-pages.json")
+            .bufferedReader(Charsets.UTF_8)
+            .use { it.readText() }
+        val session = JSONObject(fixtureText).getJSONArray("sessions").getJSONObject(0)
+        val sessionId = session.getString("id")
+        val title = session.getString("title")
+
+        launchActivity(vpnConnected = true, seedLocalList = false)
+        waitForTag("add_existing")
+        onNodeWithTag("add_existing").performClick()
+        waitForAddExistingRow("add_existing_row_$sessionId")
+        onNodeWithText(title).assertIsDisplayed()
+        screenshot("14-add-existing-fixture-session")
+        onNodeWithTag("add_existing_close").performClick()
+        waitUntil { !hasTag("add_existing_dialog") }
+    }
+
+    @Test
     fun listFailure_showsError_andRetryLoadsSessions() {
         server.addSession(FakeSession(id = "retry-1", title = "Recovered session"))
         server.failNextSessionList = true

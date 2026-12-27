@@ -2,9 +2,10 @@
 """Loopback fake bridge for the Android Auto E2E run.
 
 The car app is pointed at http://127.0.0.1:8765 through the debug-only
-`ae_debug_bridge_url` global setting and `adb reverse`. Requests are printed and
-appended to a log file so the E2E run can assert that the car screen loaded
-sessions from the bridge.
+`ae_debug_bridge_url` global setting and `adb reverse`. Responses come from the
+shared wire fixtures in `fixtures/bridge/`; requests are printed and appended to
+a log file so the E2E run can assert that the car screen loaded sessions from
+the bridge.
 """
 from __future__ import annotations
 
@@ -13,35 +14,20 @@ import json
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-SESSIONS = [
-    {
-        "id": "ses_car_1",
-        "title": "Road trip notes",
-        "kind": "general",
-        "messages": [
-            {"role": "user", "text": "Pack the charger", "time": 1_700_000_000_000},
-            {"role": "assistant", "text": "Charger is on the list.", "time": 1_700_000_001_000},
-        ],
-    },
-    {
-        "id": "ses_car_2",
-        "title": "Build status",
-        "kind": "work",
-        "messages": [
-            {"role": "assistant", "text": "Pipeline is green.", "time": 1_700_000_100_000},
-        ],
-    },
-    {
-        "id": "ses_car_3",
-        "title": "Decide the route",
-        "kind": "decision",
-        "messages": [
-            {"role": "assistant", "text": "Which route should we take?", "time": 1_700_000_200_000},
-        ],
-    },
-]
+FIXTURES_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bridge"
+FIXTURE_FILES = ("models.json", "session-with-pages.json")
+
+
+def _load_fixture(name: str) -> dict:
+    return json.loads((FIXTURES_DIR / name).read_text(encoding="utf-8"))
+
+
+FIXTURES = {name: _load_fixture(name) for name in FIXTURE_FILES}
+MODELS = FIXTURES["models.json"]
+SESSIONS = FIXTURES["session-with-pages.json"]["sessions"]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -75,13 +61,16 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path in ("/health", "/"):
             self._send(200, {"ok": True})
             return
+        if parsed.path == "/models":
+            self._send(200, MODELS)
+            return
         if parsed.path == "/sessions":
             history_limit = int((query.get("history") or ["0"])[0])
             sessions = []
             for session in SESSIONS:
                 item = dict(session)
                 if history_limit > 0:
-                    item["messages"] = session["messages"][-history_limit:]
+                    item["messages"] = session.get("messages", [])[-history_limit:]
                 else:
                     item.pop("messages", None)
                 sessions.append(item)
@@ -93,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             if session is None:
                 self._send(404, {"error": "Unknown session"})
             else:
-                self._send(200, {"messages": session["messages"]})
+                self._send(200, {"messages": session.get("messages", [])})
             return
         if parsed.path.startswith("/sessions/") and parsed.path.endswith("/history/hash"):
             self._send(200, {"hash": "fakehash"})
