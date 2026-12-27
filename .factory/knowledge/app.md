@@ -1162,3 +1162,31 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Chat controller (#213, #214, 2026-12-27)
+
+- `commonMain/ChatController.kt` composes `ChatState` with `ModelPickerFlow` for one
+  session and stays Compose-free. It exposes the chat `state`, `modelState`, change
+  listeners (forwarding both composed states, no revision counter) and the actions
+  `load`, `loadOlder`, `send`, `refreshPending`, `handleControlEvent` (host handler
+  first, otherwise a button prompt through `markdownControlPrompt`), `loadModels`,
+  `selectModel` and `onVpnChanged` (reconnect retry through
+  `shouldReloadOnVpnReconnect` plus model reload). `onAssistantAnswer` fires only for a
+  successful send; a failed send leaves the error on `ChatState`. The controller owns
+  the pending-turn poll loop (`ensurePendingPolling`, one check at a time every
+  `ACTIVITY_POLL_MS` while `state.pendingElsewhere`) and the host callbacks
+  `onAssistantAnswer`/`onControlEvent` are mutable properties so the screen can refresh
+  them each composition. (`AeDecisionPage` still uses `DecisionPageFlow` and
+  `rememberReconnect`; the car `ChatScreen` keeps its own poll loop.)
+- `AeChatScreen` only reads `ChatController` state and calls its actions: the controller
+  is remembered per session, `rememberChatChanges` subscribes a change listener to a
+  Compose state tick for recomposition (no `revision++` and no call-site invalidation
+  callbacks), and initial load/model load, the VPN reconnect effect and pull-to-refresh
+  call `load`, `loadModels`, `onVpnChanged`, `loadOlder`, `send`,
+  `handleControlEvent` and `selectModel`. Layout, focus, link/page chooser, scroll-to-newest
+  and the pull-refresh frame hold stay in the screen. `PhoneChatScreen`,
+  `DesktopChatScreen` and the car `ChatScreen` keep their existing surfaces.
+- Unit tests in `commonTest/ChatControllerTest.kt` cover load, pending polling and
+  refresh, reconnect, control events, failed send, model choice, older pages and listener
+  removal; the instrumented E2E suite keeps layout, gestures, navigation and screen
+  wiring.
