@@ -67,7 +67,7 @@ class AddExistingTemplateTest {
     }
 
     @Test
-    fun rowTitlesAndPreviewsStayWithinTheHostTextLimits() {
+    fun laysOutLongSessionTitleAndPreviewAsGiven() {
         val longTitle = "A".repeat(200)
         val longPreview = "B".repeat(300)
         val template = buildAddExistingTemplate(
@@ -83,12 +83,8 @@ class AddExistingTemplateTest {
         )
 
         val row = rows(template).single()
-        val title = row.title.toString()
-        val text = row.texts.single().toString()
-        assertTrue(title.length <= CAR_PAGE_ROW_TITLE_MAX)
-        assertTrue(title.endsWith("…"))
-        assertTrue(text.length <= CAR_PAGE_ROW_TEXT_MAX)
-        assertTrue(text.endsWith("…"))
+        assertEquals(longTitle, row.title.toString())
+        assertEquals(longPreview, row.texts.single().toString())
     }
 
     @Test

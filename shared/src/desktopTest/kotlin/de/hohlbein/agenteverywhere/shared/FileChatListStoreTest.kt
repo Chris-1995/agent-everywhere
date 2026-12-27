@@ -33,6 +33,11 @@ class FileChatListStoreTest {
                     SessionPage("https://example.test/page", "Review", 1_700_000_000_000L),
                     SessionPage("https://example.test/second", "Second", 1_700_000_001_000L),
                 ),
+                parentId = "ses_parent",
+                agent = "factory",
+                status = "running",
+                childrenRunning = 2,
+                childrenCount = 4,
             )
             FileChatListStore(dir.resolve("local-chats.json")).save(listOf(entry))
 

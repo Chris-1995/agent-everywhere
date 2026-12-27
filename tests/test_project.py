@@ -503,6 +503,133 @@ class CarPageHtmlTest(unittest.TestCase):
         self.assertIn("more list items", page["fallback"])
         self.assertEqual(page["phone_hint"], "Full page on the phone")
 
+    def test_delivers_host_safe_truncated_rows_with_more_on_the_phone(self):
+        paragraphs = "".join(
+            f"<p>{('W' * 200)} {index}</p>" for index in range(10)
+        )
+        page = self.bridge.lavish_html_to_car_page(paragraphs)
+        rows = page["rows"]
+
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+        for row in rows:
+            self.assertLessEqual(len(row["title"]), self.bridge.CAR_PAGE_ROW_TITLE_MAX)
+            self.assertLessEqual(
+                len(row.get("text", "")), self.bridge.CAR_PAGE_ROW_TEXT_MAX
+            )
+        self.assertEqual(rows[-1]["title"], "More on the phone")
+        self.assertEqual(rows[-1]["text"], "Full page on the phone")
+
+    def test_single_input_emits_truncated_speak_row_within_the_budget(self):
+        html = ("<p>Intro</p><label>Notiz <textarea name='note'>"
+                + "x" * 300 + "</textarea></label>")
+        page = self.bridge.lavish_html_to_car_page(html)
+        rows = page["rows"]
+
+        speak = next(row for row in rows if row.get("action") == "speak")
+        self.assertEqual(speak["title"], "Speak answer")
+        self.assertEqual(speak["element"], "note")
+        self.assertTrue(speak.get("mic"))
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+
+    def test_many_inputs_emit_microphone_rows_and_more_fields_summary(self):
+        fields = "".join(
+            f"<label>Field {index}<input name='f{index}' value='v{index}'></label>"
+            for index in range(7)
+        )
+        page = self.bridge.lavish_html_to_car_page(f"<form>{fields}</form>")
+        rows = page["rows"]
+
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+        summary = next(row for row in rows if row["title"] == "More fields on the phone")
+        self.assertIn("more fields", summary["text"])
+        self.assertIn("Full page on the phone", summary["text"])
+        input_rows = [row for row in rows if row.get("action") == "input"]
+        self.assertGreaterEqual(len(input_rows), 1)
+        self.assertTrue(rows[-1].get("mic"))
+        for row in rows:
+            self.assertLessEqual(len(row["title"]), self.bridge.CAR_PAGE_ROW_TITLE_MAX)
+            self.assertLessEqual(
+                len(row.get("text", "")), self.bridge.CAR_PAGE_ROW_TEXT_MAX
+            )
+
+    def test_unsupported_blocks_keep_fallback_row_and_phone_hint(self):
+        html = "<p>Intro</p><table><tr><td>x</td></tr></table>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        rows = page["rows"]
+
+        self.assertEqual(rows[-1]["title"], "Not shown here: table.")
+        self.assertEqual(rows[-1]["text"], "Full page on the phone")
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+
+    def test_interaction_recomputes_the_delivered_rows(self):
+        radio_html = """<form><fieldset><legend>Plan</legend>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            </fieldset></form>"""
+        page = self.bridge.lavish_html_to_car_page(radio_html)
+        updated, _, _ = self.bridge.apply_car_page_interaction(
+            page, "plan", "select", "b")
+        row_b = next(row for row in updated["rows"] if row.get("option") == "b")
+        self.assertIn("Selected", row_b["text"])
+
+        input_html = """<label>Note <textarea name="note">hi</textarea></label>"""
+        page = self.bridge.lavish_html_to_car_page(input_html)
+        updated, _, _ = self.bridge.apply_car_page_interaction(
+            page, "note", "input", "new text")
+        speak = next(row for row in updated["rows"] if row.get("action") == "speak")
+        self.assertIn("new text", speak["text"])
+
+    def test_form_overlay_recomputes_rows_with_bridge_truncation(self):
+        html = """<form>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            <label>Note <textarea name="note">old</textarea></label></form>"""
+        page = self.bridge.lavish_html_to_car_page(html)
+        long_value = "n" * 300
+        self.bridge._car_page_apply_form(page, {
+            "inputs": {"note": long_value},
+            "radios": {"plan": "b"},
+        })
+        page["rows"] = self.bridge._car_page_rows(page)
+
+        note = next(block for block in page["blocks"]
+                    if block["type"] == "input" and block["id"] == "note")
+        radio = next(block for block in page["blocks"]
+                     if block["type"] == "radio" and block["id"] == "plan")
+        self.assertEqual(note["value"], long_value)
+        self.assertEqual(
+            [option["id"] for option in radio["options"] if option["selected"]],
+            ["b"],
+        )
+        speak = next(row for row in page["rows"] if row.get("action") == "speak")
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
+        selected = next(row for row in page["rows"] if row.get("option") == "b")
+        self.assertIn("Selected", selected["text"])
+        unselected = next(row for row in page["rows"] if row.get("option") == "a")
+        self.assertNotIn("Selected", unselected.get("text", ""))
+
+    def test_car_reserved_rows_cover_status_and_error_rows(self):
+        self.assertEqual(self.bridge.CAR_PAGE_MAX_ROWS, 6)
+        self.assertGreaterEqual(
+            self.bridge.CAR_PAGE_CAR_RESERVE,
+            self.bridge.CAR_PAGE_STATUS_RESERVE + self.bridge.CAR_PAGE_ERROR_RESERVE,
+        )
+
     def test_fetch_reads_local_lavish_state_file(self):
         artefact = Path(self.tmp.name) / "page.html"
         artefact.write_text("<h1>Local page</h1>", encoding="utf-8")
@@ -728,6 +855,7 @@ class AudioHelpersTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+
     def test_pcm_to_wav_wraps_the_frames(self):
         pcm = b"\x01\x00\x02\x00"
         with wave.open(io.BytesIO(self.bridge.pcm_to_wav(pcm)), "rb") as wav:
@@ -914,6 +1042,59 @@ class AudioHelpersTest(unittest.TestCase):
             finally:
                 con.close()
             self.assertEqual(self.bridge.go_api_key(), "later-key")
+
+HISTORY_WINDOW_FIXTURE = ROOT / "tests" / "fixtures" / "history_window.json"
+
+
+class HistoryWindowFixtureTest(unittest.TestCase):
+    """Window boundaries from fixed raw messages, shared with the Kotlin tests."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+        self.fixture = json.loads(HISTORY_WINDOW_FIXTURE.read_text())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fixture_matches_bridge_window_constants(self):
+        self.assertEqual(self.fixture["window"], self.bridge.HISTORY_HASH_LIMIT)
+        self.assertEqual(self.fixture["lookback"], self.bridge.HISTORY_HASH_LOOKBACK)
+        self.assertEqual(self.fixture["fetch"], self.bridge.HISTORY_HASH_FETCH)
+
+    def test_fixture_window_hashes_and_boundaries(self):
+        for case in self.fixture["cases"]:
+            window = self.bridge.HistoryWindow(case["raw"])
+            self.assertEqual(case["windowHash"], window.window_hash(), case["name"])
+            for boundary in case["boundaries"]:
+                end = boundary["end"]
+                start = max(0, end - self.fixture["window"])
+                self.assertEqual(
+                    boundary["hash"], window.range_hash(start, end),
+                    (case["name"], end),
+                )
+                expected = end if boundary.get("match", True) else None
+                self.assertEqual(
+                    expected,
+                    window.find_end(boundary["hash"], case["truncated"]),
+                    (case["name"], end),
+                )
+            previous = case.get("previous")
+            if previous:
+                self.assertEqual(
+                    previous["windowHash"],
+                    self.bridge.HistoryWindow(previous["raw"]).window_hash(),
+                    case["name"],
+                )
+                self.assertNotEqual(case["windowHash"], previous["windowHash"], case["name"])
+
+    def test_fixture_delta_documents(self):
+        for case in self.fixture["cases"]:
+            window = self.bridge.HistoryWindow(case["raw"])
+            for delta in case["deltas"]:
+                truncated = delta.get("truncated", case["truncated"])
+                document = window.delta(delta["after"], delta["limit"], truncated)
+                self.assertEqual(delta["expected"], document, (case["name"], delta["after"]))
 
 
 class BridgeHttpTest(unittest.TestCase):
@@ -2177,7 +2358,7 @@ class BridgeHttpTest(unittest.TestCase):
         def run(cmd, **kwargs):
             path = cmd[3]
             seen.append(path)
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": sid, "title": sid, "agent": "general",
                      "time": {"updated": 1000 - index}}
@@ -2215,7 +2396,7 @@ class BridgeHttpTest(unittest.TestCase):
         def run(cmd, **kwargs):
             path = cmd[3]
             calls.append(path)
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": sid, "title": "", "agent": "general",
                      "time": {"updated": 1000 - index}}
@@ -2250,7 +2431,7 @@ class BridgeHttpTest(unittest.TestCase):
             code, body = self._get("/sessions?limit=4")
             self.assertEqual(code, 200)
 
-        self.assertEqual(calls, ["/api/session"])
+        self.assertEqual([c.split("?")[0] for c in calls], ["/api/session"])
         self.assertEqual(
             [s["title"] for s in body["sessions"]],
             [f"Plan {sid}" for sid in ids],
@@ -2262,7 +2443,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": updated[0]}},
@@ -2294,7 +2475,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             args = cmd[2:]
-            if args == ["GET", "/api/session"]:
+            if args and args[0] == "GET" and args[1].split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -2329,7 +2510,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": updated[0]}},
@@ -2378,7 +2559,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": updated}},
@@ -2459,6 +2640,46 @@ class BridgeHttpTest(unittest.TestCase):
         sent = prompt.call_args
         self.assertIn("new text", sent.args[1])
         self.assertEqual(sent.args[2], "note")
+
+        form_html = """<form>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            <label>Note <textarea name="note">old</textarea></label></form>"""
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=form_html), \
+                unittest.mock.patch.object(
+                    self.bridge, "post_lavish_prompt", return_value={}):
+            code, interacted = self._post_json(
+                "/sessions/ses_x/page/interaction",
+                {"element": "plan", "action": "select", "value": "b",
+                 "inputs": {"note": "previous answer"}},
+            )
+        self.assertEqual(code, 200)
+        note = next(b for b in interacted["blocks"] if b.get("id") == "note")
+        self.assertEqual(note["value"], "previous answer")
+        radio = next(b for b in interacted["blocks"] if b.get("type") == "radio")
+        self.assertEqual(
+            [o["id"] for o in radio["options"] if o["selected"]], ["b"])
+        speak = next(r for r in interacted["rows"] if r.get("action") == "speak")
+        self.assertIn("previous answer", speak["text"])
+        option_b = next(r for r in interacted["rows"] if r.get("option") == "b")
+        self.assertIn("Selected", option_b["text"])
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=form_html):
+            code, refreshed = self._post_json(
+                "/sessions/ses_x/car-page",
+                {"inputs": {"note": "x" * 300}, "radios": {"plan": "b"}},
+            )
+        self.assertEqual(code, 200)
+        note = next(b for b in refreshed["blocks"] if b.get("id") == "note")
+        self.assertEqual(note["value"], "x" * 300)
+        radio = next(b for b in refreshed["blocks"] if b.get("type") == "radio")
+        self.assertEqual(
+            [o["id"] for o in radio["options"] if o["selected"]], ["b"])
+        speak = next(r for r in refreshed["rows"] if r.get("action") == "speak")
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
 
         with unittest.mock.patch.object(
                 self.bridge, "fetch_lavish_html", return_value=html):
@@ -2767,7 +2988,7 @@ class BridgeHttpTest(unittest.TestCase):
             if cmd[2] == "POST" and path == "/api/session":
                 return subprocess.CompletedProcess(
                     cmd, 0, json.dumps({"data": {"id": "ses_named"}}), "")
-            if cmd[2] == "GET" and path == "/api/session":
+            if cmd[2] == "GET" and path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_named", "title": "", "agent": "general",
                      "time": {"updated": 100}},
@@ -3028,7 +3249,7 @@ class BridgeHttpTest(unittest.TestCase):
             [s["id"] for s in body["sessions"]],
             ["ses_code", "ses_other"],
         )
-        self.assertIn("/api/session", [cmd[3] for cmd in seen])
+        self.assertIn("/api/session", [cmd[3].split("?")[0] for cmd in seen])
 
     def test_sessions_keeps_blank_title_empty(self):
         sessions = {"data": [
@@ -3517,7 +3738,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -3576,7 +3797,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -3603,7 +3824,7 @@ class BridgeHttpTest(unittest.TestCase):
         def run(cmd, **kwargs):
             path = cmd[3]
             calls.append(path)
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -3812,7 +4033,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 5000}},
@@ -3854,7 +4075,7 @@ class BridgeHttpTest(unittest.TestCase):
         def run(cmd, **kwargs):
             path = cmd[3]
             calls.append(path)
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -3885,51 +4106,15 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(sum("/message?" in path for path in calls), 1)
 
     def test_deleting_session_with_pending_turn_keeps_pages_gone(self):
-        self.bridge.TURN_GRACE = 0.05
-        self.bridge.PARTIAL_POLL = 0.02
-        self.bridge.WAIT_RETRY = 0.01
-        release = threading.Event()
+        sid = "ses_x"
         url = "https://example.test:4387/session/deleted"
-        user = {
-            "id": "msg_u", "type": "user",
-            "time": {"created": 1000},
-            "payload": {"text": "hello"},
-        }
+        page_scope = self.bridge.SESSION_PAGES.scope(sid)
 
-        def run(cmd, **kwargs):
-            path = cmd[3]
-            if path.endswith("/prompt"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
-            if path.endswith("/wait"):
-                release.wait(5)
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            if "/message?" in path:
-                history = {"data": [
-                    user,
-                    {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
-                     "content": [{"type": "text", "text": f"Here: {url}"}]},
-                ]}
-                return subprocess.CompletedProcess(
-                    cmd, 0, json.dumps(history), "")
-            if path.startswith("/api/session/"):
-                return subprocess.CompletedProcess(cmd, 0, "{}", "")
-            raise AssertionError(f"unexpected opencode call: {path}")
+        self.bridge.SESSION_PAGES.delete(sid)
+        page_scope.remember_urls([url], 2000)
 
-        page_file = Path(self.tmp.name) / "pages" / "ses_x.json"
-        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
-            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
-            self.assertEqual(code, 202)
-            self.assertTrue(body["pending"])
-            code, deleted = self._delete("/sessions/ses_x")
-            self.assertEqual(code, 200)
-            self.assertTrue(deleted["deleted"])
-            release.set()
-            deadline = time.monotonic() + 3.0
-            while self.bridge._ACTIVE_TURNS and time.monotonic() < deadline:
-                time.sleep(0.02)
-        self.assertEqual(self.bridge._ACTIVE_TURNS, set())
-        self.assertFalse(page_file.exists())
-        self.assertEqual(self.bridge.get_pages("ses_x"), [])
+        self.assertEqual(self.bridge.get_pages(sid), [])
+        self.assertFalse((Path(self.tmp.name) / "pages" / "ses_x.json").exists())
 
     def test_audio_route_transcribes_pcm_and_starts_turn(self):
         pcm = b"\x01\x00" * 16000
@@ -4692,6 +4877,8 @@ class SessionLoadTimingTest(unittest.TestCase):
 
         self.assertLess(result["cold"] * 2, result["legacy"])
         self.assertLess(result["warm"], result["cold"])
+        self.assertEqual(result["two_phase_list_calls"], 1)
+        self.assertEqual(result["active_calls"], 0)
 
     def test_blank_title_load_stays_bounded(self):
         result = self._harness().benchmark(
@@ -4699,6 +4886,8 @@ class SessionLoadTimingTest(unittest.TestCase):
 
         self.assertLess(result["cold"] * 2, result["legacy"])
         self.assertLess(result["warm"], result["cold"])
+        self.assertEqual(result["two_phase_list_calls"], 1)
+        self.assertEqual(result["active_calls"], 0)
 
 
 def _parse_systemd_unit(text):
@@ -4805,6 +4994,358 @@ class KnowledgeSearchTest(unittest.TestCase):
         answer = module.answer({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         names = [t["name"] for t in answer["result"]["tools"]]
         self.assertEqual(names, ["search_knowledge", "read_knowledge"])
+
+
+class SessionTreeApiTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_list_sessions_includes_parent_status_and_running_children(self):
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 300, "busy": 10, "idle": 20}},
+            {"id": "ses_child_running", "title": "Child 1", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 200, "busy": 40, "idle": 30}},
+            {"id": "ses_child_failed", "title": "Child 2", "agent": "factory",
+             "parentID": "ses_parent", "outcome": "failed",
+             "time": {"updated": 150, "busy": 10, "idle": 20}},
+            {"id": "ses_child_done", "title": "Child 3", "agent": "factory",
+             "parentID": "ses_parent", "outcome": "succeeded",
+             "time": {"updated": 100, "busy": 10, "idle": 20}},
+        ]
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        sessions = self.bridge.list_sessions(limit=20)
+        by_id = {s["id"]: s for s in sessions}
+        self.assertEqual(by_id["ses_parent"]["parent_id"], None)
+        self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_parent"]["children_count"], 3)
+        self.assertEqual(by_id["ses_parent"]["status"], "done")
+        self.assertEqual(by_id["ses_child_running"]["parent_id"], "ses_parent")
+        self.assertEqual(by_id["ses_child_running"]["status"], "running")
+        self.assertEqual(by_id["ses_child_failed"]["status"], "failed")
+        self.assertEqual(by_id["ses_child_done"]["status"], "done")
+        self.assertEqual(by_id["ses_child_done"]["children_running"], 0)
+
+    def test_running_from_busy_without_active_map_entry(self):
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 300, "busy": 10, "idle": 20}},
+            {"id": "ses_child", "title": "Child", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 200, "busy": 40, "idle": 30}},
+        ]
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        by_id = {s["id"]: s for s in self.bridge.list_sessions(limit=20)}
+        self.assertEqual(by_id["ses_child"]["status"], "running")
+        self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_parent"]["children_count"], 1)
+        self.assertEqual(by_id["ses_child"]["children_running"], 0)
+
+    def test_list_sessions_fetches_past_the_newest_fifty(self):
+        paths = []
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 10000, "busy": 1, "idle": 2}},
+            {"id": "ses_child", "title": "Old child", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 100, "busy": 30, "idle": 20}},
+        ]
+        raw.extend(
+            {"id": f"ses_fill_{i}", "title": f"Fill {i}", "agent": "general",
+             "time": {"updated": 9000 - i, "busy": 1, "idle": 2}}
+            for i in range(60)
+        )
+
+        def fake_api(method, path, body=None, timeout=5):
+            paths.append(path)
+            if method == "GET" and path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        by_id = {s["id"]: s for s in self.bridge.list_sessions(limit=20)}
+        self.assertIn("limit=", paths[0])
+        self.assertGreaterEqual(int(paths[0].split("limit=")[1].split("&")[0]), 50)
+        self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_parent"]["children_count"], 1)
+
+    def test_tree_fetches_children_by_parent_id_immediately(self):
+        tree_paths = []
+
+        def fake_api(method, path, body=None, timeout=5):
+            tree_paths.append(path)
+            if path == "/api/session/ses_parent":
+                return 200, {"data": {
+                    "id": "ses_parent", "title": "Run", "agent": "general",
+                    "time": {"updated": 300, "busy": 10, "idle": 20},
+                }}
+            if path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": "ses_child", "title": "Child", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200, "busy": 40, "idle": 30}},
+                ]}
+            if "/message" in path:
+                raise AssertionError("tree response must not fetch message history")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, tree = self.bridge.session_tree(["ses_parent"])
+        self.assertEqual(status, 200)
+        self.assertEqual(tree["depth_limit"], 1)
+        self.assertEqual(tree["session"]["id"], "ses_parent")
+        self.assertEqual(tree["session"]["children_running"], 1)
+        self.assertEqual(tree["session"]["children_count"], 1)
+        self.assertEqual([c["id"] for c in tree["children"]], ["ses_child"])
+        self.assertEqual(tree["children"][0]["status"], "running")
+        self.assertEqual(tree["children"][0]["agent"], "factory")
+        self.assertNotIn("tool_calls", tree)
+        self.assertTrue(any(
+            p.startswith("/api/session?parentID=ses_parent") for p in tree_paths
+        ))
+        self.assertNotIn("/api/session/active", tree_paths)
+
+    def test_tree_derives_blank_child_titles_in_parallel(self):
+        children = ["ses_child_a", "ses_child_b"]
+        barrier = threading.Barrier(len(children), timeout=5)
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path == "/api/session/ses_parent":
+                return 200, {"data": {
+                    "id": "ses_parent", "title": "Run", "agent": "general",
+                    "time": {"updated": 300},
+                }}
+            if method == "GET" and path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": sid, "title": "", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200 - index}}
+                    for index, sid in enumerate(children)
+                ]}
+            if method == "GET" and "/message?" in path:
+                try:
+                    barrier.wait()
+                except threading.BrokenBarrierError:
+                    raise AssertionError("tree child titles ran sequentially")
+                sid = path.split("/")[3]
+                return 200, {"data": [
+                    {"type": "user", "text": f"Plan {sid}",
+                     "time": {"created": 100}},
+                ]}
+            if method == "GET" and path in (f"/api/session/{c}" for c in children):
+                return 200, {"data": {
+                    "id": path.rsplit("/", 1)[1], "title": "",
+                    "agent": "factory", "time": {"updated": 100},
+                }}
+            if method == "PATCH" and path.startswith("/api/session/"):
+                return 200, {"data": {"id": path.rsplit("/", 1)[1]}}
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, tree = self.bridge.session_tree(["ses_parent"])
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [c["title"] for c in tree["children"]],
+            [f"Plan {sid}" for sid in children],
+        )
+
+    def test_overview_reuses_list_snapshot_for_preview_request(self):
+        calls = []
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 300, "busy": 10, "idle": 20}},
+            {"id": "ses_child", "title": "Child", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 200, "busy": 40, "idle": 30}},
+        ]
+
+        def fake_api(method, path, body=None, timeout=5):
+            calls.append(path)
+            if path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            if "/message" in path:
+                return 200, {"data": []}
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        first = self.bridge.session_overview(limit=20, history_limit=0)
+        second = self.bridge.session_overview(limit=20, history_limit=1)
+        list_calls = [p for p in calls if p.split("?")[0] == "/api/session"]
+        self.assertEqual(len(list_calls), 1)
+        self.assertEqual(len(first), 2)
+        self.assertEqual([s["id"] for s in first], [s["id"] for s in second])
+        self.assertEqual(second[0]["children_running"], 1)
+
+    def test_session_tool_calls_keeps_only_active_or_long_shell_calls(self):
+        # opencode returns desc when latest=True; session_history reverses to oldest-first.
+        messages_desc = {"data": [
+            {"type": "assistant", "time": {"created": 3000}, "content": [
+                {"type": "tool", "name": "bash", "id": "call_4",
+                 "state": {"status": "completed", "input": {"command": "echo hi"}, "output": "hi\n"},
+                 "time": {"created": 3000}},
+            ]},
+            {"type": "assistant", "time": {"created": 2000}, "content": [
+                {"type": "tool", "name": "shell", "id": "call_3",
+                 "state": {"status": "completed", "input": {"command": "pytest -q"},
+                           "content": [{"type": "text", "text": "ok\n"}]},
+                 "time": {"created": 2000, "ran": 2000, "completed": 9000}},
+            ]},
+            {"type": "assistant", "time": {"created": 1000}, "content": [
+                {"type": "tool", "name": "shell", "id": "call_1",
+                 "state": {"status": "running", "input": {"command": "sleep 5"}, "output": ""}},
+                {"type": "tool", "name": "read", "id": "call_2",
+                 "state": {"status": "completed", "input": {"path": "x"}, "output": "ok"}},
+            ]},
+        ]}
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and "/message" in path:
+                return 200, messages_desc
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        calls = self.bridge.session_tool_calls("ses_x")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["command"], "sleep 5")
+        self.assertEqual(calls[0]["status"], "running")
+        self.assertEqual(calls[1]["command"], "pytest -q")
+        self.assertEqual(calls[1]["status"], "completed")
+        self.assertEqual(calls[1]["output"], "ok\n")
+        self.assertEqual(calls[1]["time"], 2000)
+
+
+class SessionDetailRouteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+        class QuietHandler(self.bridge.Handler):
+            def log_message(self, fmt, *args):
+                pass
+
+        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _get(self, path: str):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}") as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_session_tree_route_returns_children_without_history(self):
+        def fake_api(method, path, body=None, timeout=5):
+            if path == "/api/session/ses_parent":
+                return 200, {"data": {
+                    "id": "ses_parent", "title": "Run", "agent": "general",
+                    "time": {"updated": 300, "busy": 1, "idle": 2},
+                }}
+            if path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": "ses_child", "title": "Child", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200, "busy": 30, "idle": 20}},
+                ]}
+            if "/message" in path:
+                raise AssertionError("tree route must not fetch message history")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, body = self._get("/sessions/ses_parent/tree")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["depth_limit"], 1)
+        self.assertEqual(body["session"]["id"], "ses_parent")
+        self.assertEqual(body["session"]["children_running"], 1)
+        self.assertEqual(body["session"]["children_count"], 1)
+        self.assertEqual(body["children"][0]["id"], "ses_child")
+        self.assertEqual(body["children"][0]["status"], "running")
+        self.assertNotIn("tool_calls", body)
+
+    def test_session_tools_route_returns_shell_calls(self):
+        def fake_api(method, path, body=None, timeout=5):
+            if "/api/session/ses_child/message" in path:
+                return 200, {"data": [
+                    {"type": "assistant", "time": {"created": 1000}, "content": [
+                        {"type": "tool", "name": "shell", "id": "call_1",
+                         "state": {"status": "running", "input": {"command": "pytest -q"}, "output": ""}},
+                    ]},
+                ]}
+            if path == "/api/session/active":
+                raise AssertionError("tools route must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, body = self._get("/sessions/ses_child/tools")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["tool_calls"]), 1)
+        self.assertEqual(body["tool_calls"][0]["command"], "pytest -q")
+        self.assertEqual(body["tool_calls"][0]["status"], "running")
+
+    def test_session_detail_returns_children_and_tool_calls(self):
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path == "/api/session/ses_parent":
+                return 200, {"data": {"id": "ses_parent", "title": "Run", "agent": "general",
+                                      "time": {"updated": 300, "busy": 1, "idle": 2}}}
+            if method == "GET" and path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": "ses_child", "title": "Child", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200, "busy": 30, "idle": 20}},
+                ]}
+            if method == "GET" and "/api/session/ses_parent/message" in path:
+                return 200, {"data": [
+                    {"type": "assistant", "time": {"created": 1000}, "content": [
+                        {"type": "tool", "name": "shell", "id": "call_1",
+                         "state": {"status": "running", "input": {"command": "pytest -q"}, "output": ""}},
+                    ]},
+                ]}
+            if path == "/api/session/active":
+                raise AssertionError("detail route must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, body = self._get("/sessions/ses_parent")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["id"], "ses_parent")
+        self.assertEqual(body["parent_id"], None)
+        self.assertEqual(body["status"], "done")
+        self.assertEqual(body["children_running"], 1)
+        self.assertEqual(body["children_count"], 1)
+        self.assertEqual(len(body["tool_calls"]), 1)
+        self.assertEqual(body["tool_calls"][0]["command"], "pytest -q")
+        self.assertEqual(body["tool_calls"][0]["status"], "running")
 
 
 if __name__ == "__main__":

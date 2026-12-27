@@ -1,0 +1,782 @@
+{
+  "description": "Fixed raw opencode messages (oldest first) and the history window boundaries and after-hash documents both the bridge and the app tests must agree on.",
+  "window": 100,
+  "lookback": 100,
+  "fetch": 200,
+  "cases": [
+    {
+      "name": "short_session",
+      "raw": [
+        {"id":"msg_u0000","type":"user","time":{"created":1000},"text":"Hello"},
+        {"id":"msg_a0001","type":"assistant","agent":"general","content":[{"type":"reasoning","text":"thinking"},{"type":"text","text":"Hi"}],"time":{"created":1100,"completed":null}},
+        {"id":"msg_a0002","type":"assistant","agent":"general","content":[{"type":"text","text":" there"}],"time":{"created":1200,"completed":1250}},
+        {"id":"msg_u0003","type":"user","time":{"created":1300},"payload":{"text":"Bye"}},
+        {"id":"msg_a0004","type":"assistant","agent":"general","content":[{"type":"text","text":"Later"}],"time":{"created":1400,"completed":1450}}
+      ],
+      "windowHash": "0ad63e41943777f10ef063bbc4e36a25",
+      "boundaries": [
+        {
+          "end": 1,
+          "hash": "1287d40c970a37661287d40c970a3766"
+        },
+        {
+          "end": 2,
+          "hash": "0f2f7ec7e31fb5ff173310132aeec2d0"
+        },
+        {
+          "end": 3,
+          "hash": "0a095d4f08b08d261717dc0261c55b81"
+        },
+        {
+          "end": 4,
+          "hash": "1e88fc6553e3cb4504e3b0ad1e8ed09a"
+        }
+      ],
+      "deltas": [
+        {
+          "after": "0ad63e41943777f10ef063bbc4e36a25",
+          "limit": 2,
+          "expected": {
+            "changed": false,
+            "hash": "0ad63e41943777f10ef063bbc4e36a25",
+            "messages": []
+          },
+          "truncated": false
+        },
+        {
+          "after": "",
+          "limit": 2,
+          "expected": {
+            "changed": true,
+            "hash": "0ad63e41943777f10ef063bbc4e36a25",
+            "reset": true,
+            "messages": [
+              {
+                "role": "user",
+                "text": "Bye",
+                "time": 1300
+              },
+              {
+                "role": "assistant",
+                "text": "Later",
+                "time": 1400,
+                "agent": "general"
+              }
+            ]
+          },
+          "truncated": false
+        },
+        {
+          "after": "unknown-hash",
+          "limit": 2,
+          "expected": {
+            "changed": true,
+            "hash": "0ad63e41943777f10ef063bbc4e36a25",
+            "reset": true,
+            "messages": [
+              {
+                "role": "user",
+                "text": "Bye",
+                "time": 1300
+              },
+              {
+                "role": "assistant",
+                "text": "Later",
+                "time": 1400,
+                "agent": "general"
+              }
+            ]
+          },
+          "truncated": false
+        },
+        {
+          "after": "0f2f7ec7e31fb5ff173310132aeec2d0",
+          "limit": 1,
+          "expected": {
+            "changed": true,
+            "hash": "0ad63e41943777f10ef063bbc4e36a25",
+            "reset": false,
+            "messages": [
+              {
+                "role": "assistant",
+                "text": "Hi there",
+                "time": 1200,
+                "agent": "general"
+              },
+              {
+                "role": "user",
+                "text": "Bye",
+                "time": 1300
+              },
+              {
+                "role": "assistant",
+                "text": "Later",
+                "time": 1400,
+                "agent": "general"
+              }
+            ]
+          },
+          "truncated": false
+        },
+        {
+          "after": "0a095d4f08b08d261717dc0261c55b81",
+          "limit": 1,
+          "expected": {
+            "changed": true,
+            "hash": "0ad63e41943777f10ef063bbc4e36a25",
+            "reset": false,
+            "messages": [
+              {
+                "role": "user",
+                "text": "Bye",
+                "time": 1300
+              },
+              {
+                "role": "assistant",
+                "text": "Later",
+                "time": 1400,
+                "agent": "general"
+              }
+            ]
+          },
+          "truncated": false
+        },
+        {
+          "after": "0f2f7ec7e31fb5ff173310132aeec2d0",
+          "limit": 0,
+          "expected": {
+            "changed": true,
+            "hash": "0ad63e41943777f10ef063bbc4e36a25",
+            "reset": false,
+            "messages": []
+          },
+          "truncated": false
+        }
+      ],
+      "truncated": false
+    },
+    {
+      "name": "sliding_window",
+      "raw": [
+        {"id":"msg_u0000","type":"user","time":{"created":1000000},"text":"message 0"},
+        {"id":"msg_a0001","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 1"}],"time":{"created":1000010,"completed":1000015}},
+        {"id":"msg_u0002","type":"user","time":{"created":1000020},"payload":{"text":"message 2"}},
+        {"id":"msg_a0003","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 3"}],"time":{"created":1000030,"completed":1000035}},
+        {"id":"msg_u0004","type":"user","time":{"created":1000040},"text":"message 4"},
+        {"id":"msg_a0005","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 5"}],"time":{"created":1000050,"completed":1000055}},
+        {"id":"msg_u0006","type":"user","time":{"created":1000060},"payload":{"text":"message 6"}},
+        {"id":"msg_a0007","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 7"}],"time":{"created":1000070,"completed":1000075}},
+        {"id":"msg_u0008","type":"user","time":{"created":1000080},"text":"message 8"},
+        {"id":"msg_a0009","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 9"}],"time":{"created":1000090,"completed":1000095}},
+        {"id":"msg_u0010","type":"user","time":{"created":1000100},"payload":{"text":"message 10"}},
+        {"id":"msg_a0011","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 11"}],"time":{"created":1000110,"completed":1000115}},
+        {"id":"msg_u0012","type":"user","time":{"created":1000120},"text":"message 12"},
+        {"id":"msg_a0013","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 13"}],"time":{"created":1000130,"completed":1000135}},
+        {"id":"msg_u0014","type":"user","time":{"created":1000140},"payload":{"text":"message 14"}},
+        {"id":"msg_a0015","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 15"}],"time":{"created":1000150,"completed":1000155}},
+        {"id":"msg_u0016","type":"user","time":{"created":1000160},"text":"message 16"},
+        {"id":"msg_a0017","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 17"}],"time":{"created":1000170,"completed":1000175}},
+        {"id":"msg_u0018","type":"user","time":{"created":1000180},"payload":{"text":"message 18"}},
+        {"id":"msg_a0019","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 19"}],"time":{"created":1000190,"completed":1000195}},
+        {"id":"msg_u0020","type":"user","time":{"created":1000200},"text":"message 20"},
+        {"id":"msg_a0021","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 21"}],"time":{"created":1000210,"completed":1000215}},
+        {"id":"msg_u0022","type":"user","time":{"created":1000220},"payload":{"text":"message 22"}},
+        {"id":"msg_a0023","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 23"}],"time":{"created":1000230,"completed":1000235}},
+        {"id":"msg_u0024","type":"user","time":{"created":1000240},"text":"message 24"},
+        {"id":"msg_a0025","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 25"}],"time":{"created":1000250,"completed":1000255}},
+        {"id":"msg_u0026","type":"user","time":{"created":1000260},"payload":{"text":"message 26"}},
+        {"id":"msg_a0027","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 27"}],"time":{"created":1000270,"completed":1000275}},
+        {"id":"msg_u0028","type":"user","time":{"created":1000280},"text":"message 28"},
+        {"id":"msg_a0029","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 29"}],"time":{"created":1000290,"completed":1000295}},
+        {"id":"msg_u0030","type":"user","time":{"created":1000300},"payload":{"text":"message 30"}},
+        {"id":"msg_a0031","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 31"}],"time":{"created":1000310,"completed":1000315}},
+        {"id":"msg_u0032","type":"user","time":{"created":1000320},"text":"message 32"},
+        {"id":"msg_a0033","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 33"}],"time":{"created":1000330,"completed":1000335}},
+        {"id":"msg_u0034","type":"user","time":{"created":1000340},"payload":{"text":"message 34"}},
+        {"id":"msg_a0035","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 35"}],"time":{"created":1000350,"completed":1000355}},
+        {"id":"msg_u0036","type":"user","time":{"created":1000360},"text":"message 36"},
+        {"id":"msg_a0037","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 37"}],"time":{"created":1000370,"completed":1000375}},
+        {"id":"msg_u0038","type":"user","time":{"created":1000380},"payload":{"text":"message 38"}},
+        {"id":"msg_a0039","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 39"}],"time":{"created":1000390,"completed":1000395}},
+        {"id":"msg_u0040","type":"user","time":{"created":1000400},"text":"message 40"},
+        {"id":"msg_a0041","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 41"}],"time":{"created":1000410,"completed":1000415}},
+        {"id":"msg_u0042","type":"user","time":{"created":1000420},"payload":{"text":"message 42"}},
+        {"id":"msg_a0043","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 43"}],"time":{"created":1000430,"completed":1000435}},
+        {"id":"msg_u0044","type":"user","time":{"created":1000440},"text":"message 44"},
+        {"id":"msg_a0045","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 45"}],"time":{"created":1000450,"completed":1000455}},
+        {"id":"msg_u0046","type":"user","time":{"created":1000460},"payload":{"text":"message 46"}},
+        {"id":"msg_a0047","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 47"}],"time":{"created":1000470,"completed":1000475}},
+        {"id":"msg_u0048","type":"user","time":{"created":1000480},"text":"message 48"},
+        {"id":"msg_a0049","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 49"}],"time":{"created":1000490,"completed":1000495}},
+        {"id":"msg_u0050","type":"user","time":{"created":1000500},"payload":{"text":"message 50"}},
+        {"id":"msg_a0051","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 51"}],"time":{"created":1000510,"completed":1000515}},
+        {"id":"msg_u0052","type":"user","time":{"created":1000520},"text":"message 52"},
+        {"id":"msg_a0053","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 53"}],"time":{"created":1000530,"completed":1000535}},
+        {"id":"msg_u0054","type":"user","time":{"created":1000540},"payload":{"text":"message 54"}},
+        {"id":"msg_a0055","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 55"}],"time":{"created":1000550,"completed":1000555}},
+        {"id":"msg_u0056","type":"user","time":{"created":1000560},"text":"message 56"},
+        {"id":"msg_a0057","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 57"}],"time":{"created":1000570,"completed":1000575}},
+        {"id":"msg_u0058","type":"user","time":{"created":1000580},"payload":{"text":"message 58"}},
+        {"id":"msg_a0059","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 59"}],"time":{"created":1000590,"completed":1000595}},
+        {"id":"msg_u0060","type":"user","time":{"created":1000600},"text":"message 60"},
+        {"id":"msg_a0061","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 61"}],"time":{"created":1000610,"completed":1000615}},
+        {"id":"msg_u0062","type":"user","time":{"created":1000620},"payload":{"text":"message 62"}},
+        {"id":"msg_a0063","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 63"}],"time":{"created":1000630,"completed":1000635}},
+        {"id":"msg_u0064","type":"user","time":{"created":1000640},"text":"message 64"},
+        {"id":"msg_a0065","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 65"}],"time":{"created":1000650,"completed":1000655}},
+        {"id":"msg_u0066","type":"user","time":{"created":1000660},"payload":{"text":"message 66"}},
+        {"id":"msg_a0067","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 67"}],"time":{"created":1000670,"completed":1000675}},
+        {"id":"msg_u0068","type":"user","time":{"created":1000680},"text":"message 68"},
+        {"id":"msg_a0069","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 69"}],"time":{"created":1000690,"completed":1000695}},
+        {"id":"msg_u0070","type":"user","time":{"created":1000700},"payload":{"text":"message 70"}},
+        {"id":"msg_a0071","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 71"}],"time":{"created":1000710,"completed":1000715}},
+        {"id":"msg_u0072","type":"user","time":{"created":1000720},"text":"message 72"},
+        {"id":"msg_a0073","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 73"}],"time":{"created":1000730,"completed":1000735}},
+        {"id":"msg_u0074","type":"user","time":{"created":1000740},"payload":{"text":"message 74"}},
+        {"id":"msg_a0075","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 75"}],"time":{"created":1000750,"completed":1000755}},
+        {"id":"msg_u0076","type":"user","time":{"created":1000760},"text":"message 76"},
+        {"id":"msg_a0077","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 77"}],"time":{"created":1000770,"completed":1000775}},
+        {"id":"msg_u0078","type":"user","time":{"created":1000780},"payload":{"text":"message 78"}},
+        {"id":"msg_a0079","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 79"}],"time":{"created":1000790,"completed":1000795}},
+        {"id":"msg_u0080","type":"user","time":{"created":1000800},"text":"message 80"},
+        {"id":"msg_a0081","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 81"}],"time":{"created":1000810,"completed":1000815}},
+        {"id":"msg_u0082","type":"user","time":{"created":1000820},"payload":{"text":"message 82"}},
+        {"id":"msg_a0083","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 83"}],"time":{"created":1000830,"completed":1000835}},
+        {"id":"msg_u0084","type":"user","time":{"created":1000840},"text":"message 84"},
+        {"id":"msg_a0085","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 85"}],"time":{"created":1000850,"completed":1000855}},
+        {"id":"msg_u0086","type":"user","time":{"created":1000860},"payload":{"text":"message 86"}},
+        {"id":"msg_a0087","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 87"}],"time":{"created":1000870,"completed":1000875}},
+        {"id":"msg_u0088","type":"user","time":{"created":1000880},"text":"message 88"},
+        {"id":"msg_a0089","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 89"}],"time":{"created":1000890,"completed":1000895}},
+        {"id":"msg_u0090","type":"user","time":{"created":1000900},"payload":{"text":"message 90"}},
+        {"id":"msg_a0091","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 91"}],"time":{"created":1000910,"completed":1000915}},
+        {"id":"msg_u0092","type":"user","time":{"created":1000920},"text":"message 92"},
+        {"id":"msg_a0093","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 93"}],"time":{"created":1000930,"completed":1000935}},
+        {"id":"msg_u0094","type":"user","time":{"created":1000940},"payload":{"text":"message 94"}},
+        {"id":"msg_a0095","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 95"}],"time":{"created":1000950,"completed":1000955}},
+        {"id":"msg_u0096","type":"user","time":{"created":1000960},"text":"message 96"},
+        {"id":"msg_a0097","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 97"}],"time":{"created":1000970,"completed":1000975}},
+        {"id":"msg_u0098","type":"user","time":{"created":1000980},"payload":{"text":"message 98"}},
+        {"id":"msg_a0099","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 99"}],"time":{"created":1000990,"completed":1000995}},
+        {"id":"msg_u0100","type":"user","time":{"created":1001000},"text":"message 100"},
+        {"id":"msg_a0101","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 101"}],"time":{"created":1001010,"completed":1001015}},
+        {"id":"msg_u0102","type":"user","time":{"created":1001020},"payload":{"text":"message 102"}},
+        {"id":"msg_a0103","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 103"}],"time":{"created":1001030,"completed":1001035}},
+        {"id":"msg_u0104","type":"user","time":{"created":1001040},"text":"message 104"}
+      ],
+      "windowHash": "08c43d3f34a914350504e2715c61e491",
+      "boundaries": [
+        {
+          "end": 100,
+          "hash": "073baaa42e5abe1f112d61cc5566a2ce"
+        },
+        {
+          "end": 101,
+          "hash": "1ed23effe7f3531e1c889baee9effd7c"
+        },
+        {
+          "end": 102,
+          "hash": "176170fe21ebd4b705feed478cd64627"
+        },
+        {
+          "end": 103,
+          "hash": "01a11920d530205517dd276571a1b32a"
+        },
+        {
+          "end": 104,
+          "hash": "094310409f840be5053980ad4d86e910"
+        }
+      ],
+      "deltas": [
+        {
+          "after": "073baaa42e5abe1f112d61cc5566a2ce",
+          "limit": 3,
+          "expected": {
+            "changed": true,
+            "hash": "08c43d3f34a914350504e2715c61e491",
+            "reset": false,
+            "messages": [
+              {
+                "role": "user",
+                "text": "message 100",
+                "time": 1001000
+              },
+              {
+                "role": "assistant",
+                "text": "answer 101",
+                "time": 1001010,
+                "agent": "general"
+              },
+              {
+                "role": "user",
+                "text": "message 102",
+                "time": 1001020
+              },
+              {
+                "role": "assistant",
+                "text": "answer 103",
+                "time": 1001030,
+                "agent": "general"
+              },
+              {
+                "role": "user",
+                "text": "message 104",
+                "time": 1001040
+              }
+            ]
+          },
+          "truncated": false
+        },
+        {
+          "after": "01a11920d530205517dd276571a1b32a",
+          "limit": 2,
+          "expected": {
+            "changed": true,
+            "hash": "08c43d3f34a914350504e2715c61e491",
+            "reset": false,
+            "messages": [
+              {
+                "role": "assistant",
+                "text": "answer 103",
+                "time": 1001030,
+                "agent": "general"
+              },
+              {
+                "role": "user",
+                "text": "message 104",
+                "time": 1001040
+              }
+            ]
+          },
+          "truncated": false
+        },
+        {
+          "after": "08c43d3f34a914350504e2715c61e491",
+          "limit": 3,
+          "expected": {
+            "changed": false,
+            "hash": "08c43d3f34a914350504e2715c61e491",
+            "messages": []
+          },
+          "truncated": false
+        },
+        {
+          "after": "unknown-hash",
+          "limit": 3,
+          "expected": {
+            "changed": true,
+            "hash": "08c43d3f34a914350504e2715c61e491",
+            "reset": true,
+            "messages": [
+              {
+                "role": "user",
+                "text": "message 102",
+                "time": 1001020
+              },
+              {
+                "role": "assistant",
+                "text": "answer 103",
+                "time": 1001030,
+                "agent": "general"
+              },
+              {
+                "role": "user",
+                "text": "message 104",
+                "time": 1001040
+              }
+            ]
+          },
+          "truncated": false
+        }
+      ],
+      "truncated": false
+    },
+    {
+      "name": "truncated_lookback",
+      "raw": [
+        {"id":"msg_u0000","type":"user","time":{"created":2000000},"text":"message 0"},
+        {"id":"msg_a0001","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 1"}],"time":{"created":2000010,"completed":2000015}},
+        {"id":"msg_u0002","type":"user","time":{"created":2000020},"payload":{"text":"message 2"}},
+        {"id":"msg_a0003","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 3"}],"time":{"created":2000030,"completed":2000035}},
+        {"id":"msg_u0004","type":"user","time":{"created":2000040},"text":"message 4"},
+        {"id":"msg_a0005","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 5"}],"time":{"created":2000050,"completed":2000055}},
+        {"id":"msg_u0006","type":"user","time":{"created":2000060},"payload":{"text":"message 6"}},
+        {"id":"msg_a0007","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 7"}],"time":{"created":2000070,"completed":2000075}},
+        {"id":"msg_u0008","type":"user","time":{"created":2000080},"text":"message 8"},
+        {"id":"msg_a0009","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 9"}],"time":{"created":2000090,"completed":2000095}},
+        {"id":"msg_u0010","type":"user","time":{"created":2000100},"payload":{"text":"message 10"}},
+        {"id":"msg_a0011","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 11"}],"time":{"created":2000110,"completed":2000115}},
+        {"id":"msg_u0012","type":"user","time":{"created":2000120},"text":"message 12"},
+        {"id":"msg_a0013","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 13"}],"time":{"created":2000130,"completed":2000135}},
+        {"id":"msg_u0014","type":"user","time":{"created":2000140},"payload":{"text":"message 14"}},
+        {"id":"msg_a0015","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 15"}],"time":{"created":2000150,"completed":2000155}},
+        {"id":"msg_u0016","type":"user","time":{"created":2000160},"text":"message 16"},
+        {"id":"msg_a0017","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 17"}],"time":{"created":2000170,"completed":2000175}},
+        {"id":"msg_u0018","type":"user","time":{"created":2000180},"payload":{"text":"message 18"}},
+        {"id":"msg_a0019","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 19"}],"time":{"created":2000190,"completed":2000195}},
+        {"id":"msg_u0020","type":"user","time":{"created":2000200},"text":"message 20"},
+        {"id":"msg_a0021","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 21"}],"time":{"created":2000210,"completed":2000215}},
+        {"id":"msg_u0022","type":"user","time":{"created":2000220},"payload":{"text":"message 22"}},
+        {"id":"msg_a0023","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 23"}],"time":{"created":2000230,"completed":2000235}},
+        {"id":"msg_u0024","type":"user","time":{"created":2000240},"text":"message 24"},
+        {"id":"msg_a0025","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 25"}],"time":{"created":2000250,"completed":2000255}},
+        {"id":"msg_u0026","type":"user","time":{"created":2000260},"payload":{"text":"message 26"}},
+        {"id":"msg_a0027","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 27"}],"time":{"created":2000270,"completed":2000275}},
+        {"id":"msg_u0028","type":"user","time":{"created":2000280},"text":"message 28"},
+        {"id":"msg_a0029","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 29"}],"time":{"created":2000290,"completed":2000295}},
+        {"id":"msg_u0030","type":"user","time":{"created":2000300},"payload":{"text":"message 30"}},
+        {"id":"msg_a0031","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 31"}],"time":{"created":2000310,"completed":2000315}},
+        {"id":"msg_u0032","type":"user","time":{"created":2000320},"text":"message 32"},
+        {"id":"msg_a0033","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 33"}],"time":{"created":2000330,"completed":2000335}},
+        {"id":"msg_u0034","type":"user","time":{"created":2000340},"payload":{"text":"message 34"}},
+        {"id":"msg_a0035","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 35"}],"time":{"created":2000350,"completed":2000355}},
+        {"id":"msg_u0036","type":"user","time":{"created":2000360},"text":"message 36"},
+        {"id":"msg_a0037","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 37"}],"time":{"created":2000370,"completed":2000375}},
+        {"id":"msg_u0038","type":"user","time":{"created":2000380},"payload":{"text":"message 38"}},
+        {"id":"msg_a0039","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 39"}],"time":{"created":2000390,"completed":2000395}},
+        {"id":"msg_u0040","type":"user","time":{"created":2000400},"text":"message 40"},
+        {"id":"msg_a0041","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 41"}],"time":{"created":2000410,"completed":2000415}},
+        {"id":"msg_u0042","type":"user","time":{"created":2000420},"payload":{"text":"message 42"}},
+        {"id":"msg_a0043","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 43"}],"time":{"created":2000430,"completed":2000435}},
+        {"id":"msg_u0044","type":"user","time":{"created":2000440},"text":"message 44"},
+        {"id":"msg_a0045","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 45"}],"time":{"created":2000450,"completed":2000455}},
+        {"id":"msg_u0046","type":"user","time":{"created":2000460},"payload":{"text":"message 46"}},
+        {"id":"msg_a0047","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 47"}],"time":{"created":2000470,"completed":2000475}},
+        {"id":"msg_u0048","type":"user","time":{"created":2000480},"text":"message 48"},
+        {"id":"msg_a0049","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 49"}],"time":{"created":2000490,"completed":2000495}},
+        {"id":"msg_u0050","type":"user","time":{"created":2000500},"payload":{"text":"message 50"}},
+        {"id":"msg_a0051","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 51"}],"time":{"created":2000510,"completed":2000515}},
+        {"id":"msg_u0052","type":"user","time":{"created":2000520},"text":"message 52"},
+        {"id":"msg_a0053","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 53"}],"time":{"created":2000530,"completed":2000535}},
+        {"id":"msg_u0054","type":"user","time":{"created":2000540},"payload":{"text":"message 54"}},
+        {"id":"msg_a0055","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 55"}],"time":{"created":2000550,"completed":2000555}},
+        {"id":"msg_u0056","type":"user","time":{"created":2000560},"text":"message 56"},
+        {"id":"msg_a0057","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 57"}],"time":{"created":2000570,"completed":2000575}},
+        {"id":"msg_u0058","type":"user","time":{"created":2000580},"payload":{"text":"message 58"}},
+        {"id":"msg_a0059","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 59"}],"time":{"created":2000590,"completed":2000595}},
+        {"id":"msg_u0060","type":"user","time":{"created":2000600},"text":"message 60"},
+        {"id":"msg_a0061","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 61"}],"time":{"created":2000610,"completed":2000615}},
+        {"id":"msg_u0062","type":"user","time":{"created":2000620},"payload":{"text":"message 62"}},
+        {"id":"msg_a0063","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 63"}],"time":{"created":2000630,"completed":2000635}},
+        {"id":"msg_u0064","type":"user","time":{"created":2000640},"text":"message 64"},
+        {"id":"msg_a0065","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 65"}],"time":{"created":2000650,"completed":2000655}},
+        {"id":"msg_u0066","type":"user","time":{"created":2000660},"payload":{"text":"message 66"}},
+        {"id":"msg_a0067","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 67"}],"time":{"created":2000670,"completed":2000675}},
+        {"id":"msg_u0068","type":"user","time":{"created":2000680},"text":"message 68"},
+        {"id":"msg_a0069","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 69"}],"time":{"created":2000690,"completed":2000695}},
+        {"id":"msg_u0070","type":"user","time":{"created":2000700},"payload":{"text":"message 70"}},
+        {"id":"msg_a0071","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 71"}],"time":{"created":2000710,"completed":2000715}},
+        {"id":"msg_u0072","type":"user","time":{"created":2000720},"text":"message 72"},
+        {"id":"msg_a0073","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 73"}],"time":{"created":2000730,"completed":2000735}},
+        {"id":"msg_u0074","type":"user","time":{"created":2000740},"payload":{"text":"message 74"}},
+        {"id":"msg_a0075","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 75"}],"time":{"created":2000750,"completed":2000755}},
+        {"id":"msg_u0076","type":"user","time":{"created":2000760},"text":"message 76"},
+        {"id":"msg_a0077","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 77"}],"time":{"created":2000770,"completed":2000775}},
+        {"id":"msg_u0078","type":"user","time":{"created":2000780},"payload":{"text":"message 78"}},
+        {"id":"msg_a0079","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 79"}],"time":{"created":2000790,"completed":2000795}},
+        {"id":"msg_u0080","type":"user","time":{"created":2000800},"text":"message 80"},
+        {"id":"msg_a0081","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 81"}],"time":{"created":2000810,"completed":2000815}},
+        {"id":"msg_u0082","type":"user","time":{"created":2000820},"payload":{"text":"message 82"}},
+        {"id":"msg_a0083","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 83"}],"time":{"created":2000830,"completed":2000835}},
+        {"id":"msg_u0084","type":"user","time":{"created":2000840},"text":"message 84"},
+        {"id":"msg_a0085","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 85"}],"time":{"created":2000850,"completed":2000855}},
+        {"id":"msg_u0086","type":"user","time":{"created":2000860},"payload":{"text":"message 86"}},
+        {"id":"msg_a0087","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 87"}],"time":{"created":2000870,"completed":2000875}},
+        {"id":"msg_u0088","type":"user","time":{"created":2000880},"text":"message 88"},
+        {"id":"msg_a0089","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 89"}],"time":{"created":2000890,"completed":2000895}},
+        {"id":"msg_u0090","type":"user","time":{"created":2000900},"payload":{"text":"message 90"}},
+        {"id":"msg_a0091","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 91"}],"time":{"created":2000910,"completed":2000915}},
+        {"id":"msg_u0092","type":"user","time":{"created":2000920},"text":"message 92"},
+        {"id":"msg_a0093","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 93"}],"time":{"created":2000930,"completed":2000935}},
+        {"id":"msg_u0094","type":"user","time":{"created":2000940},"payload":{"text":"message 94"}},
+        {"id":"msg_a0095","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 95"}],"time":{"created":2000950,"completed":2000955}},
+        {"id":"msg_u0096","type":"user","time":{"created":2000960},"text":"message 96"},
+        {"id":"msg_a0097","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 97"}],"time":{"created":2000970,"completed":2000975}},
+        {"id":"msg_u0098","type":"user","time":{"created":2000980},"payload":{"text":"message 98"}},
+        {"id":"msg_a0099","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 99"}],"time":{"created":2000990,"completed":2000995}},
+        {"id":"msg_u0100","type":"user","time":{"created":2001000},"text":"message 100"},
+        {"id":"msg_a0101","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 101"}],"time":{"created":2001010,"completed":2001015}},
+        {"id":"msg_u0102","type":"user","time":{"created":2001020},"payload":{"text":"message 102"}},
+        {"id":"msg_a0103","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 103"}],"time":{"created":2001030,"completed":2001035}},
+        {"id":"msg_u0104","type":"user","time":{"created":2001040},"text":"message 104"},
+        {"id":"msg_a0105","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 105"}],"time":{"created":2001050,"completed":2001055}},
+        {"id":"msg_u0106","type":"user","time":{"created":2001060},"payload":{"text":"message 106"}},
+        {"id":"msg_a0107","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 107"}],"time":{"created":2001070,"completed":2001075}},
+        {"id":"msg_u0108","type":"user","time":{"created":2001080},"text":"message 108"},
+        {"id":"msg_a0109","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 109"}],"time":{"created":2001090,"completed":2001095}},
+        {"id":"msg_u0110","type":"user","time":{"created":2001100},"payload":{"text":"message 110"}},
+        {"id":"msg_a0111","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 111"}],"time":{"created":2001110,"completed":2001115}},
+        {"id":"msg_u0112","type":"user","time":{"created":2001120},"text":"message 112"},
+        {"id":"msg_a0113","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 113"}],"time":{"created":2001130,"completed":2001135}},
+        {"id":"msg_u0114","type":"user","time":{"created":2001140},"payload":{"text":"message 114"}},
+        {"id":"msg_a0115","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 115"}],"time":{"created":2001150,"completed":2001155}},
+        {"id":"msg_u0116","type":"user","time":{"created":2001160},"text":"message 116"},
+        {"id":"msg_a0117","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 117"}],"time":{"created":2001170,"completed":2001175}},
+        {"id":"msg_u0118","type":"user","time":{"created":2001180},"payload":{"text":"message 118"}},
+        {"id":"msg_a0119","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 119"}],"time":{"created":2001190,"completed":2001195}},
+        {"id":"msg_u0120","type":"user","time":{"created":2001200},"text":"message 120"},
+        {"id":"msg_a0121","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 121"}],"time":{"created":2001210,"completed":2001215}},
+        {"id":"msg_u0122","type":"user","time":{"created":2001220},"payload":{"text":"message 122"}},
+        {"id":"msg_a0123","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 123"}],"time":{"created":2001230,"completed":2001235}},
+        {"id":"msg_u0124","type":"user","time":{"created":2001240},"text":"message 124"},
+        {"id":"msg_a0125","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 125"}],"time":{"created":2001250,"completed":2001255}},
+        {"id":"msg_u0126","type":"user","time":{"created":2001260},"payload":{"text":"message 126"}},
+        {"id":"msg_a0127","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 127"}],"time":{"created":2001270,"completed":2001275}},
+        {"id":"msg_u0128","type":"user","time":{"created":2001280},"text":"message 128"},
+        {"id":"msg_a0129","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 129"}],"time":{"created":2001290,"completed":2001295}},
+        {"id":"msg_u0130","type":"user","time":{"created":2001300},"payload":{"text":"message 130"}},
+        {"id":"msg_a0131","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 131"}],"time":{"created":2001310,"completed":2001315}},
+        {"id":"msg_u0132","type":"user","time":{"created":2001320},"text":"message 132"},
+        {"id":"msg_a0133","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 133"}],"time":{"created":2001330,"completed":2001335}},
+        {"id":"msg_u0134","type":"user","time":{"created":2001340},"payload":{"text":"message 134"}},
+        {"id":"msg_a0135","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 135"}],"time":{"created":2001350,"completed":2001355}},
+        {"id":"msg_u0136","type":"user","time":{"created":2001360},"text":"message 136"},
+        {"id":"msg_a0137","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 137"}],"time":{"created":2001370,"completed":2001375}},
+        {"id":"msg_u0138","type":"user","time":{"created":2001380},"payload":{"text":"message 138"}},
+        {"id":"msg_a0139","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 139"}],"time":{"created":2001390,"completed":2001395}},
+        {"id":"msg_u0140","type":"user","time":{"created":2001400},"text":"message 140"},
+        {"id":"msg_a0141","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 141"}],"time":{"created":2001410,"completed":2001415}},
+        {"id":"msg_u0142","type":"user","time":{"created":2001420},"payload":{"text":"message 142"}},
+        {"id":"msg_a0143","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 143"}],"time":{"created":2001430,"completed":2001435}},
+        {"id":"msg_u0144","type":"user","time":{"created":2001440},"text":"message 144"},
+        {"id":"msg_a0145","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 145"}],"time":{"created":2001450,"completed":2001455}},
+        {"id":"msg_u0146","type":"user","time":{"created":2001460},"payload":{"text":"message 146"}},
+        {"id":"msg_a0147","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 147"}],"time":{"created":2001470,"completed":2001475}},
+        {"id":"msg_u0148","type":"user","time":{"created":2001480},"text":"message 148"},
+        {"id":"msg_a0149","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 149"}],"time":{"created":2001490,"completed":2001495}},
+        {"id":"msg_u0150","type":"user","time":{"created":2001500},"payload":{"text":"message 150"}},
+        {"id":"msg_a0151","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 151"}],"time":{"created":2001510,"completed":2001515}},
+        {"id":"msg_u0152","type":"user","time":{"created":2001520},"text":"message 152"},
+        {"id":"msg_a0153","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 153"}],"time":{"created":2001530,"completed":2001535}},
+        {"id":"msg_u0154","type":"user","time":{"created":2001540},"payload":{"text":"message 154"}},
+        {"id":"msg_a0155","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 155"}],"time":{"created":2001550,"completed":2001555}},
+        {"id":"msg_u0156","type":"user","time":{"created":2001560},"text":"message 156"},
+        {"id":"msg_a0157","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 157"}],"time":{"created":2001570,"completed":2001575}},
+        {"id":"msg_u0158","type":"user","time":{"created":2001580},"payload":{"text":"message 158"}},
+        {"id":"msg_a0159","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 159"}],"time":{"created":2001590,"completed":2001595}},
+        {"id":"msg_u0160","type":"user","time":{"created":2001600},"text":"message 160"},
+        {"id":"msg_a0161","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 161"}],"time":{"created":2001610,"completed":2001615}},
+        {"id":"msg_u0162","type":"user","time":{"created":2001620},"payload":{"text":"message 162"}},
+        {"id":"msg_a0163","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 163"}],"time":{"created":2001630,"completed":2001635}},
+        {"id":"msg_u0164","type":"user","time":{"created":2001640},"text":"message 164"},
+        {"id":"msg_a0165","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 165"}],"time":{"created":2001650,"completed":2001655}},
+        {"id":"msg_u0166","type":"user","time":{"created":2001660},"payload":{"text":"message 166"}},
+        {"id":"msg_a0167","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 167"}],"time":{"created":2001670,"completed":2001675}},
+        {"id":"msg_u0168","type":"user","time":{"created":2001680},"text":"message 168"},
+        {"id":"msg_a0169","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 169"}],"time":{"created":2001690,"completed":2001695}},
+        {"id":"msg_u0170","type":"user","time":{"created":2001700},"payload":{"text":"message 170"}},
+        {"id":"msg_a0171","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 171"}],"time":{"created":2001710,"completed":2001715}},
+        {"id":"msg_u0172","type":"user","time":{"created":2001720},"text":"message 172"},
+        {"id":"msg_a0173","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 173"}],"time":{"created":2001730,"completed":2001735}},
+        {"id":"msg_u0174","type":"user","time":{"created":2001740},"payload":{"text":"message 174"}},
+        {"id":"msg_a0175","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 175"}],"time":{"created":2001750,"completed":2001755}},
+        {"id":"msg_u0176","type":"user","time":{"created":2001760},"text":"message 176"},
+        {"id":"msg_a0177","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 177"}],"time":{"created":2001770,"completed":2001775}},
+        {"id":"msg_u0178","type":"user","time":{"created":2001780},"payload":{"text":"message 178"}},
+        {"id":"msg_a0179","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 179"}],"time":{"created":2001790,"completed":2001795}},
+        {"id":"msg_u0180","type":"user","time":{"created":2001800},"text":"message 180"},
+        {"id":"msg_a0181","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 181"}],"time":{"created":2001810,"completed":2001815}},
+        {"id":"msg_u0182","type":"user","time":{"created":2001820},"payload":{"text":"message 182"}},
+        {"id":"msg_a0183","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 183"}],"time":{"created":2001830,"completed":2001835}},
+        {"id":"msg_u0184","type":"user","time":{"created":2001840},"text":"message 184"},
+        {"id":"msg_a0185","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 185"}],"time":{"created":2001850,"completed":2001855}},
+        {"id":"msg_u0186","type":"user","time":{"created":2001860},"payload":{"text":"message 186"}},
+        {"id":"msg_a0187","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 187"}],"time":{"created":2001870,"completed":2001875}},
+        {"id":"msg_u0188","type":"user","time":{"created":2001880},"text":"message 188"},
+        {"id":"msg_a0189","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 189"}],"time":{"created":2001890,"completed":2001895}},
+        {"id":"msg_u0190","type":"user","time":{"created":2001900},"payload":{"text":"message 190"}},
+        {"id":"msg_a0191","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 191"}],"time":{"created":2001910,"completed":2001915}},
+        {"id":"msg_u0192","type":"user","time":{"created":2001920},"text":"message 192"},
+        {"id":"msg_a0193","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 193"}],"time":{"created":2001930,"completed":2001935}},
+        {"id":"msg_u0194","type":"user","time":{"created":2001940},"payload":{"text":"message 194"}},
+        {"id":"msg_a0195","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 195"}],"time":{"created":2001950,"completed":2001955}},
+        {"id":"msg_u0196","type":"user","time":{"created":2001960},"text":"message 196"},
+        {"id":"msg_a0197","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 197"}],"time":{"created":2001970,"completed":2001975}},
+        {"id":"msg_u0198","type":"user","time":{"created":2001980},"payload":{"text":"message 198"}},
+        {"id":"msg_a0199","type":"assistant","agent":"general","content":[{"type":"text","text":"answer 199"}],"time":{"created":2001990,"completed":2001995}}
+      ],
+      "windowHash": "1a26467019c31c4809af98d8743bdcc5",
+      "boundaries": [
+        {
+          "end": 100,
+          "hash": "0ffa37e19c426abb070b92615959147a",
+          "match": true
+        },
+        {
+          "end": 150,
+          "hash": "0b1ad80d1e4db9691cfb0f605935ea87",
+          "match": true
+        },
+        {
+          "end": 99,
+          "hash": "0f6c94c6fbf0e3e002e6e8170115cbaa",
+          "match": false
+        },
+        {
+          "end": 50,
+          "hash": "17d2c7423b23fcf4018c37b1317d9959",
+          "match": false
+        }
+      ],
+      "deltas": [
+        {
+          "after": "0b1ad80d1e4db9691cfb0f605935ea87",
+          "limit": 0,
+          "truncated": true,
+          "expected": {
+            "changed": true,
+            "hash": "1a26467019c31c4809af98d8743bdcc5",
+            "reset": false,
+            "messages": []
+          }
+        },
+        {
+          "after": "0ffa37e19c426abb070b92615959147a",
+          "limit": 0,
+          "truncated": true,
+          "expected": {
+            "changed": true,
+            "hash": "1a26467019c31c4809af98d8743bdcc5",
+            "reset": false,
+            "messages": []
+          }
+        },
+        {
+          "after": "0f6c94c6fbf0e3e002e6e8170115cbaa",
+          "limit": 2,
+          "truncated": true,
+          "expected": {
+            "changed": true,
+            "hash": "1a26467019c31c4809af98d8743bdcc5",
+            "reset": true,
+            "messages": [
+              {
+                "role": "user",
+                "text": "message 198",
+                "time": 2001980
+              },
+              {
+                "role": "assistant",
+                "text": "answer 199",
+                "time": 2001990,
+                "agent": "general"
+              }
+            ]
+          }
+        },
+        {
+          "after": "17d2c7423b23fcf4018c37b1317d9959",
+          "limit": 2,
+          "truncated": true,
+          "expected": {
+            "changed": true,
+            "hash": "1a26467019c31c4809af98d8743bdcc5",
+            "reset": true,
+            "messages": [
+              {
+                "role": "user",
+                "text": "message 198",
+                "time": 2001980
+              },
+              {
+                "role": "assistant",
+                "text": "answer 199",
+                "time": 2001990,
+                "agent": "general"
+              }
+            ]
+          }
+        },
+        {
+          "after": "1a26467019c31c4809af98d8743bdcc5",
+          "limit": 2,
+          "truncated": true,
+          "expected": {
+            "changed": false,
+            "hash": "1a26467019c31c4809af98d8743bdcc5",
+            "messages": []
+          }
+        }
+      ],
+      "truncated": true
+    },
+    {
+      "name": "reset_drops_leading_assistant_fragment",
+      "raw": [
+        {"id":"msg_a0000","type":"assistant","agent":"general","content":[{"type":"text","text":"tail of an older answer"}],"time":{"created":3000,"completed":3010}},
+        {"id":"msg_u0001","type":"user","time":{"created":3100},"text":"Question"},
+        {"id":"msg_a0002","type":"assistant","agent":"general","content":[{"type":"text","text":"Full answer"}],"time":{"created":3200,"completed":3250}}
+      ],
+      "windowHash": "0ebabe310de3ff3c1af4f5099f7ab6d0",
+      "boundaries": [],
+      "deltas": [
+        {
+          "after": "unknown-hash",
+          "limit": 3,
+          "truncated": true,
+          "expected": {
+            "changed": true,
+            "hash": "0ebabe310de3ff3c1af4f5099f7ab6d0",
+            "reset": true,
+            "messages": [
+              {
+                "role": "user",
+                "text": "Question",
+                "time": 3100
+              },
+              {
+                "role": "assistant",
+                "text": "Full answer",
+                "time": 3200,
+                "agent": "general"
+              }
+            ]
+          }
+        }
+      ],
+      "truncated": false
+    },
+    {
+      "name": "in_place_assistant_update",
+      "truncated": false,
+      "raw": [
+        {"id":"msg_u0000","type":"user","text":"Question","time":{"created":3900}},
+        {"id":"msg_a0001","type":"assistant","agent":"general","content":[{"type":"text","text":"Part done"}],"time":{"created":4000,"streamed":4050,"completed":4100}}
+      ],
+      "windowHash": "03c78f860fea62350585e29e8b355463",
+      "previous": {
+        "raw": [
+          {"id":"msg_u0000","type":"user","text":"Question","time":{"created":3900}},
+          {"id":"msg_a0001","type":"assistant","agent":"general","content":[{"type":"text","text":"Part"}],"time":{"created":4000,"streamed":4050,"completed":null}}
+        ],
+        "windowHash": "02145808096b046f03d2ab2084b5f69d"
+      },
+      "boundaries": [],
+      "deltas": [
+        {
+          "after": "02145808096b046f03d2ab2084b5f69d",
+          "limit": 2,
+          "truncated": false,
+          "expected": {
+            "changed": true,
+            "hash": "03c78f860fea62350585e29e8b355463",
+            "reset": true,
+            "messages": [
+              {
+                "role": "user",
+                "text": "Question",
+                "time": 3900
+              },
+              {
+                "role": "assistant",
+                "text": "Part done",
+                "time": 4000,
+                "agent": "general"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
