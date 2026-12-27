@@ -417,4 +417,110 @@ class ChatTemplateTest {
         assertEquals(old, fromSession!!.url)
         assertEquals("Old page", fromSession.title)
     }
+
+    @Test
+    fun crowdedChatKeepsRetryRowForKeptRecording() {
+        val recorder = CarVoiceRecorder().apply {
+            start()
+            stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES))
+            failed("network", keepForRetry = true)
+        }
+        var retried = 0
+        val template = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = (1..12).map { Message("user", "turn $it", it * 1000L) },
+            error = "network",
+            status = ConnectionStatus(BridgeStatus.OFFLINE, VpnStatus.OFFLINE),
+            activity = ActivityState.Running(ToolActivity("shell", "Shell", "running", "ls")),
+            hasMoreOlder = true,
+            pageTitle = "Plan",
+            modelLabel = "GLM-5.3 Fast · high",
+            voice = recorder.state,
+            onVoice = { retried++ },
+        )
+
+        val list = template.singleList!!
+        val items = list.items
+        assertTrue(items.size <= CHAT_MAX_ITEMS)
+        assertTrue(items.any { it is ConversationItem })
+        val retryIndex = items.indexOfFirst {
+            it is Row && it.title.toString() == VOICE_RETRY_TITLE
+        }
+        assertTrue(retryIndex >= 0)
+        list.select(retryIndex)
+        assertEquals(1, retried)
+    }
+
+    @Test
+    fun voiceErrorRowDiscardsKeptRecording() {
+        val recorder = CarVoiceRecorder().apply {
+            start()
+            stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES))
+            failed("network", keepForRetry = true)
+        }
+        var discarded = 0
+        val template = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = recorder.state,
+            onDiscardVoice = { discarded++ },
+        )
+
+        val list = template.singleList!!
+        val items = list.items
+        val errorIndex = items.indexOfFirst {
+            it is Row &&
+                it.title.toString() == "network" &&
+                it.texts.singleOrNull()?.toString() == VOICE_DISCARD_TITLE
+        }
+        assertTrue(errorIndex >= 0)
+        list.select(errorIndex)
+        assertEquals(1, discarded)
+    }
+
+    @Test
+    fun voiceRowShowsIdleRecordingTranscribingAndRetryStates() {
+        val idle = buildChatTemplate("s1", "Run", listOf(Message("user", "Hi")))
+        val idleRows = idle.singleList!!.items.filterIsInstance<Row>()
+        assertTrue(idleRows.any { it.title.toString() == VOICE_RECORD_TITLE })
+
+        val recording = CarVoiceRecorder().apply { start() }.state
+        val recordingTemplate = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = recording,
+        )
+        val recordingRow = recordingTemplate.singleList!!.items.filterIsInstance<Row>()
+            .first { it.title.toString() == VOICE_RECORDING_TITLE }
+        assertEquals(VOICE_STOP_TITLE, recordingRow.texts.single().toString())
+
+        val transcribingRecorder = CarVoiceRecorder().apply {
+            start(); stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES))
+        }
+        val transcribingTemplate = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = transcribingRecorder.state,
+        )
+        val transcribingRow = transcribingTemplate.singleList!!.items.filterIsInstance<Row>()
+            .first { it.title.toString() == VOICE_TRANSCRIBING_TITLE }
+        assertFalse(transcribingRow.isEnabled)
+
+        val retryRecorder = CarVoiceRecorder().apply {
+            start(); stop(ByteArray(CarVoiceRecorder.MIN_AUDIO_BYTES)); failed("network", keepForRetry = true)
+        }
+        val retryTemplate = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = retryRecorder.state,
+        )
+        val retryRows = retryTemplate.singleList!!.items.filterIsInstance<Row>()
+        assertTrue(retryRows.any { it.title.toString() == VOICE_RETRY_TITLE })
+        assertTrue(retryRows.any { it.title.toString() == "network" })
+    }
 }

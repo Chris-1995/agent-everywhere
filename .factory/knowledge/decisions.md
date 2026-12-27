@@ -501,9 +501,18 @@ recognition, no cached answers.
   first, using the shared `AddExistingFlow` paging/search. Picking a row adds the session
   to the same device-local list store as the phone, closes the picker and opens the chat
   or decision screen; local removal still never deletes server sessions. Rows stay within
-  the host's six-item and text limits, with a search-to-narrow hint when the list is
-  truncated.
+  the host's six-item budget, with a search-to-narrow hint when the list is truncated;
+  long titles/previews are laid out as given (the host wraps/clips).
 
+- Phone locked-screen answer notification (#200, 2026-12-23, decision #183): the answer
+  card stays the car `MessagingStyle` helper, now `VISIBILITY_PUBLIC` so the answer text
+  shows on the lock screen, one notification id per session so a second answer updates
+  the same card, and it re-alerts on every answer (no `FLAG_ONLY_ALERT_ONCE`). `VisibleChat`
+  suppresses the card while that session's chat is resumed, and `SessionPresence` cancels
+  it when the session opens (chat or decision), so opening marks it read. The phone chat
+  no longer posts a card for answers it already shows; the foreground service (#199) and
+  the lock-screen reply service do. Replying from the lock screen uses the same
+  `NotificationReplyService` and shared `sendReply` as the car.
 - Car read-only chat history (#164, 2026-12-23): the car chat stays a selectable
   `ConversationItem` list for replying, but tapping the conversation or the `History`
   row opens a separate read-only `ChatHistoryScreen`/`buildChatHistoryTemplate`

@@ -153,6 +153,7 @@ class SessionsScreen(
             onSelected = flow::open,
             onDelete = { flow.requestDelete(it.id) },
             context = carContext,
+            notificationsEnabled = notificationsAllowed(carContext),
         )
     }
 }

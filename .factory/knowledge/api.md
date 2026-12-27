@@ -166,6 +166,14 @@ Existing routes:
   newer timestamp while keeping a stored title. Returns the latest `page` URL and the
   `pages` list.
 - `DELETE /sessions/<id>`; removes the session and its channel, card, turn and page files.
+- `POST /sessions/<id>/audio` (car voice upload, #166): raw 16 kHz mono signed-16-bit
+  little-endian PCM body (`Content-Type: audio/l16;rate=16000;channels=1`), WAV
+  (`audio/wav`) or multipart, capped at `AUDIO_MAX_BYTES` (16 MB). The bridge wraps and
+  splits the PCM into 60 s chunks, transcribes each chunk (OpenCode Go, 120 s timeout
+  per chunk) and then runs the joined transcript through the same turn pipeline as
+  `/say`; the response shape is identical (200 answer or 202 pending turn polled via
+  `/sessions/<id>/turn`). Query parameters are ignored. Errors: 400 empty/invalid body
+  or unsupported type, 413 oversize, 409 turn lock, 502/503/504 transcription failures.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
   entries include `agent` when opencode provides it, and any message whose text contains
@@ -272,18 +280,27 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   fetches the latest (or named) stored Lavish page, reads the artifact HTML from
   `LAVISH_STATE_FILE` (default `/mnt/oc-storage/lavish/state/state.json`, falling back
   to HTTP), and converts it with `lavish_html_to_car_page` to a conservative model:
-  `{"url","title","blocks","fallback","phone_hint"}`. Supported blocks are `text`
+  `{"url","title","blocks","rows","fallback","phone_hint"}`. `rows` are the final,
+  host-safe display rows (titles ≤80, texts ≤120, `action`/`element`/`option`,
+  `enabled`, `image`, `mic`) within the six-row `ListTemplate` budget after reserving
+  three rows for car-added status/error rows; the bridge also emits microphone/input
+  rows and `More on the phone` / phone-hint rows there. Supported blocks are `text`
   (with optional `heading`), `rows`, `radio` (options with `selected`), `buttons`
   (`items` with `enabled`), `input` (value/placeholder/multiline) and `image`
   (absolute URL + alt). Unsupported visual tags (`table`, `svg`, `canvas`, `video`,
   `audio`, `iframe`, `select`, …) are skipped and summarized in `fallback` with
   `phone_hint = "Full page on the phone"`; scripts/styles/head never render and
   long text is bounded (`CAR_PAGE_TEXT_MAX = 240`, `CAR_PAGE_HTML_LIMIT = 1000000`).
-  `POST /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
-  button|select|input|submit), "value"?}`, validates against the page, applies the
-  selected/value overlay, queues a Lavish prompt (`tag: car-interaction`, element
-  target) at `POST <lavish-origin>/api/<key>/prompts` for the
-  agent, and returns the updated model. Interactive blocks/buttons/options carry the
+  `POST /sessions/<id>/car-page` accepts `{"url"?, "inputs": {id: value},
+  "radios": {groupId: optionId}}`, overlays the car's local form values on the fresh
+  HTML before recomputing `rows`, and returns the same model (used by the refresh
+  loop so local form state and delivered rows stay in sync). `POST
+  /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
+  button|select|input|submit), "value"?, "inputs"?, "radios"?}`, validates against the
+  page, applies the local form overlay and then the selected/value overlay, queues a
+  Lavish prompt (`tag: car-interaction`, element target) at
+  `POST <lavish-origin>/api/<key>/prompts` for the agent, and returns the updated
+  model with recomputed rows. Interactive blocks/buttons/options carry the
   enclosing form/fieldset/heading as `context` and an actual CSS `selector` only when
   it identifies exactly one element in the artifact; prompts and target labels include
   the context (so repeated `name="note"` fields and `Antwort vormerken` buttons say
@@ -294,7 +311,7 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   because Lavish rejects prompt submissions without a same-origin Origin header (403).
   Unknown elements/actions/options/disabled buttons return 400; a missing page returns
   404; Lavish or fetch failure returns 502. When radio options, buttons or list items are
-  capped (`CAR_PAGE_MAX_OPTIONS = 4`, `CAR_PAGE_MAX_ROWS = 5`), the dropped items are
+  capped (`CAR_PAGE_MAX_OPTIONS = 4`, `CAR_PAGE_MAX_ROWS = 6`), the dropped items are
   named in `fallback` (`more radio options`, `more buttons`, `more list items`) so the
   car still shows the phone hint. The agent updates the artifact asynchronously; the car
   input screen shares the page state with its parent, hands the updated model back and
