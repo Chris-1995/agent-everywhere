@@ -98,6 +98,7 @@ internal class FakeBridgeServer {
     private val sessionModels = mutableMapOf<String, SharedModelRef>()
     private val toolCalls = mutableMapOf<String, List<FakeToolCall>>()
     private val modelsFixture = fixtureText("models.json")
+    private val replyFixture = JSONObject(fixtureText("reply.json"))
     private val fixtureSessions = loadFixtureSessions("session-with-pages.json").toMutableList()
     private var fixtureSessionsActive = true
     private val nextSessionId = AtomicInteger(0)
@@ -111,7 +112,7 @@ internal class FakeBridgeServer {
     @Volatile var cardGate: CountDownLatch? = null
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
-    @Volatile var answerText = loadFixtureReplyAnswer("reply.json")
+    @Volatile var answerText = replyFixture.getString("answer")
     @Volatile var streamingSay = false
     @Volatile var partialAnswer = ""
     @Volatile var finishStreamedTurn = false
@@ -151,8 +152,16 @@ internal class FakeBridgeServer {
     private fun loadFixtureSessions(name: String): List<SharedSession> =
         BridgeProtocolCodec.decodeSessions(JSONObject(fixtureText(name)))
 
-    private fun loadFixtureReplyAnswer(name: String): String =
-        JSONObject(fixtureText(name)).getString("answer")
+    private fun replyJson(text: String, answer: String, time: Long): String {
+        val reply = JSONObject(replyFixture.toString())
+        reply.put("answer", answer)
+        reply.put("time", time)
+        val user = reply.optJSONObject("user") ?: JSONObject()
+        user.put("text", text)
+        user.put("time", time)
+        reply.put("user", user)
+        return reply.toString()
+    }
 
     @Synchronized
     fun addSession(session: FakeSession): FakeBridgeServer {
@@ -594,13 +603,7 @@ internal class FakeBridgeServer {
             return 202 to pendingTurnJson(turn)
         }
         appendTurnMessages(sessionId, text, answer, time)
-        return 200 to BridgeProtocolCodec.encodeReply(
-            SharedReply(
-                answer = answer,
-                user = SharedMessage("user", text, time),
-                time = time,
-            ),
-        ).toString()
+        return 200 to replyJson(text, answer, time)
     }
 
     private fun turn(sessionId: String, query: String): Pair<Int, String> {
@@ -617,12 +620,7 @@ internal class FakeBridgeServer {
                 appendTurnMessages(sessionId, turn.text, turn.answer, turn.time)
             }
         }
-        val reply = SharedReply(
-            answer = turn.answer,
-            user = SharedMessage("user", turn.text, turn.time),
-            time = turn.time,
-        )
-        return 200 to BridgeProtocolCodec.encodeReply(reply).put("accepted", true).toString()
+        return 200 to replyJson(turn.text, turn.answer, turn.time)
     }
 
     private fun pendingTurnJson(turn: FakeTurn): String =

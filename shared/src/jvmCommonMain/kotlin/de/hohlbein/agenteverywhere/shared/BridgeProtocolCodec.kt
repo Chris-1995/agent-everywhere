@@ -131,7 +131,7 @@ object BridgeProtocolCodec {
                 childrenRunning = item.optInt("children_running", 0),
                 childrenCount = item.optInt("children_count", 0),
             ),
-        )
+        ).copy(channel = optionalString(item, "channel"))
     }
 
     fun encodeSession(session: Session): JSONObject {
@@ -141,15 +141,16 @@ object BridgeProtocolCodec {
             .put("kind", session.kind.wire)
             .put("updated", session.updated)
             .put("messages", encodeMessages(session.messages))
+        session.channel?.let { item.put("channel", it) }
         session.page?.let { item.put("page", it) }
         if (session.pages.isNotEmpty()) {
             item.put("pages", encodeSessionPages(session.pages))
         }
         session.parentId?.let { item.put("parent_id", it) }
         session.agent?.let { item.put("agent", it) }
-        if (session.status.isNotEmpty()) item.put("status", session.status)
-        if (session.childrenRunning != 0) item.put("children_running", session.childrenRunning)
-        if (session.childrenCount != 0) item.put("children_count", session.childrenCount)
+        item.put("status", session.status)
+        item.put("children_running", session.childrenRunning)
+        item.put("children_count", session.childrenCount)
         return item
     }
 
@@ -288,6 +289,7 @@ object BridgeProtocolCodec {
                     id = item.optString("id"),
                     label = item.optString("label"),
                     options = decodeCarPageOptions(item.optJSONArray("options")),
+                    context = item.optString("context"),
                 )
                 "buttons" -> CarPageBlock.Buttons(
                     id = item.optString("id"),
@@ -299,6 +301,8 @@ object BridgeProtocolCodec {
                     value = item.optString("value"),
                     placeholder = item.optString("placeholder"),
                     multiline = item.optBoolean("multiline", false),
+                    context = item.optString("context"),
+                    selector = item.optString("selector"),
                 )
                 "image" -> CarPageBlock.Image(
                     id = item.optString("id"),
@@ -314,6 +318,7 @@ object BridgeProtocolCodec {
             blocks = blocks,
             fallback = jsonString(obj, "fallback"),
             phoneHint = jsonString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
+            rows = decodeCarPageRows(obj.optJSONArray("rows")),
         )
     }
 
@@ -330,19 +335,7 @@ object BridgeProtocolCodec {
                     .put("type", "rows")
                     .put("id", block.id)
                     .put("label", block.label)
-                    .put(
-                        "items",
-                        JSONArray().apply {
-                            block.items.forEach { row ->
-                                put(
-                                    JSONObject()
-                                        .put("id", row.id)
-                                        .put("title", row.title)
-                                        .put("text", row.text),
-                                )
-                            }
-                        },
-                    )
+                    .put("items", encodeCarPageRows(block.items))
                 is CarPageBlock.Radio -> JSONObject()
                     .put("type", "radio")
                     .put("id", block.id)
@@ -351,16 +344,16 @@ object BridgeProtocolCodec {
                         "options",
                         JSONArray().apply {
                             block.options.forEach { option ->
-                                put(
-                                    JSONObject()
-                                        .put("id", option.id)
-                                        .put("label", option.label)
-                                        .put("text", option.text)
-                                        .put("selected", option.selected),
-                                )
+                                val entry = JSONObject()
+                                    .put("id", option.id)
+                                    .put("label", option.label)
+                                    .put("text", option.text)
+                                    .put("selected", option.selected)
+                                if (option.selector.isNotEmpty()) entry.put("selector", option.selector)
+                                put(entry)
                             }
                         },
-                    )
+                    ).also { if (block.context.isNotEmpty()) it.put("context", block.context) }
                 is CarPageBlock.Buttons -> JSONObject()
                     .put("type", "buttons")
                     .put("id", block.id)
@@ -368,12 +361,13 @@ object BridgeProtocolCodec {
                         "items",
                         JSONArray().apply {
                             block.items.forEach { button ->
-                                put(
-                                    JSONObject()
-                                        .put("id", button.id)
-                                        .put("label", button.label)
-                                        .put("enabled", button.enabled),
-                                )
+                                val entry = JSONObject()
+                                    .put("id", button.id)
+                                    .put("label", button.label)
+                                    .put("enabled", button.enabled)
+                                if (button.context.isNotEmpty()) entry.put("context", button.context)
+                                if (button.selector.isNotEmpty()) entry.put("selector", button.selector)
+                                put(entry)
                             }
                         },
                     )
@@ -384,6 +378,10 @@ object BridgeProtocolCodec {
                     .put("value", block.value)
                     .put("placeholder", block.placeholder)
                     .put("multiline", block.multiline)
+                    .also {
+                        if (block.context.isNotEmpty()) it.put("context", block.context)
+                        if (block.selector.isNotEmpty()) it.put("selector", block.selector)
+                    }
                 is CarPageBlock.Image -> JSONObject()
                     .put("type", "image")
                     .put("id", block.id)
@@ -392,12 +390,14 @@ object BridgeProtocolCodec {
             }
             blocks.put(item)
         }
-        return JSONObject()
+        val obj = JSONObject()
             .put("url", page.url)
             .put("title", page.title)
             .put("blocks", blocks)
             .put("fallback", page.fallback)
             .put("phone_hint", page.phoneHint)
+        if (page.rows.isNotEmpty()) obj.put("rows", encodeCarPageRows(page.rows))
+        return obj
     }
 
     private fun decodeCarPageRows(array: JSONArray?): List<CarPageRow> =
@@ -410,7 +410,30 @@ object BridgeProtocolCodec {
                     id = item.optString("id"),
                     title = item.optString("title"),
                     text = item.optString("text"),
+                    action = item.optString("action"),
+                    element = item.optString("element"),
+                    option = item.optString("option"),
+                    enabled = item.optBoolean("enabled", true),
+                    imageUrl = item.optString("image_url"),
+                    mic = item.optBoolean("mic", false),
                 )
+            }
+        }
+
+    private fun encodeCarPageRows(rows: List<CarPageRow>): JSONArray =
+        JSONArray().apply {
+            rows.forEach { row ->
+                val obj = JSONObject()
+                    .put("id", row.id)
+                    .put("title", row.title)
+                    .put("text", row.text)
+                if (row.action.isNotEmpty()) obj.put("action", row.action)
+                if (row.element.isNotEmpty()) obj.put("element", row.element)
+                if (row.option.isNotEmpty()) obj.put("option", row.option)
+                if (!row.enabled) obj.put("enabled", row.enabled)
+                if (row.imageUrl.isNotEmpty()) obj.put("image_url", row.imageUrl)
+                if (row.mic) obj.put("mic", row.mic)
+                put(obj)
             }
         }
 
@@ -427,6 +450,7 @@ object BridgeProtocolCodec {
                     label = item.optString("label"),
                     text = item.optString("text"),
                     selected = item.optBoolean("selected", false),
+                    selector = item.optString("selector"),
                 )
             }
         }
@@ -443,6 +467,8 @@ object BridgeProtocolCodec {
                     id = id,
                     label = item.optString("label"),
                     enabled = item.optBoolean("enabled", true),
+                    context = item.optString("context"),
+                    selector = item.optString("selector"),
                 )
             }
         }
@@ -519,6 +545,7 @@ object BridgeProtocolCodec {
             ),
             time = obj.optLong("time", 0L),
             page = optionalString(obj, "page"),
+            accepted = if (obj.has("accepted")) obj.optBoolean("accepted") else null,
         )
     }
 
@@ -528,7 +555,8 @@ object BridgeProtocolCodec {
             .put("time", reply.user.time)
         reply.user.page?.let { user.put("page", it) }
         val obj = JSONObject()
-            .put("answer", reply.answer)
+        reply.accepted?.let { obj.put("accepted", it) }
+        obj.put("answer", reply.answer)
             .put("user", user)
             .put("time", reply.time)
         reply.page?.let { obj.put("page", it) }
