@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import de.hohlbein.agenteverywhere.shared.AppVersionInfo
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.FileChatListStore
@@ -43,6 +44,13 @@ fun PhoneApp(
     var openSession by remember { mutableStateOf(initialSession) }
     var treeSession by remember { mutableStateOf<Session?>(null) }
     var treeCall by remember { mutableStateOf<SessionToolCall?>(null) }
+    val versionInfo = remember {
+        AppVersionInfo(
+            versionCode = BuildConfig.VERSION_CODE,
+            versionName = BuildConfig.VERSION_NAME,
+            buildDate = BuildConfig.BUILD_DATE,
+        )
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val chatCache = remember(context) {
@@ -102,6 +110,7 @@ fun PhoneApp(
         }
     }
     if (session != null) {
+        SessionPresence(session.id)
         val backToList = {
             openSession = null
             flow.load()
@@ -149,6 +158,7 @@ fun PhoneApp(
             AeSessionsScreen(
                 state = state,
                 client = client,
+                versionInfo = versionInfo,
                 vpnConnected = vpnConnected,
                 onRetryLoad = { flow.load() },
                 onCreate = { flow.create() },
