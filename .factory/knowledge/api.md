@@ -166,6 +166,14 @@ Existing routes:
   newer timestamp while keeping a stored title. Returns the latest `page` URL and the
   `pages` list.
 - `DELETE /sessions/<id>`; removes the session and its channel, card, turn and page files.
+- `POST /sessions/<id>/audio` (car voice upload, #166): raw 16 kHz mono signed-16-bit
+  little-endian PCM body (`Content-Type: audio/l16;rate=16000;channels=1`), WAV
+  (`audio/wav`) or multipart, capped at `AUDIO_MAX_BYTES` (16 MB). The bridge wraps and
+  splits the PCM into 60 s chunks, transcribes each chunk (OpenCode Go, 120 s timeout
+  per chunk) and then runs the joined transcript through the same turn pipeline as
+  `/say`; the response shape is identical (200 answer or 202 pending turn polled via
+  `/sessions/<id>/turn`). Query parameters are ignored. Errors: 400 empty/invalid body
+  or unsupported type, 413 oversize, 409 turn lock, 502/503/504 transcription failures.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
   entries include `agent` when opencode provides it, and any message whose text contains
