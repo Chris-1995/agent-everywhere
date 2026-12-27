@@ -52,7 +52,7 @@ fun buildAddExistingTemplate(
     val showError = state.error != null && !status.offline
     state.error?.takeIf { showError }?.let { message ->
         rows += Row.Builder()
-            .setTitle(carRowText(message, CAR_PAGE_ROW_TITLE_MAX))
+            .setTitle(message)
             .addText(ADD_EXISTING_RETRY_HINT)
             .setOnClickListener { onRetry() }
             .build()
@@ -98,17 +98,14 @@ private fun sessionRow(
     session: BridgeSession,
     onSelect: (BridgeSession) -> Unit,
 ): Row {
-    val title = carRowText(
-        session.title.ifBlank { ADD_EXISTING_UNTITLED },
-        CAR_PAGE_ROW_TITLE_MAX,
-    )
+    val title = session.title.ifBlank { ADD_EXISTING_UNTITLED }
     val preview = session.messages.lastOrNull { it.text.isNotBlank() }
         ?.let { markdownToPlainText(it.text).ifBlank { it.text } }
         ?.takeIf { it.isNotBlank() }
         ?: NO_MESSAGES_PREVIEW
     return Row.Builder()
         .setTitle(title)
-        .addText(carRowText(preview, CAR_PAGE_ROW_TEXT_MAX))
+        .addText(preview)
         .setOnClickListener { onSelect(session) }
         .build()
 }

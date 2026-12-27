@@ -957,6 +957,12 @@ class HttpBridgeClientTest {
                {"type":"input","id":"note","label":"Note","value":"hi","multiline":true},
                {"type":"image","id":"img","url":"https://example.test/a.png","alt":"Diagram"}
              ],
+             "rows":[
+               {"title":"Choose a plan","text":"Pick one option below."},
+               {"title":"Starter","text":"Selected","action":"select","element":"plan","option":"starter"},
+               {"title":"Send","action":"button","element":"go","enabled":false},
+               {"title":"Speak answer","text":"Note: hi","action":"speak","element":"note","mic":true}
+             ],
              "fallback":"Not shown here: table.","phone_hint":"Full page on the phone"}
         """.trimIndent(),
     ) { stub ->
@@ -975,6 +981,14 @@ class HttpBridgeClientTest {
         assertTrue(loaded.inputs.single().multiline)
         assertEquals("Diagram", (loaded.blocks[5] as CarPageBlock.Image).alt)
         assertEquals("Full page on the phone", loaded.phoneHint)
+        assertEquals(4, loaded.rows.size)
+        assertEquals("Starter", loaded.rows[1].title)
+        assertEquals("select", loaded.rows[1].action)
+        assertEquals("plan", loaded.rows[1].element)
+        assertEquals("starter", loaded.rows[1].option)
+        assertFalse(loaded.rows[2].enabled)
+        assertEquals("speak", loaded.rows[3].action)
+        assertTrue(loaded.rows[3].mic)
         val request = stub.requests.single()
         assertEquals("GET", request.method)
         assertEquals("/sessions/ses_x/car-page", request.path)

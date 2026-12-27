@@ -268,7 +268,11 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   fetches the latest (or named) stored Lavish page, reads the artifact HTML from
   `LAVISH_STATE_FILE` (default `/mnt/oc-storage/lavish/state/state.json`, falling back
   to HTTP), and converts it with `lavish_html_to_car_page` to a conservative model:
-  `{"url","title","blocks","fallback","phone_hint"}`. Supported blocks are `text`
+  `{"url","title","blocks","rows","fallback","phone_hint"}`. `rows` are the final,
+  host-safe display rows (titles ≤80, texts ≤120, `action`/`element`/`option`,
+  `enabled`, `image`, `mic`) within the six-row `ListTemplate` budget after reserving
+  three rows for car-added status/error rows; the bridge also emits microphone/input
+  rows and `More on the phone` / phone-hint rows there. Supported blocks are `text`
   (with optional `heading`), `rows`, `radio` (options with `selected`), `buttons`
   (`items` with `enabled`), `input` (value/placeholder/multiline) and `image`
   (absolute URL + alt). Unsupported visual tags (`table`, `svg`, `canvas`, `video`,
@@ -290,7 +294,7 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   because Lavish rejects prompt submissions without a same-origin Origin header (403).
   Unknown elements/actions/options/disabled buttons return 400; a missing page returns
   404; Lavish or fetch failure returns 502. When radio options, buttons or list items are
-  capped (`CAR_PAGE_MAX_OPTIONS = 4`, `CAR_PAGE_MAX_ROWS = 5`), the dropped items are
+  capped (`CAR_PAGE_MAX_OPTIONS = 4`, `CAR_PAGE_MAX_ROWS = 6`), the dropped items are
   named in `fallback` (`more radio options`, `more buttons`, `more list items`) so the
   car still shows the phone hint. The agent updates the artifact asynchronously; the car
   input screen shares the page state with its parent, hands the updated model back and

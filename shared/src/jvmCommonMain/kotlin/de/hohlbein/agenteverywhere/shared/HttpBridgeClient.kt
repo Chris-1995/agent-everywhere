@@ -374,6 +374,7 @@ class HttpBridgeClient(
             blocks = blocks,
             fallback = itemString(obj, "fallback"),
             phoneHint = itemString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
+            rows = parseCarPageRows(obj.optJSONArray("rows")),
         )
     }
 
@@ -387,6 +388,12 @@ class HttpBridgeClient(
                     id = item.optString("id"),
                     title = item.optString("title"),
                     text = item.optString("text"),
+                    action = item.optString("action"),
+                    element = item.optString("element"),
+                    option = item.optString("option"),
+                    enabled = item.optBoolean("enabled", true),
+                    imageUrl = item.optString("image"),
+                    mic = item.optBoolean("mic", false),
                 )
             }
         }

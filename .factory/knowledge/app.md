@@ -1190,3 +1190,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   keeps `CAR_PAGE_MAX_ROWS = 5` assuming one reserved row; #219 makes the bridge own the
   final row budget. Details in
   `docs/architecture.md` section "Car template limits".
+
+## CarPage rows owned by the bridge (#219, 2026-12-27)
+
+- `bridge.py` is the single owner of the car page limits: `CAR_PAGE_MAX_ROWS = 6`
+  (ListTemplate default), `CAR_PAGE_ROW_TITLE_MAX = 80`, `CAR_PAGE_ROW_TEXT_MAX = 120`,
+  and it reserves `CAR_PAGE_CAR_RESERVE = 3` rows (up to two status rows plus one
+  interaction-error row) before planning microphone/input rows, page content and the
+  phone-hint row. `lavish_html_to_car_page` and `apply_car_page_interaction` return a
+  final `rows` list (`title`, optional `text`, `action`/`element`/`option`, `enabled`,
+  `image`, `mic`); truncation and row selection happen only there and are tested in
+  `tests/test_project.py`.
+- `CarPageTemplate.kt` has no title/text truncation constants or `carRowText`;
+  `CAR_PAGE_CONTENT_RESERVE`, `CAR_PAGE_MAX_ROWS`, `CAR_PAGE_ROW_TITLE_MAX` and
+  `CAR_PAGE_ROW_TEXT_MAX` are gone from the car module. The template maps the delivered
+  rows to Car `Row`s, wires `select`/`button`/`input`/`speak` actions and `mic`, and
+  prepends status/error rows. `CarPageTemplateTest` covers layout only. Other car
+  templates (Add Existing, Model Picker, Chat) also stopped local title/text truncation;
+  the host wraps and truncates visually.
+- Pane/List selection still uses the non-interactive delivered rows plus status rows;
+  a single-input page's `Speak answer` row is delivered by the bridge with `mic: true`.
