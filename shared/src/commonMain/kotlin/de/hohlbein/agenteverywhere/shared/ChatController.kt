@@ -44,6 +44,7 @@ class ChatController(
     private var refreshInFlight = false
     private var pendingPollJob: Job? = null
     private var lastVpnConnected: Boolean? = null
+    private var closed = false
 
     init {
         state.addOnChangeListener {
@@ -64,9 +65,16 @@ class ChatController(
         listeners.toList().forEach { it() }
     }
 
+    /** Stops controller-owned work, like the pending-turn poll, when the screen drops it. */
+    fun close() {
+        closed = true
+        pendingPollJob?.cancel()
+        pendingPollJob = null
+    }
+
     /** Polls a turn that runs on another device until it ends, one check at a time. */
     private fun ensurePendingPolling() {
-        if (!state.pendingElsewhere || pendingPollJob?.isActive == true) return
+        if (closed || !state.pendingElsewhere || pendingPollJob?.isActive == true) return
         pendingPollJob = scope.launch {
             try {
                 while (state.pendingElsewhere) {

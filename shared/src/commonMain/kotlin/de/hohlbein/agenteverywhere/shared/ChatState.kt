@@ -124,12 +124,15 @@ class ChatState(
             unreachable = it.isBridgeUnreachable()
         }
         reloading = false
-        notifyChanged()
+        // Apply a pending turn before notifying so listeners (and the poll loop)
+        // see a turn that is already running elsewhere on the first load.
         if (result.isSuccess) {
             if (!waiting) applyPending(pendingTurnOrNull())
+            notifyChanged()
             withContext(ioDispatcher) { saveCache() }
-        } else if (!waiting) {
-            applyPending(null)
+        } else {
+            if (!waiting) applyPending(null)
+            notifyChanged()
         }
     }
 

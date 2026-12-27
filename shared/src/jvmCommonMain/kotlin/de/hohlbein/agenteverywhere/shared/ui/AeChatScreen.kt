@@ -447,7 +447,10 @@ private fun rememberChatChanges(controller: ChatController): Int {
     DisposableEffect(controller) {
         val listener: () -> Unit = { changes.value = changes.value + 1 }
         controller.addOnChangeListener(listener)
-        onDispose { controller.removeOnChangeListener(listener) }
+        onDispose {
+            controller.removeOnChangeListener(listener)
+            controller.close()
+        }
     }
     return changes.value
 }

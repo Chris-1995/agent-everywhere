@@ -1176,17 +1176,21 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the pending-turn poll loop (`ensurePendingPolling`, one check at a time every
   `ACTIVITY_POLL_MS` while `state.pendingElsewhere`) and the host callbacks
   `onAssistantAnswer`/`onControlEvent` are mutable properties so the screen can refresh
-  them each composition. (`AeDecisionPage` still uses `DecisionPageFlow` and
-  `rememberReconnect`; the car `ChatScreen` keeps its own poll loop.)
+  them each composition. `ChatState.load()` applies a pending turn before it notifies
+  listeners, so the first load of a chat starts the poll loop for a turn running
+  elsewhere. `close()` cancels the poll job when the screen drops or replaces the
+  controller. (`AeDecisionPage` still uses `DecisionPageFlow` and `rememberReconnect`;
+  the car `ChatScreen` keeps its own poll loop.)
 - `AeChatScreen` only reads `ChatController` state and calls its actions: the controller
   is remembered per session, `rememberChatChanges` subscribes a change listener to a
   Compose state tick for recomposition (no `revision++` and no call-site invalidation
-  callbacks), and initial load/model load, the VPN reconnect effect and pull-to-refresh
+  callbacks) and calls `controller.close()` on dispose so a replaced session's poll
+  stops, and initial load/model load, the VPN reconnect effect and pull-to-refresh
   call `load`, `loadModels`, `onVpnChanged`, `loadOlder`, `send`,
   `handleControlEvent` and `selectModel`. Layout, focus, link/page chooser, scroll-to-newest
   and the pull-refresh frame hold stay in the screen. `PhoneChatScreen`,
   `DesktopChatScreen` and the car `ChatScreen` keep their existing surfaces.
 - Unit tests in `commonTest/ChatControllerTest.kt` cover load, pending polling and
-  refresh, reconnect, control events, failed send, model choice, older pages and listener
-  removal; the instrumented E2E suite keeps layout, gestures, navigation and screen
-  wiring.
+  refresh, reconnect, control events, failed send, model choice, older pages, listener
+  removal and closing the controller; the instrumented E2E suite keeps layout, gestures,
+  navigation and screen wiring.

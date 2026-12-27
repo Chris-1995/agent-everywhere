@@ -5,6 +5,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.children
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -109,9 +112,14 @@ class ChatControllerTest {
             pendingTurnResult = { PendingTurn(shell) },
         )
         val controller = ChatController(client, "ses_one", this)
+        var sawPending = false
+        controller.addOnChangeListener {
+            if (controller.state.pendingElsewhere) sawPending = true
+        }
 
         controller.load()
         awaitControllerUntil { controller.state.loaded && controller.state.pendingElsewhere }
+        assertTrue(sawPending)
         assertEquals(ActivityState.Running(shell), controller.state.activityState)
 
         val read = ToolActivity("read", "Read", "running", "bridge.py")
@@ -160,6 +168,35 @@ class ChatControllerTest {
                 controller.state.messages?.lastOrNull()?.text == "Done"
         }
         assertEquals(ActivityState.None, controller.state.activityState)
+    }
+
+    @Test
+    fun closeCancelsThePendingPoll() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val client = ChatControllerFakeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+        )
+        val controllerJob = Job()
+        val controller = ChatController(
+            client,
+            "ses_one",
+            CoroutineScope(coroutineContext + controllerJob),
+        )
+        controller.load()
+        awaitControllerUntil {
+            controller.state.loaded && controller.state.pendingElsewhere &&
+                controllerJob.children.any { it.isActive }
+        }
+
+        try {
+            controller.close()
+            withTimeout(2_000) {
+                controllerJob.children.toList().forEach { it.join() }
+            }
+        } finally {
+            controllerJob.cancel()
+        }
     }
 
     @Test
