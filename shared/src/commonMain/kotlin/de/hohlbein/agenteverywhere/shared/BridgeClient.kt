@@ -45,6 +45,17 @@ interface SayApi {
     fun say(sessionId: String, text: String): Reply =
         say(sessionId, text, {}, {})
 
+    /** Uploads 16 kHz mono 16-bit PCM and returns the assistant reply. */
+    fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        throw UnsupportedOperationException("audio upload not supported")
+
+    fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k)
+
     /** Same as [say], reporting growing answer text while the bridge turn is pending. */
     fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
         say(sessionId, text, onPartial, {})
