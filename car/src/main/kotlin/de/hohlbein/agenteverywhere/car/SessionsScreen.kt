@@ -331,6 +331,7 @@ class SessionsScreen(
             onMore = ::nextPage,
             onSearchLocal = ::openLocalSessions,
             context = carContext,
+            notificationsEnabled = notificationsAllowed(carContext),
         )
     }
 }

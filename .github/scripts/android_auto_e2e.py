@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -499,7 +500,7 @@ class Dhu:
             bufsize=1,
         )
 
-    def wait_for_tls(self, timeout: float = 20) -> bool:
+    def wait_for_tls(self, timeout: float = 45) -> bool:
         deadline = time.time() + timeout
         while time.time() < deadline:
             if self.proc.poll() is not None:
@@ -599,7 +600,7 @@ def restart_head_unit_server(ui: Ui) -> None:
     if not server:
         raise RuntimeError("Start head unit server entry not found after restart")
     tap_node(server)
-    for _ in range(10):
+    for _ in range(20):
         if port_listening(5277):
             log("head unit server is listening on 5277 after restart")
             return
@@ -611,7 +612,7 @@ def connect_dhu(ui: Ui, attempts: int = 5) -> Dhu:
     for attempt in range(1, attempts + 1):
         name = "dhu.log" if attempt == 1 else f"dhu-attempt-{attempt}.log"
         dhu = Dhu(OUT / name)
-        if dhu.wait_for_tls(30) and dhu.send("focus video"):
+        if dhu.wait_for_tls(45) and dhu.send("focus video"):
             time.sleep(2)
             # The first connection usually shows Android Auto's onboarding on the phone.
             # While that dialog is up the head unit has no video focus, so accept it
@@ -635,7 +636,7 @@ def connect_dhu(ui: Ui, attempts: int = 5) -> Dhu:
         log(f"DHU connection attempt {attempt} did not become ready")
         dhu.stop()
         restart_head_unit_server(ui)
-        time.sleep(2)
+        time.sleep(5)
     raise RuntimeError("DHU did not connect after retries")
 
 
@@ -972,6 +973,168 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
     raise RuntimeError("More row did not advance the car session list")
 
 
+# Must match ANSWER_WATCH_JOB_ID in car/.../AnswerWatch.kt.
+ANSWER_WATCH_JOB_ID = 165
+
+
+def bridge_post(path: str, payload: dict) -> str:
+    request = urllib.request.Request(
+        f"http://127.0.0.1:8765{path}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return response.read().decode("utf-8", "replace")
+
+
+def force_answer_watch() -> None:
+    cp = adb("shell", f"cmd jobscheduler run -f de.hohlbein.agenteverywhere {ANSWER_WATCH_JOB_ID}")
+    log(f"forced answer watch ({cp.returncode}): {(cp.stdout + cp.stderr).strip()}")
+
+
+def answer_watch_state() -> str:
+    cp = adb("shell", "run-as de.hohlbein.agenteverywhere cat files/answer-watch.json")
+    return cp.stdout.strip() if cp.returncode == 0 else ""
+
+
+def wait_for_answer_watch_seed(timeout: float = 30) -> bool:
+    """The first poll only remembers the answers already there; wait until it wrote them."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if answer_watch_state():
+            return True
+        force_answer_watch()
+        time.sleep(1)
+    return False
+
+
+def wait_for_answer_watch_update(previous: str, timeout: float = 30) -> bool:
+    """Forces the watch until its store changed, i.e. a poll ran after the answer.
+
+    `cmd jobscheduler run -f` returns at once and is ignored while the previous run is
+    still going, so one force is not enough."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        force_answer_watch()
+        state = answer_watch_state()
+        if state and state != previous:
+            return True
+        time.sleep(1)
+    return False
+
+
+def notification_dump() -> str:
+    return shell("dumpsys notification --noredact", timeout=60)
+
+
+# A heads-up is gone after a few seconds while its shade entry stays for minutes.
+HUN_WINDOW = 8.0
+
+
+def wait_for_answer_notification(
+    text: str,
+    dhu: Dhu | None = None,
+    shot: Path | None = None,
+    timeout: float = 60,
+    posted_at: float | None = None,
+) -> str:
+    """Polls the notification shade and screenshots the DHU while the heads-up is fresh.
+
+    A heads-up is gone after a few seconds while the shade entry stays for minutes, so a
+    screenshot is only accepted within a short window after the entry first matched. A
+    later retry would copy a frame without the heads-up although the entry still matches."""
+    deadline = time.time() + timeout
+    dump = ""
+    iteration = 0
+    wants_shot = dhu is not None and shot is not None
+    first_match = None
+    anchor = posted_at
+    while time.time() < deadline:
+        dump = notification_dump()
+        if "de.hohlbein.agenteverywhere" not in dump or text not in dump:
+            time.sleep(1)
+            continue
+        now = time.time()
+        if first_match is None:
+            first_match = now
+            if anchor is None:
+                anchor = now
+            if posted_at is not None and first_match - posted_at > HUN_WINDOW:
+                raise RuntimeError(
+                    "the answer notification matched only after its heads-up faded; "
+                    "no DHU screenshot of it can be taken"
+                )
+        if not wants_shot:
+            return dump
+        if anchor is not None and time.time() - anchor > HUN_WINDOW:
+            raise RuntimeError(
+                "the answer notification matched only after its heads-up faded; "
+                "no DHU screenshot of it can be taken"
+            )
+        iteration += 1
+        candidate = shot.with_name(f"{shot.stem}-{iteration:02d}{shot.suffix}")
+        dhu.send("focus video")
+        captured = dhu.screenshot(candidate, timeout=15)
+        if captured and anchor is not None and time.time() - anchor <= HUN_WINDOW:
+            shutil.copyfile(candidate, shot)
+            return dump
+        if anchor is not None and time.time() - anchor > HUN_WINDOW:
+            raise RuntimeError(
+                "the answer notification matched only after its heads-up faded; "
+                "no DHU screenshot of it can be taken"
+            )
+        log(f"notification matched but DHU screenshot {iteration} failed; retrying")
+        time.sleep(1)
+    if first_match is not None:
+        raise RuntimeError(
+            "the answer notification was posted but no DHU screenshot could be captured"
+        )
+    return dump
+
+
+def check_answer_notification(dhu: Dhu, ui: Ui) -> Dhu:
+    """Grants notification permission, triggers an answer in the background and asserts
+    the posted MessagingStyle card in `dumpsys notification --noredact`."""
+    log("checking the background answer watch")
+    shell("pm grant de.hohlbein.agenteverywhere android.permission.POST_NOTIFICATIONS")
+    shell("run-as de.hohlbein.agenteverywhere rm -f files/answer-watch.json")
+    dhu = ensure_dhu(dhu, ui)
+    dhu.send("focus video")
+    # The first poll only remembers the answers already there; the next one is new.
+    if not wait_for_answer_watch_seed():
+        raise RuntimeError("the answer watch did not write its first fingerprints")
+    seeded = answer_watch_state()
+    response = bridge_post("/sessions/ses_car_1/say", {"text": "Is the car ready?"})
+    log(f"fake bridge answered: {response}")
+    answer_text = json.loads(response).get("answer", "")
+    if not answer_text:
+        raise RuntimeError(f"the fake bridge returned no answer text: {response}")
+    if not wait_for_answer_watch_update(seeded):
+        raise RuntimeError("the answer watch did not poll after the answer")
+    posted_at = time.time()
+    dump = wait_for_answer_notification(
+        answer_text,
+        dhu=dhu,
+        shot=OUT / "16-dhu-notification.png",
+        posted_at=posted_at,
+    )
+    (OUT / "dumpsys-notification.txt").write_text(dump, encoding="utf-8")
+    checks = {
+        "messaging style extras": "android.messages" in dump,
+        "conversation title": "Road trip notes" in dump,
+        "answer text": answer_text in dump,
+    }
+    # dumpsys does not always print the action's RemoteInput; the phone E2E asserts
+    # the reply action on the real Notification object.
+    log(f"reply action visible in dumpsys: {'reply_text' in dump}")
+    log(f"notification checks: {checks}")
+    if not all(checks.values()):
+        raise RuntimeError(f"answer notification missing or incomplete: {checks}")
+    return dhu
+
+
+
 def open_agent_everywhere(dhu: Dhu, ui: Ui, requests_log: Path) -> Dhu:
     """Open Agent Everywhere from the Android Auto launcher, returning the live DHU.
 
@@ -1170,6 +1333,7 @@ def main() -> int:
         if "DELETE /sessions" in request_log_text(requests_log):
             raise RuntimeError("car app sent a server DELETE; removal must stay local")
         log("Android Auto car session list paging and Add Existing picker verified")
+        dhu = check_answer_notification(dhu, ui)
         log("Android Auto car session E2E finished")
         return 0
     except Exception as exc:
