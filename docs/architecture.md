@@ -206,6 +206,12 @@ boundaries are dropped. `next` and `has_more` are null/false at the start of the
 `?after=<hash>` tail, `/history/hash`, and plain `GET /sessions/<id>/history` routes keep
 their old response shapes.
 
+The hash window and its cursor rules live in `HistoryWindow` in `bridge.py`: canonical
+window hash, sliding boundary match, unchanged/tail/reset documents and assistant-turn
+alignment. The HTTP routes only parse `limit` and `after` and send the returned document.
+Fixed raw-message boundary cases live in `tests/fixtures/history_window.json`; the Python
+tests check `HistoryWindow` against them and the Kotlin tests read the same fixture.
+
 ## Building blocks
 
 | Block | Where | Language |
