@@ -14,7 +14,7 @@ private class SessionsFlowFakeClient(
     private val sessionsResult: () -> List<Session> = { emptyList() },
     private val previewsResult: (Int, Int) -> List<Session> = { _, _ -> emptyList() },
     private val createResult: (String?, String?) -> String = { _, _ -> "ses_new" },
-) : BridgeClient {
+) : SessionListApi {
     val createdChannels = mutableListOf<Pair<String?, String?>>()
     val deleted = mutableListOf<String>()
     val previewCalls = mutableListOf<Pair<Int, Int>>()
@@ -34,25 +34,6 @@ private class SessionsFlowFakeClient(
     ): String {
         createdChannels += channel to device
         return createResult(channel, device)
-    }
-
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text), 0)
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean {
-        deleted += sessionId
-        return true
     }
 }
 

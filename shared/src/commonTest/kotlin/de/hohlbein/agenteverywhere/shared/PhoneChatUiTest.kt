@@ -10,35 +10,28 @@ import kotlinx.coroutines.runBlocking
 private class PhoneChatFakeClient(
     var historyResult: () -> List<Message> = { emptyList() },
     var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
-) : BridgeClient {
+) : ChatApi {
     var onSay: () -> Unit = {}
-
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = "ses_new"
 
     override fun history(sessionId: String, limit: Int): List<Message> = historyResult()
 
-    override fun say(sessionId: String, text: String): Reply {
+    override fun historyHash(sessionId: String): String? = null
+
+    override fun historyUpdate(sessionId: String, after: String?, limit: Int): HistoryUpdate? = null
+
+    override fun historyPage(sessionId: String, before: String?, limit: Int): HistoryPage? = null
+
+    override fun pendingTurn(sessionId: String): PendingTurn? = null
+
+    override fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
         onSay()
         return sayResult(text)
     }
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean = true
 }
 
 class PhoneChatUiTest {

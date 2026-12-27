@@ -37,6 +37,11 @@ class HttpBridgeClient(
         }
     }
 
+    override fun serverSessions(limit: Int, offset: Int, historyLimit: Int): List<Session> =
+        sessionsWithMessages(limit = offset + limit, historyLimit = historyLimit)
+            .drop(offset)
+            .take(limit)
+
     private fun parseSessions(array: JSONArray): List<Session> =
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null

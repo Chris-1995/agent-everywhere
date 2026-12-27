@@ -1,12 +1,12 @@
 package de.hohlbein.agenteverywhere.car
 
-import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionCreateApi
 import de.hohlbein.agenteverywhere.shared.updatedWithSession
 
 // A car session starts on the car channel and the Android Auto head unit; the title stays
 // empty so opencode names it from the conversation.
-fun createCarSession(client: BridgeClient): String =
+fun createCarSession(client: SessionCreateApi): String =
     client.createSession(
         title = "",
         channel = "car",

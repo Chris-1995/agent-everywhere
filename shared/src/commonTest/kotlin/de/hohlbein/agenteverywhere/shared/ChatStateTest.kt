@@ -16,7 +16,7 @@ private class ChatFakeBridgeClient(
     var updateResult: (String, String?) -> HistoryUpdate? = { _, _ -> null },
     var historyPageResult: (String?) -> HistoryPage? = { null },
     var pendingTurnResult: () -> PendingTurn? = { null },
-) : BridgeClient {
+) : ChatApi {
     val said = mutableListOf<String>()
     var onSay: () -> Unit = {}
     var historyCalls = 0
@@ -29,15 +29,6 @@ private class ChatFakeBridgeClient(
     var onProgress: ((String, (String) -> Unit) -> Reply)? = null
     var onProgressActivity: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
     var pendingTurnCalls = 0
-
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = "ses_new"
 
     override fun history(sessionId: String, limit: Int): List<Message> {
         historyCalls++
@@ -67,11 +58,6 @@ private class ChatFakeBridgeClient(
         return pendingTurnResult()
     }
 
-    override fun say(sessionId: String, text: String): Reply = say(sessionId, text) {}
-
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
-        say(sessionId, text, onPartial) {}
-
     override fun say(
         sessionId: String,
         text: String,
@@ -83,17 +69,6 @@ private class ChatFakeBridgeClient(
         onProgressActivity?.let { return it(text, onPartial, onActivity) }
         return onProgress?.invoke(text, onPartial) ?: sayResult(text)
     }
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean = true
 }
 
 class ChatStateTest {

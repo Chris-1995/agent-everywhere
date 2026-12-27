@@ -30,7 +30,7 @@ private data class OlderPage(
 )
 
 class ChatState(
-    private val client: BridgeClient,
+    private val client: ChatApi,
     private val sessionId: String,
     private val cache: ChatCacheStore? = null,
     private val historyLimit: Int = CHAT_HISTORY_LIMIT,

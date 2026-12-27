@@ -41,9 +41,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DecisionAction
+import de.hohlbein.agenteverywhere.shared.DecisionApi
 import de.hohlbein.agenteverywhere.shared.DecisionOption
 import de.hohlbein.agenteverywhere.shared.DecisionPageFlow
 import de.hohlbein.agenteverywhere.shared.DecisionPageState
@@ -54,7 +54,7 @@ import de.hohlbein.agenteverywhere.shared.bridgeStatus
 @Composable
 fun AeDecisionPage(
     sessionId: String?,
-    client: BridgeClient,
+    client: DecisionApi,
     onBack: (() -> Unit)? = null,
     sessionTitle: String? = null,
     vpnConnected: Boolean = true,

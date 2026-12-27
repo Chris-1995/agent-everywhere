@@ -24,7 +24,7 @@ private const val CREATE_ERROR = "Could not create a session"
  * app.
  */
 class SessionsFlow(
-    private val client: BridgeClient,
+    private val client: SessionListApi,
     private val channel: String,
     private val device: String? = null,
     private val scope: CoroutineScope,

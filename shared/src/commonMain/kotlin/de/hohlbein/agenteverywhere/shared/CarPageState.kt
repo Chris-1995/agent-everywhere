@@ -8,7 +8,7 @@ private const val CAR_PAGE_INTERACTION_ERROR = "Could not send the answer"
 
 /** Loads a session's Lavish page model and forwards car interactions to the bridge. */
 class CarPageState(
-    private val client: BridgeClient,
+    private val client: CarPageApi,
     private val sessionId: String,
 ) {
     var page: CarPage? = null

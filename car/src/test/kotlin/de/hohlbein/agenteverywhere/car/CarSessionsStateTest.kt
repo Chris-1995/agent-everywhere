@@ -1,10 +1,8 @@
 package de.hohlbein.agenteverywhere.car
 
-import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.Message
-import de.hohlbein.agenteverywhere.shared.Reply
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionCreateApi
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,15 +10,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private class CreateRecordingClient : BridgeClient {
+private class CreateRecordingClient : SessionCreateApi {
     var title: String? = null
     var channel: String? = null
     var device: String? = null
     var agent: String? = null
     var createdId = "ses_new"
-    val deleted = mutableListOf<String>()
-
-    override fun sessions(limit: Int): List<Session> = emptyList()
 
     override fun createSession(
         title: String,
@@ -33,25 +28,6 @@ private class CreateRecordingClient : BridgeClient {
         this.device = device
         this.agent = agent
         return createdId
-    }
-
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text), 0)
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean {
-        deleted += sessionId
-        return true
     }
 }
 
