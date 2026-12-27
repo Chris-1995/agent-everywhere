@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.shared
 
 import com.sun.net.httpserver.HttpServer
+import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -62,6 +63,18 @@ private fun <T> withStub(
     } finally {
         stub.close()
     }
+}
+
+private fun bridgeFixture(name: String): JSONObject {
+    var dir: File? = File(System.getProperty("user.dir")).absoluteFile
+    while (dir != null) {
+        val candidate = File(dir, "fixtures/bridge")
+        if (File(dir, "settings.gradle.kts").isFile && candidate.isDirectory) {
+            return JSONObject(File(candidate, name).readText(Charsets.UTF_8))
+        }
+        dir = dir.parentFile
+    }
+    error("fixtures/bridge not found from ${System.getProperty("user.dir")}")
 }
 
 class HttpBridgeClientTest {
@@ -1006,6 +1019,93 @@ class HttpBridgeClientTest {
         assertEquals("input", json.getString("action"))
         assertEquals("new", json.getString("value"))
         assertEquals("https://example.test:4387/session/abc", json.getString("url"))
+    }
+
+    @Test
+    fun sessionFixtureDecodesWithoutHttpServer() {
+        val session = BridgeProtocolCodec.decodeSessions(
+            bridgeFixture("session-with-pages.json"),
+        ).single()
+
+        assertEquals("ses_fixture", session.id)
+        assertEquals("Plan review", session.title)
+        assertEquals(SessionKind.WORK, session.kind)
+        assertEquals(1700000003000L, session.updated)
+        assertEquals(2, session.pages.size)
+        assertEquals("work", session.agent)
+        assertEquals(1, session.childrenRunning)
+        assertEquals(2, session.childrenCount)
+        assertEquals(
+            listOf("Please open the review", "Review ready: https://opencode-server.tail310833.ts.net:4387/session/second"),
+            session.messages.map { it.text },
+        )
+    }
+
+    @Test
+    fun messageAndHistoryFixturesDecodeWithoutHttpServer() {
+        val messages = BridgeProtocolCodec.decodeMessages(
+            bridgeFixture("messages.json").getJSONArray("messages"),
+        )
+        assertEquals(3, messages.size)
+        assertEquals("Read", messages[1].activity?.label)
+        assertEquals(
+            "https://opencode-server.tail310833.ts.net:4387/session/abc",
+            messages[1].page,
+        )
+
+        val tail = BridgeProtocolCodec.decodeHistoryUpdateResponse(
+            bridgeFixture("history-tail.json"),
+        )!!
+        assertEquals("hash-2", tail.hash)
+        assertEquals(2, tail.messages.size)
+
+        val reset = BridgeProtocolCodec.decodeHistoryUpdateResponse(
+            bridgeFixture("history-reset.json"),
+        )!!
+        assertTrue(reset.reset)
+
+        val older = BridgeProtocolCodec.decodeHistoryPageResponse(
+            bridgeFixture("history-older.json"),
+        )!!
+        assertEquals("cursor+next=", older.next)
+        assertTrue(older.hasMore)
+    }
+
+    @Test
+    fun cardAndCarPageFixturesDecodeWithoutHttpServer() {
+        val card = BridgeProtocolCodec.decodeDecisionCard(bridgeFixture("decision-card.json"))
+        assertEquals("Choose a plan", card.title)
+        assertEquals("starter", card.answers["q1"])
+        assertEquals("pro", card.questions.single().recommended)
+
+        val page = BridgeProtocolCodec.decodeCarPage(
+            bridgeFixture("car-page.json").getJSONObject("page"),
+        )
+        assertEquals("Choose a plan", page.title)
+        assertEquals(8, page.blocks.size)
+        assertEquals("Send answer", (page.blocks[5] as CarPageBlock.Buttons).items.single().label)
+    }
+
+    @Test
+    fun modelTurnReplyAndModelRecentsFixturesDecodeWithoutHttpServer() {
+        val models = BridgeProtocolCodec.decodeModels(bridgeFixture("models.json"))
+        assertEquals(listOf("glm-5.3-fast", "savant"), models.map { it.id })
+        assertEquals("glm-5.3-fast", models[1].name)
+
+        val turn = BridgeProtocolCodec.decodePendingTurn(bridgeFixture("pending-turn.json"))
+        assertEquals("Shell", turn?.activity?.label)
+
+        val reply = BridgeProtocolCodec.decodeReply(bridgeFixture("reply.json"), "fallback")
+        assertEquals("Review ready: https://opencode-server.tail310833.ts.net:4387/session/abc", reply.answer)
+        assertEquals(
+            "https://opencode-server.tail310833.ts.net:4387/session/abc",
+            reply.user.page,
+        )
+
+        val recents = BridgeProtocolCodec.decodeModelRecents(
+            JSONObject("""{"models":[{"id":"glm-5.3-fast","providerID":"opencode-go","variant":"high"}]}"""),
+        )
+        assertEquals(listOf(ModelRef("glm-5.3-fast", "opencode-go", "high")), recents)
     }
 
 }

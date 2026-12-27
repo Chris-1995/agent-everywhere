@@ -3,8 +3,6 @@ package de.hohlbein.agenteverywhere.shared
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import org.json.JSONArray
-import org.json.JSONObject
 
 /** One JSON file per session under [directory], written atomically. */
 class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
@@ -12,64 +10,17 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
         val file = fileFor(sessionId)
         if (!Files.exists(file)) return null
         return runCatching {
-            val obj = JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
-            val messagesJson = obj.optJSONArray("messages") ?: error("messages missing")
-            val messages = (0 until messagesJson.length()).map { index ->
-                val item = messagesJson.optJSONObject(index) ?: error("message not an object")
-                val role = item.opt("role") as? String ?: error("role missing")
-                val text = item.opt("text") as? String ?: error("text missing")
-                if (role.isBlank()) error("role blank")
-                val time = if (item.has("time")) {
-                    (item.opt("time") as? Number)?.toLong() ?: error("time invalid")
-                } else {
-                    0L
-                }
-                Message(
-                    role = role,
-                    text = text,
-                    time = time,
-                    agent = item.optString("agent").takeIf { it.isNotBlank() },
-                    activity = parseToolActivity(item.optJSONObject("activity")),
-                    page = item.optString("page").takeIf { it.isNotBlank() },
-                )
-            }
-            ChatCache(
-                hash = if (obj.isNull("hash")) null else obj.optString("hash").takeIf { it.isNotBlank() },
-                messages = messages,
-                olderNext = if (obj.isNull("olderNext")) null else obj.optString("olderNext").takeIf { it.isNotBlank() },
-                olderExhausted = obj.optBoolean("olderExhausted", false),
+            BridgeProtocolCodec.decodeChatCache(
+                BridgeProtocolCodec.parseObject(
+                    String(Files.readAllBytes(file), Charsets.UTF_8),
+                ),
             )
         }.getOrNull()
     }
 
     override fun save(sessionId: String, cache: ChatCache) {
         Files.createDirectories(directory)
-        val messages = JSONArray()
-        cache.messages.forEach { message ->
-            val item = JSONObject()
-                .put("role", message.role)
-                .put("text", message.text)
-                .put("time", message.time)
-            message.agent?.let { item.put("agent", it) }
-            message.page?.let { item.put("page", it) }
-            message.activity?.let { activity ->
-                item.put(
-                    "activity",
-                    JSONObject()
-                        .put("tool", activity.tool)
-                        .put("label", activity.label)
-                        .put("status", activity.status)
-                        .put("input", activity.input),
-                )
-            }
-            messages.put(item)
-        }
-        val body = JSONObject()
-            .put("hash", cache.hash ?: JSONObject.NULL)
-            .put("messages", messages)
-            .put("olderNext", cache.olderNext ?: JSONObject.NULL)
-            .put("olderExhausted", cache.olderExhausted)
-            .toString()
+        val body = BridgeProtocolCodec.encodeChatCache(cache).toString()
         val target = fileFor(sessionId)
         val temp = Files.createTempFile(directory, target.fileName.toString(), ".tmp")
         try {

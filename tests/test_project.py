@@ -4751,5 +4751,104 @@ class SessionDetailRouteTest(unittest.TestCase):
         self.assertEqual(body["tool_calls"][0]["status"], "running")
 
 
+class BridgeProtocolFixtureTest(unittest.TestCase):
+    FIXTURES = ROOT / "fixtures" / "bridge"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fixture(self, name):
+        return json.loads((self.FIXTURES / name).read_text(encoding="utf-8"))
+
+    def _assert_messages_match_bridge(self, messages):
+        for message in messages:
+            with self.subTest(text=message["text"]):
+                self.assertEqual(
+                    self.bridge.message_page(message["text"]),
+                    message.get("page"),
+                )
+
+    def test_lavish_url_fixtures_match_bridge(self):
+        fixture = self._fixture("lavish-urls.json")
+        for case in fixture["cases"]:
+            with self.subTest(text=case["text"]):
+                self.assertEqual(
+                    self.bridge.extract_lavish_urls(case["text"]),
+                    case["urls"],
+                )
+                expected_page = case["urls"][-1] if case["urls"] else None
+                self.assertEqual(self.bridge.message_page(case["text"]), expected_page)
+        for url in fixture["valid"]:
+            with self.subTest(valid=url):
+                self.assertTrue(self.bridge.is_lavish_url(url))
+        for url in fixture["invalid"]:
+            with self.subTest(invalid=url):
+                self.assertFalse(self.bridge.is_lavish_url(url))
+
+    def test_wire_fixtures_match_bridge_shapes(self):
+        expected = {
+            "car-page.json",
+            "decision-card.json",
+            "history-older.json",
+            "history-reset.json",
+            "history-tail.json",
+            "lavish-urls.json",
+            "messages.json",
+            "models.json",
+            "pending-turn.json",
+            "reply.json",
+            "session-with-pages.json",
+        }
+        self.assertEqual(
+            {path.name for path in self.FIXTURES.glob("*.json")},
+            expected,
+        )
+
+        self._assert_messages_match_bridge(self._fixture("messages.json")["messages"])
+
+        session = self._fixture("session-with-pages.json")["sessions"][0]
+        self._assert_messages_match_bridge(session["messages"])
+        self.assertTrue(all(
+            self.bridge.is_lavish_url(page["url"]) for page in session["pages"]
+        ))
+        self.assertEqual(session["page"], session["pages"][-1]["url"])
+
+        self._assert_messages_match_bridge(self._fixture("history-tail.json")["messages"])
+        self._assert_messages_match_bridge(self._fixture("history-reset.json")["messages"])
+        self._assert_messages_match_bridge(self._fixture("history-older.json")["messages"])
+
+        reply = self._fixture("reply.json")
+        self.assertEqual(self.bridge.message_page(reply["answer"]), reply["page"])
+        self.assertEqual(self.bridge.message_page(reply["user"]["text"]),
+                         reply["user"]["page"])
+
+        card = self._fixture("decision-card.json")
+        self.assertEqual(self.bridge.set_card("ses_fixture", card), card)
+        self.assertEqual(self.bridge.get_card("ses_fixture"), card)
+
+        car = self._fixture("car-page.json")
+        self.assertEqual(
+            self.bridge.lavish_html_to_car_page(car["html"], car["url"]),
+            car["page"],
+        )
+
+        models = self._fixture("models.json")["models"]
+        self.assertTrue(models)
+        for model in models:
+            with self.subTest(model=model["id"]):
+                self.assertTrue(model["id"])
+                self.assertTrue(model["providerID"])
+                self.assertIsInstance(model["variants"], list)
+                self.assertIsInstance(model["enabled"], bool)
+
+        turn = self._fixture("pending-turn.json")
+        self.assertTrue(turn["pending"])
+        self.assertTrue(turn["activity"]["tool"])
+
+
 if __name__ == "__main__":
     unittest.main()

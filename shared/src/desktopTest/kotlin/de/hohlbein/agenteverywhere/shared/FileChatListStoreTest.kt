@@ -63,6 +63,27 @@ class FileChatListStoreTest {
     }
 
     @Test
+    fun structurallyCorruptFilesFallBackToAnEmptyList() {
+        val dir = Files.createTempDirectory("chat-list-test")
+        try {
+            val file = dir.resolve("local-chats.json")
+            val bodies = listOf(
+                """{}""",
+                """{"entries":{}}""",
+                """{"entries":[{"title":"No id"}]}""",
+                """{"entries":[{"sessionId":"ses_one","time":"bad"}]}""",
+            )
+            bodies.forEach { body ->
+                Files.writeString(file, body)
+
+                assertTrue(FileChatListStore(file).load().isEmpty(), body)
+            }
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
     fun saveReplacesTheWholeLocalList() {
         val dir = Files.createTempDirectory("chat-list-test")
         try {

@@ -1162,3 +1162,32 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Shared BridgeProtocol (#215, 2026-12-27)
+
+- `shared/commonMain/.../BridgeProtocol.kt` owns the Lavish URL rules
+  (`isLavishUrl`, `extractLavishUrls`, `messagePage`); `LavishPages.kt` delegates to it.
+- `shared/jvmCommonMain/.../BridgeProtocolCodec.kt` owns JSON encode/decode for
+  `Session`, `Message`, `SessionPage`, `HistoryUpdate`, `HistoryPage`, `DecisionCard`,
+  `CarPage`, `ModelInfo`, `PendingTurn` and `Reply` (plus `ToolActivity`).
+  `HttpBridgeClient` delegates all wire parsing to this codec while keeping its legacy
+  response guards. #217 moves the request bodies, tool calls, model refs and the chat
+  list/cache and model recents files onto the same codec; corrupt store files still
+  fall back to null/empty.
+- Wire fixtures live in `fixtures/bridge/*.json` and are read by both
+  `tests/test_project.py` (`BridgeProtocolFixtureTest`) and
+  `shared/src/desktopTest/.../BridgeProtocolFixtureTest.kt`. That Kotlin test finds the
+  repository root by walking up from `user.dir` to `settings.gradle.kts`.
+- `bridge.py` `LAVISH_PAGE_RE` is case-insensitive so its extraction matches
+  `is_lavish_url` and the Kotlin rule for uppercase schemes.
+
+## Shared codec move (#217, 2026-12-27)
+
+- `HttpBridgeClient` encodes every request body and decodes tool calls, session
+  detail/tree, model refs and error bodies through `BridgeProtocolCodec`; no
+  `org.json` model building remains outside `BridgeProtocolCodec` in shared main code.
+- `FileChatCacheStore`, `FileChatListStore` and `FileModelRecentsStore` use the
+  codec; a corrupt or structurally invalid file still falls back to null (cache) or
+  an empty list (chat list, recents) as before.
+- `HttpBridgeClientTest` includes fixture-backed codec tests that need no HTTP server;
+  `FileChatListStoreTest` covers structurally corrupt list files.

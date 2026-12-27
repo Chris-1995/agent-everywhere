@@ -166,6 +166,18 @@ boundaries are dropped. `next` and `has_more` are null/false at the start of the
 `?after=<hash>` tail, `/history/hash`, and plain `GET /sessions/<id>/history` routes keep
 their old response shapes.
 
+## Wire format
+
+`BridgeProtocol` in the shared Kotlin module is the owner of the bridge wire format.
+`BridgeProtocolCodec` encodes and decodes `Session`, `Message`, `SessionPage`,
+`HistoryUpdate`, `HistoryPage`, `DecisionCard`, `CarPage`, `ModelInfo`, `PendingTurn`
+and `Reply`; `BridgeProtocol` holds the Lavish review URL validation and extraction
+rules once, and `LavishPages` delegates to them. The fixture set in
+`fixtures/bridge/` is read by both `tests/test_project.py` (against the Python bridge)
+and the Kotlin tests, so a wire or URL-rule change breaks both sides together.
+`HttpBridgeClient` and the chat/model stores delegate wire encode/decode to
+`BridgeProtocolCodec`; test fakes move onto it in #216.
+
 ## Building blocks
 
 | Block | Where | Language |
