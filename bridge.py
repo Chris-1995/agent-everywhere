@@ -1702,11 +1702,16 @@ def _cached_session_messages(sid: str, updated=None):
 
 # ------------------------------------------------------------ car pages
 
-# Limits mirror the Android Auto templates: ListTemplate defaults to six rows
-# on the host, so a page keeps at most five rows and short row texts while
-# driving. Supported blocks stay conservative; everything else is summarized
-# with a phone hint instead of trying to render arbitrary HTML/CSS/JS.
-CAR_PAGE_MAX_ROWS = 5
+# Limits for the car host: ListTemplate defaults to six rows (content_limit_list)
+# and two lines each for a row title and its secondary text. The bridge owns
+# these limits and delivers the final, host-safe rows; the car module only lays
+# them out. Rows the car appends itself are reserved here first: up to two
+# offline status rows and one interaction-error row. Microphone/input rows are
+# planned into the same budget before page content is pruned.
+CAR_PAGE_MAX_ROWS = 6
+CAR_PAGE_STATUS_RESERVE = 2
+CAR_PAGE_ERROR_RESERVE = 1
+CAR_PAGE_CAR_RESERVE = 3
 CAR_PAGE_MAX_OPTIONS = 4
 CAR_PAGE_TITLE_MAX = 64
 CAR_PAGE_TEXT_MAX = 240
@@ -1714,6 +1719,9 @@ CAR_PAGE_ROW_TITLE_MAX = 80
 CAR_PAGE_ROW_TEXT_MAX = 120
 CAR_PAGE_BUTTON_MAX = 40
 CAR_PAGE_PHONE_HINT = "Full page on the phone"
+CAR_PAGE_SPEAK_TITLE = "Speak answer"
+CAR_PAGE_MORE_TITLE = "More on the phone"
+CAR_PAGE_MORE_INPUTS_TITLE = "More fields on the phone"
 CAR_PAGE_HTML_LIMIT = 1_000_000
 LAVISH_HTTP_TIMEOUT = 4.0
 
@@ -1804,6 +1812,207 @@ def _short_text(value, limit: int) -> str:
     if limit <= 0 or len(text) <= limit:
         return text
     return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _car_page_display_row(title, text="", action="", element="",
+                          option="", enabled=True, image="", mic=False):
+    """One final row as the car ListTemplate renders it (already within limits)."""
+    title = _short_text(title, CAR_PAGE_ROW_TITLE_MAX)
+    detail = _short_text(text, CAR_PAGE_ROW_TEXT_MAX)
+    if not title:
+        title = detail or "…"
+        detail = ""
+    row = {"title": title}
+    if detail:
+        row["text"] = detail
+    if action:
+        row["action"] = action
+    if element:
+        row["element"] = element
+    if option:
+        row["option"] = option
+    if not enabled:
+        row["enabled"] = False
+    if image:
+        row["image"] = image
+    if mic:
+        row["mic"] = True
+    return row
+
+
+def _car_page_text_rows(text):
+    """Split clean prose into rows of a 80-char title and optional 120-char text."""
+    remaining = _clean_text(text)
+    rows = []
+    while remaining:
+        title = _short_text(remaining, CAR_PAGE_ROW_TITLE_MAX)
+        if len(remaining) > CAR_PAGE_ROW_TITLE_MAX:
+            rest = remaining[CAR_PAGE_ROW_TITLE_MAX - 1:]
+            detail = _short_text(rest, CAR_PAGE_ROW_TEXT_MAX)
+            consumed = CAR_PAGE_ROW_TEXT_MAX - 1 if len(rest) > CAR_PAGE_ROW_TEXT_MAX else len(rest)
+            remaining = rest[consumed:].lstrip()
+        else:
+            detail = ""
+            remaining = ""
+        rows.append(_car_page_display_row(title, detail))
+    return rows
+
+
+def _car_page_input_label(block):
+    return _clean_text(block.get("label")) or _clean_text(block.get("id")) or "Field"
+
+
+def _car_page_input_value(block):
+    value = _clean_text(block.get("value"))
+    return value or _clean_text(block.get("placeholder"))
+
+
+def _car_page_input_rows(inputs, input_budget, phone_hint):
+    """Rows for the microphone/input area within [input_budget], plus optional summary."""
+    if not inputs:
+        return [], None
+    if len(inputs) == 1:
+        block = inputs[0]
+        label = _clean_text(block.get("label"))
+        value = _car_page_input_value(block)
+        detail = ": ".join(part for part in (label, value) if part)
+        row = _car_page_display_row(
+            CAR_PAGE_SPEAK_TITLE, detail, action="speak",
+            element=_clean_text(block.get("id")), mic=True,
+        )
+        return [row], None
+
+    def input_row(block):
+        return _car_page_display_row(
+            _car_page_input_label(block), _car_page_input_value(block),
+            action="input", element=_clean_text(block.get("id")),
+        )
+
+    if len(inputs) <= input_budget:
+        rows = [input_row(block) for block in inputs]
+        if rows:
+            rows[-1]["mic"] = True
+        return rows, None
+
+    if input_budget <= 1:
+        block = inputs[0]
+        detail = _car_page_input_value(block)
+        omitted = len(inputs) - 1
+        detail = " · ".join(part for part in (detail, f"{omitted} more fields") if part)
+        row = _car_page_display_row(
+            _car_page_input_label(block), detail, action="input",
+            element=_clean_text(block.get("id")), mic=True,
+        )
+        return [row], None
+
+    shown = max(1, input_budget - 1)
+    omitted = len(inputs) - shown
+    rows = [input_row(block) for block in inputs[:shown]]
+    if rows:
+        rows[-1]["mic"] = True
+    hint = _clean_text(phone_hint) or CAR_PAGE_PHONE_HINT
+    summary = _car_page_display_row(
+        CAR_PAGE_MORE_INPUTS_TITLE,
+        f"{omitted} more fields · {hint}",
+        action="input",
+        element=_clean_text(inputs[shown].get("id")),
+    )
+    return rows, summary
+
+
+def _car_page_rows(page):
+    """Final, host-safe display rows for a CarPage dict, within the ListTemplate budget."""
+    blocks = [block for block in (page.get("blocks") or []) if isinstance(block, dict)]
+    content_rows = []
+    text_run = []
+
+    def flush_text_run():
+        if not text_run:
+            return
+        combined = _clean_text(" ".join(text_run))
+        text_run.clear()
+        if combined:
+            content_rows.extend(_car_page_text_rows(combined))
+
+    for block in blocks:
+        kind = block.get("type")
+        if kind != "text":
+            flush_text_run()
+        if kind == "text":
+            text = _clean_text(block.get("text"))
+            if text:
+                text_run.append(text)
+        elif kind == "rows":
+            label = _clean_text(block.get("label"))
+            if label:
+                content_rows.append(_car_page_display_row(label))
+            for item in block.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                title = _clean_text(item.get("title"))
+                if title:
+                    content_rows.append(_car_page_display_row(title, item.get("text", "")))
+        elif kind == "radio":
+            options = [option for option in (block.get("options") or [])
+                       if isinstance(option, dict)]
+            if options:
+                for option in options:
+                    label = _clean_text(option.get("label")) or _clean_text(option.get("id"))
+                    parts = []
+                    option_text = _clean_text(option.get("text"))
+                    if option_text:
+                        parts.append(option_text)
+                    if option.get("selected"):
+                        parts.append("Selected")
+                    content_rows.append(_car_page_display_row(
+                        label, " · ".join(parts), action="select",
+                        element=_clean_text(block.get("id")),
+                        option=_clean_text(option.get("id")),
+                    ))
+            else:
+                label = _clean_text(block.get("label"))
+                if label:
+                    content_rows.append(_car_page_display_row(label))
+        elif kind == "buttons":
+            for button in block.get("items") or []:
+                if not isinstance(button, dict):
+                    continue
+                content_rows.append(_car_page_display_row(
+                    _clean_text(button.get("label")) or "Button",
+                    action="button",
+                    element=_clean_text(button.get("id")),
+                    enabled=button.get("enabled") is not False,
+                ))
+        elif kind == "image":
+            content_rows.append(_car_page_display_row(
+                _clean_text(block.get("alt")) or "Image",
+                image=_clean_text(block.get("url")),
+            ))
+    flush_text_run()
+
+    inputs = [block for block in blocks if block.get("type") == "input"]
+    fallback = _clean_text(page.get("fallback"))
+    phone_hint = _clean_text(page.get("phone_hint")) or CAR_PAGE_PHONE_HINT
+    budget = max(1, CAR_PAGE_MAX_ROWS - CAR_PAGE_CAR_RESERVE)
+    has_content = bool(content_rows) or bool(fallback)
+    if len(inputs) <= 1:
+        input_budget = len(inputs)
+    elif has_content:
+        input_budget = max(1, min(2, budget - 1))
+    else:
+        input_budget = budget
+    input_rows, input_summary = _car_page_input_rows(inputs, input_budget, phone_hint)
+    fixed = len(input_rows) + (1 if input_summary else 0)
+    available = max(0, budget - fixed)
+    hint_needed = bool(fallback) or len(content_rows) > available
+    content_limit = available - 1 if hint_needed and available >= 1 else available
+    rows = list(content_rows[:content_limit])
+    if hint_needed and available >= 1:
+        rows.append(_car_page_display_row(fallback or CAR_PAGE_MORE_TITLE, phone_hint))
+    if input_summary:
+        rows.append(input_summary)
+    rows.extend(input_rows)
+    return rows
 
 
 def _iter_nodes(node):
@@ -2368,13 +2577,15 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
 
     page_title = (_short_text(title, CAR_PAGE_TITLE_MAX)
                   or document_title or first_heading or "Lavish page")
-    return {
+    page = {
         "url": url,
         "title": page_title,
         "blocks": ordered_blocks,
         "fallback": fallback,
         "phone_hint": CAR_PAGE_PHONE_HINT,
     }
+    page["rows"] = _car_page_rows(page)
+    return page
 
 
 def _lavish_key(url: str) -> str:
@@ -2468,7 +2679,8 @@ def latest_page_url(sid: str, messages=None) -> str | None:
     return pages[-1]["url"] if pages else None
 
 
-def car_page_for_session(sid: str, url: str | None = None) -> dict:
+def car_page_for_session(sid: str, url: str | None = None,
+                         form: dict | None = None) -> dict:
     """Fetch and convert the session's Lavish page; raises LookupError when absent."""
     raw_url = url.strip() if isinstance(url, str) else ""
     if raw_url and not is_lavish_url(raw_url):
@@ -2480,7 +2692,11 @@ def car_page_for_session(sid: str, url: str | None = None) -> dict:
     stored = {page["url"]: page for page in get_pages(sid)}
     title = stored.get(raw_url, {}).get("title", "")
     html = fetch_lavish_html(raw_url)
-    return lavish_html_to_car_page(html, raw_url, title)
+    page = lavish_html_to_car_page(html, raw_url, title)
+    if form:
+        _car_page_apply_form(page, form)
+        page["rows"] = _car_page_rows(page)
+    return page
 
 
 def post_lavish_prompt(url: str, text: str, element: str = "",
@@ -2570,6 +2786,41 @@ def _car_page_selector(page: dict, element: str, action: str,
     return ""
 
 
+def _car_page_apply_form(page: dict, data: dict) -> None:
+    """Overlay the car's local input values and radio selections on a fresh page."""
+    inputs = data.get("inputs") if isinstance(data, dict) else None
+    radios = data.get("radios") if isinstance(data, dict) else None
+    if inputs is not None:
+        if not isinstance(inputs, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in inputs.items()):
+            raise ValueError("inputs must be an object of strings")
+    if radios is not None:
+        if not isinstance(radios, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in radios.items()):
+            raise ValueError("radios must be an object of strings")
+    for block in page.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        block_id = block.get("id")
+        if kind == "input" and inputs and block_id in inputs:
+            block["value"] = inputs[block_id]
+        elif kind == "radio" and radios and block_id in radios:
+            choice = radios[block_id]
+            options = [option for option in block.get("options") or []
+                       if isinstance(option, dict)]
+            if any(option.get("id") == choice for option in options):
+                for option in options:
+                    option["selected"] = option.get("id") == choice
+
+
+def _car_page_finish(updated: dict, prompt: str, label: str):
+    updated["rows"] = _car_page_rows(updated)
+    return updated, prompt, label
+
+
 def apply_car_page_interaction(page: dict, element: str, action: str,
                                value: str = "") -> tuple[dict, str, str]:
     """Validate one car interaction against the model and return (page, prompt, label)."""
@@ -2597,13 +2848,13 @@ def apply_car_page_interaction(page: dict, element: str, action: str,
             label = _with_context(
                 block_context, _clean_text(block.get("label") or element))
             choice = _clean_text(option.get("label") or option.get("id") or value)
-            return updated, f"Lavish page: {label} = {choice}", label
+            return _car_page_finish(updated, f"Lavish page: {label} = {choice}", label)
         if kind == "input" and block.get("id") == element:
             block["value"] = value
             label = _with_context(
                 block_context, _clean_text(block.get("label") or element))
             prompt = f"Lavish page: {label} = {value.strip()}"
-            return updated, prompt, label
+            return _car_page_finish(updated, prompt, label)
         if kind == "buttons":
             button = next((item for item in block.get("items") or []
                            if item.get("id") == element), None)
@@ -2617,14 +2868,14 @@ def apply_car_page_interaction(page: dict, element: str, action: str,
                     prompt = f"Lavish page: {context}: pressed {base_label}"
                 else:
                     prompt = f"Lavish page: pressed {base_label}"
-                return updated, prompt, label
+                return _car_page_finish(updated, prompt, label)
         if kind == "rows":
             row = next((item for item in block.get("items") or []
                         if item.get("id") == element), None)
             if row is not None:
                 label = _with_context(
                     block_context, _clean_text(row.get("title") or element))
-                return updated, f"Lavish page: selected {label}", label
+                return _car_page_finish(updated, f"Lavish page: selected {label}", label)
     raise ValueError("unknown element")
 
 
@@ -2651,6 +2902,7 @@ def interact_with_car_page(sid: str, data: dict) -> dict:
     title = stored.get(raw_url, {}).get("title", "")
     html = fetch_lavish_html(raw_url)
     page = lavish_html_to_car_page(html, raw_url, title)
+    _car_page_apply_form(page, data)
     updated, prompt, label = apply_car_page_interaction(page, element, action, value)
     selector = _car_page_selector(updated, _clean_text(element),
                                   _clean_text(action).lower(), value)
@@ -3233,6 +3485,21 @@ class Handler(BaseHTTPRequestHandler):
                 and parts[3] in ("interaction", "interact"):
             try:
                 page = interact_with_car_page(parts[1], data)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._send(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                return self._send(502, {"error": str(exc)})
+            return self._send(200, page)
+
+        if len(parts) == 3 and parts[0] == "sessions" \
+                and parts[2] in ("car-page", "carpage", "car_page"):
+            url = data.get("url")
+            if url is not None and not isinstance(url, str):
+                return self._send(400, {"error": "url must be a string"})
+            try:
+                page = car_page_for_session(parts[1], url, data)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             except LookupError as exc:
