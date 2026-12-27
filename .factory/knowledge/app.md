@@ -47,7 +47,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
   decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
   and a second send while waiting, and load/send drop blank messages while keeping all
-  loaded pages. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  loaded pages. Raw-message history window fixtures shared with the bridge tests are in
+  `tests/fixtures/history_window.json`. `PhoneChat.kt` maps that state for the phone
+  (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain
@@ -627,6 +629,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   to `Closed`, other failures to `Failed("Could not load the card")` or `Open.error`.
   `app` declares `kotlinx-coroutines-android:1.9.0` directly.
 
+- App version (#184): `AppVersionInfo(versionCode: Int?, versionName, buildDate)` in
+  `shared/commonMain/AppVersionInfo.kt` formats `versionLine` as
+  `<versionCode> · built <yyyy-MM-dd>`, or `built <yyyy-MM-dd>` when `versionCode` is null
+  (both covered by `AppVersionInfoTest`). `AeSessionsScreen` takes `versionInfo` and shows
+  a quiet `About` entry below the last session row (`sessions_about`); `AeAboutDialog`
+  shows the line, `versionName` and copies the exact line to the clipboard via
+  `LocalClipboardManager` (tags `about_dialog`, `about_version`, `about_close`, E2E
+  `aboutDialog_showsVersionAndCopiesTheLine`). `appVersionName` in `gradle.properties` is
+  the single source for the version name read by both `app` and `desktop`. Phone builds
+  the values from `BuildConfig.VERSION_CODE`/`VERSION_NAME` and `BUILD_DATE`, generated in
+  `app/build.gradle.kts` (`buildConfig = true`, `LocalDate.now(ZoneOffset.UTC)`); desktop
+  gets `desktopVersionInfo` (`versionCode = null`) from the `generateBuildInfo` task in
+  `desktop/build.gradle.kts`, which declares `buildDate` and `appVersionName` as task
+  inputs so a new date reruns it. In Gradle Kotlin DSL `java.time.LocalDate` does not
+  resolve (`java` is the Java extension); import `java.time.LocalDate`/`ZoneOffset` at
+  the top of the script.
+
 ## Session delete (#51; local-list switch #113, #116)
 
 - `BridgeClient.deleteSession(sessionId): Boolean` / `HttpBridgeClient` still map
@@ -1189,3 +1208,31 @@ Application ID: `de.hohlbein.agenteverywhere`.
   default is gone.
 - Test fakes implement one role each (11 fakes shrunk from full `BridgeClient` to the
   role their subject uses).
+
+## Car template limits (#218, 2026-12-27)
+
+- Verified from the Car App Library docs/source (no car run): `ListTemplate` rows come
+  from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`; the library default
+  and minimum is 6 (`content_limit_list` in `integers.xml`), the host may allow more, and
+  `ListTemplate.Builder.build()` keeps at most 100 items (`MAX_ALLOWED_ITEMS`). Row title
+  is mandatory and up to 2 lines (wrapped or after a line break) per the Rows design
+  guide (https://developer.android.com/design/ui/cars/guides/components/row); the
+  `setTitle` javadoc states no line count. `Row.addText` secondary text is up to 2 lines
+  in a `ListTemplate` (two strings: one line each; one string: wraps up to 2 lines;
+  longer text is truncated while driving, shown in full only when parked). The library
+  sets no character counts, so the 80/120 char caps in `bridge.py` and
+  `CarPageTemplate.kt` are app budgets.
+- `CarPageTemplate` uses the 6-row default as a fixed cap. Status rows take 0-2 rows
+  (plus 1 interaction-error row when present), and a phone-hint row takes 1 when content
+  is pruned. Microphone/input rows: a single input is always 1 row (`Speak answer`).
+  Several inputs with page content take 2 rows when there is no status row (1 input +
+  `More fields on the phone`, via `CAR_PAGE_CONTENT_RESERVE = 4`), but only 1 row with 1
+  or 2 status rows (reserve shrinks to `budget - 1`, detail says `N more fields`).
+  Several inputs without page content (pure form page) have `contentReserve = 0` and may
+  use all `6 - statusRows.size` rows: up to 6 with no status row (6 input rows, or 5 +
+  `More fields on the phone` for >6 inputs), 5 with one, 4 with two. So there is no
+  fixed 3-row reserve: with content it is 1-4 rows including status, and without content
+  the 0-2 status rows sit beside up to 6 - status rows of inputs. `bridge.py` still
+  keeps `CAR_PAGE_MAX_ROWS = 5` assuming one reserved row; #219 makes the bridge own the
+  final row budget. Details in
+  `docs/architecture.md` section "Car template limits".
