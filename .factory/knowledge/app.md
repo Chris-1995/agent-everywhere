@@ -43,7 +43,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
   decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
   and a second send while waiting, and load/send drop blank messages while keeping all
-  loaded pages. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  loaded pages. Raw-message history window fixtures shared with the bridge tests are in
+  `tests/fixtures/history_window.json`. `PhoneChat.kt` maps that state for the phone
+  (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain
