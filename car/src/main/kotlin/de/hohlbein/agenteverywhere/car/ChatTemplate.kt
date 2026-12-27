@@ -81,7 +81,7 @@ fun buildChatTemplate(
     val modelRow = modelLabel?.let { label ->
         val row = Row.Builder()
             .setTitle(MODEL_ROW_TITLE)
-        row.addText(carRowText(label, CAR_PAGE_ROW_TEXT_MAX))
+        row.addText(label)
         row.build()
     }
     val olderRow = if (hasMoreOlder) loadOlderRow(loadingOlder) else null
@@ -90,7 +90,7 @@ fun buildChatTemplate(
         val row = Row.Builder()
             .setTitle(OPEN_PAGE_TITLE)
         val detail = title.trim()
-        if (detail.isNotEmpty()) row.addText(detail.take(80))
+        if (detail.isNotEmpty()) row.addText(detail)
         row.build()
     }
     val historyRow = Row.Builder()

@@ -500,6 +500,133 @@ class CarPageHtmlTest(unittest.TestCase):
         self.assertIn("more list items", page["fallback"])
         self.assertEqual(page["phone_hint"], "Full page on the phone")
 
+    def test_delivers_host_safe_truncated_rows_with_more_on_the_phone(self):
+        paragraphs = "".join(
+            f"<p>{('W' * 200)} {index}</p>" for index in range(10)
+        )
+        page = self.bridge.lavish_html_to_car_page(paragraphs)
+        rows = page["rows"]
+
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+        for row in rows:
+            self.assertLessEqual(len(row["title"]), self.bridge.CAR_PAGE_ROW_TITLE_MAX)
+            self.assertLessEqual(
+                len(row.get("text", "")), self.bridge.CAR_PAGE_ROW_TEXT_MAX
+            )
+        self.assertEqual(rows[-1]["title"], "More on the phone")
+        self.assertEqual(rows[-1]["text"], "Full page on the phone")
+
+    def test_single_input_emits_truncated_speak_row_within_the_budget(self):
+        html = ("<p>Intro</p><label>Notiz <textarea name='note'>"
+                + "x" * 300 + "</textarea></label>")
+        page = self.bridge.lavish_html_to_car_page(html)
+        rows = page["rows"]
+
+        speak = next(row for row in rows if row.get("action") == "speak")
+        self.assertEqual(speak["title"], "Speak answer")
+        self.assertEqual(speak["element"], "note")
+        self.assertTrue(speak.get("mic"))
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+
+    def test_many_inputs_emit_microphone_rows_and_more_fields_summary(self):
+        fields = "".join(
+            f"<label>Field {index}<input name='f{index}' value='v{index}'></label>"
+            for index in range(7)
+        )
+        page = self.bridge.lavish_html_to_car_page(f"<form>{fields}</form>")
+        rows = page["rows"]
+
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+        summary = next(row for row in rows if row["title"] == "More fields on the phone")
+        self.assertIn("more fields", summary["text"])
+        self.assertIn("Full page on the phone", summary["text"])
+        input_rows = [row for row in rows if row.get("action") == "input"]
+        self.assertGreaterEqual(len(input_rows), 1)
+        self.assertTrue(rows[-1].get("mic"))
+        for row in rows:
+            self.assertLessEqual(len(row["title"]), self.bridge.CAR_PAGE_ROW_TITLE_MAX)
+            self.assertLessEqual(
+                len(row.get("text", "")), self.bridge.CAR_PAGE_ROW_TEXT_MAX
+            )
+
+    def test_unsupported_blocks_keep_fallback_row_and_phone_hint(self):
+        html = "<p>Intro</p><table><tr><td>x</td></tr></table>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        rows = page["rows"]
+
+        self.assertEqual(rows[-1]["title"], "Not shown here: table.")
+        self.assertEqual(rows[-1]["text"], "Full page on the phone")
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+
+    def test_interaction_recomputes_the_delivered_rows(self):
+        radio_html = """<form><fieldset><legend>Plan</legend>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            </fieldset></form>"""
+        page = self.bridge.lavish_html_to_car_page(radio_html)
+        updated, _, _ = self.bridge.apply_car_page_interaction(
+            page, "plan", "select", "b")
+        row_b = next(row for row in updated["rows"] if row.get("option") == "b")
+        self.assertIn("Selected", row_b["text"])
+
+        input_html = """<label>Note <textarea name="note">hi</textarea></label>"""
+        page = self.bridge.lavish_html_to_car_page(input_html)
+        updated, _, _ = self.bridge.apply_car_page_interaction(
+            page, "note", "input", "new text")
+        speak = next(row for row in updated["rows"] if row.get("action") == "speak")
+        self.assertIn("new text", speak["text"])
+
+    def test_form_overlay_recomputes_rows_with_bridge_truncation(self):
+        html = """<form>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            <label>Note <textarea name="note">old</textarea></label></form>"""
+        page = self.bridge.lavish_html_to_car_page(html)
+        long_value = "n" * 300
+        self.bridge._car_page_apply_form(page, {
+            "inputs": {"note": long_value},
+            "radios": {"plan": "b"},
+        })
+        page["rows"] = self.bridge._car_page_rows(page)
+
+        note = next(block for block in page["blocks"]
+                    if block["type"] == "input" and block["id"] == "note")
+        radio = next(block for block in page["blocks"]
+                     if block["type"] == "radio" and block["id"] == "plan")
+        self.assertEqual(note["value"], long_value)
+        self.assertEqual(
+            [option["id"] for option in radio["options"] if option["selected"]],
+            ["b"],
+        )
+        speak = next(row for row in page["rows"] if row.get("action") == "speak")
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
+        selected = next(row for row in page["rows"] if row.get("option") == "b")
+        self.assertIn("Selected", selected["text"])
+        unselected = next(row for row in page["rows"] if row.get("option") == "a")
+        self.assertNotIn("Selected", unselected.get("text", ""))
+
+    def test_car_reserved_rows_cover_status_and_error_rows(self):
+        self.assertEqual(self.bridge.CAR_PAGE_MAX_ROWS, 6)
+        self.assertGreaterEqual(
+            self.bridge.CAR_PAGE_CAR_RESERVE,
+            self.bridge.CAR_PAGE_STATUS_RESERVE + self.bridge.CAR_PAGE_ERROR_RESERVE,
+        )
+
     def test_fetch_reads_local_lavish_state_file(self):
         artefact = Path(self.tmp.name) / "page.html"
         artefact.write_text("<h1>Local page</h1>", encoding="utf-8")
@@ -2278,6 +2405,46 @@ class BridgeHttpTest(unittest.TestCase):
         sent = prompt.call_args
         self.assertIn("new text", sent.args[1])
         self.assertEqual(sent.args[2], "note")
+
+        form_html = """<form>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            <label>Note <textarea name="note">old</textarea></label></form>"""
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=form_html), \
+                unittest.mock.patch.object(
+                    self.bridge, "post_lavish_prompt", return_value={}):
+            code, interacted = self._post_json(
+                "/sessions/ses_x/page/interaction",
+                {"element": "plan", "action": "select", "value": "b",
+                 "inputs": {"note": "previous answer"}},
+            )
+        self.assertEqual(code, 200)
+        note = next(b for b in interacted["blocks"] if b.get("id") == "note")
+        self.assertEqual(note["value"], "previous answer")
+        radio = next(b for b in interacted["blocks"] if b.get("type") == "radio")
+        self.assertEqual(
+            [o["id"] for o in radio["options"] if o["selected"]], ["b"])
+        speak = next(r for r in interacted["rows"] if r.get("action") == "speak")
+        self.assertIn("previous answer", speak["text"])
+        option_b = next(r for r in interacted["rows"] if r.get("option") == "b")
+        self.assertIn("Selected", option_b["text"])
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=form_html):
+            code, refreshed = self._post_json(
+                "/sessions/ses_x/car-page",
+                {"inputs": {"note": "x" * 300}, "radios": {"plan": "b"}},
+            )
+        self.assertEqual(code, 200)
+        note = next(b for b in refreshed["blocks"] if b.get("id") == "note")
+        self.assertEqual(note["value"], "x" * 300)
+        radio = next(b for b in refreshed["blocks"] if b.get("type") == "radio")
+        self.assertEqual(
+            [o["id"] for o in radio["options"] if o["selected"]], ["b"])
+        speak = next(r for r in refreshed["rows"] if r.get("action") == "speak")
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
 
         with unittest.mock.patch.object(
                 self.bridge, "fetch_lavish_html", return_value=html):

@@ -14,33 +14,20 @@ import androidx.car.app.model.RowSection
 import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.SectionedItemTemplate
 import androidx.car.app.model.Template
-import de.hohlbein.agenteverywhere.shared.CAR_PAGE_PHONE_HINT
 import de.hohlbein.agenteverywhere.shared.CarPage
 import de.hohlbein.agenteverywhere.shared.CarPageBlock
+import de.hohlbein.agenteverywhere.shared.CarPageRow
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 
-internal const val CAR_PAGE_MAX_ROWS = 6
-internal const val CAR_PAGE_CONTENT_RESERVE = 4
-internal const val CAR_PAGE_ROW_TITLE_MAX = 80
-internal const val CAR_PAGE_ROW_TEXT_MAX = 120
 internal const val CAR_PAGE_SPEAK_TITLE = "Speak answer"
-internal const val CAR_PAGE_MORE_TITLE = "More on the phone"
-internal const val CAR_PAGE_MORE_INPUTS_TITLE = "More fields on the phone"
 internal const val CAR_PAGE_NO_CONTENT = "No supported content on this page"
 internal const val CAR_PAGE_LOADING = "Loading page…"
 internal const val CAR_PAGE_INPUT_TITLE = "Answer"
 
-/** Truncates row text to the host's two-line budget while driving. */
-internal fun carRowText(value: String, limit: Int): String {
-    val clean = value.trim().replace(Regex("\\s+"), " ")
-    if (clean.length <= limit) return clean
-    return clean.take((limit - 1).coerceAtLeast(1)).trimEnd() + "…"
-}
-
 /**
- * Renders the page model with the car templates. At most six rows are emitted,
- * the bottom row is the microphone entry point when the page has inputs, and
- * loading/error states are static messages instead of spinner animations.
+ * Renders the page rows the bridge delivered with the car templates. The bridge owns the
+ * host limits and row budget; this layout adds only the status rows and interaction-error
+ * row around the given rows. Loading/error states are static messages instead of spinners.
  */
 fun buildCarPageTemplate(
     title: String,
@@ -136,13 +123,13 @@ fun buildCarPageMessageTemplate(
     actionTitle: String? = null,
     onAction: () -> Unit = {},
 ): MessageTemplate {
-    val body = carRowText(message.ifBlank { "Page unavailable" }, 220)
+    val body = message.ifBlank { "Page unavailable" }
     val builder = MessageTemplate.Builder(body)
         .setHeader(statusHeader(title, status, context))
     if (!actionTitle.isNullOrBlank()) {
         builder.addAction(
             Action.Builder()
-                .setTitle(carRowText(actionTitle, 24))
+                .setTitle(actionTitle)
                 .setOnClickListener { onAction() }
                 .build(),
         )
@@ -150,7 +137,7 @@ fun buildCarPageMessageTemplate(
     return builder.build()
 }
 
-/** Detail page with up to four non-tappable rows and at most two button actions. */
+/** Detail page with the non-interactive rows and at most two button actions. */
 fun buildCarPagePaneTemplate(
     title: String,
     page: CarPage,
@@ -160,10 +147,10 @@ fun buildCarPagePaneTemplate(
     onButton: (buttonId: String) -> Unit = {},
 ): PaneTemplate {
     val pane = Pane.Builder()
-    val rows = statusRows(status) + paneRows(page)
-    rows.take(4).forEach { pane.addRow(it) }
-    page.blocks.filterIsInstance<CarPageBlock.Image>()
-        .firstNotNullOfOrNull { imageFor(it.url) }
+    (statusRows(status) + paneRows(page)).forEach { pane.addRow(it) }
+    page.rows.map { it.imageUrl }
+        .firstOrNull { it.isNotEmpty() }
+        ?.let(imageFor)
         ?.let { pane.setImage(it) }
     page.blocks.filterIsInstance<CarPageBlock.Buttons>()
         .flatMap { it.items }
@@ -172,7 +159,7 @@ fun buildCarPagePaneTemplate(
         .forEach { button ->
             pane.addAction(
                 Action.Builder()
-                    .setTitle(carRowText(button.label.ifBlank { "Open" }, 24))
+                    .setTitle(button.label.ifBlank { "Open" })
                     .setOnClickListener { onButton(button.id) }
                     .build(),
             )
@@ -182,55 +169,13 @@ fun buildCarPagePaneTemplate(
         .build()
 }
 
-private fun paneRows(page: CarPage): List<Row> {
-    val rows = mutableListOf<Row>()
-    var clipped = false
-    page.blocks.forEach { block ->
-        when (block) {
-            is CarPageBlock.Text -> {
-                val clean = carRowText(block.text, Int.MAX_VALUE)
-                if (clean.isEmpty()) return@forEach
-                val title = carRowText(clean, CAR_PAGE_ROW_TITLE_MAX)
-                val row = Row.Builder().setTitle(title)
-                if (clean.length > CAR_PAGE_ROW_TITLE_MAX) {
-                    val rest = carRowText(clean.drop(CAR_PAGE_ROW_TITLE_MAX), CAR_PAGE_ROW_TEXT_MAX)
-                    if (rest.isNotEmpty()) row.addText(rest)
-                }
-                if (clean.length > CAR_PAGE_ROW_TITLE_MAX + CAR_PAGE_ROW_TEXT_MAX) clipped = true
-                rows += row.build()
-            }
-            is CarPageBlock.Rows -> {
-                block.items.forEach { item ->
-                    val title = carRowText(item.title, CAR_PAGE_ROW_TITLE_MAX)
-                    if (title.isNotEmpty()) {
-                        val row = Row.Builder().setTitle(title)
-                        val detail = carRowText(item.text, CAR_PAGE_ROW_TEXT_MAX)
-                        if (detail.isNotEmpty()) row.addText(detail)
-                        rows += row.build()
-                    }
-                }
-            }
-            is CarPageBlock.Image -> {
-                val alt = carRowText(block.alt.ifBlank { "Image" }, CAR_PAGE_ROW_TITLE_MAX)
-                rows += Row.Builder().setTitle(alt).build()
-            }
-            else -> Unit
-        }
+/** Pane rows stay title-only; the page image is shown once on the pane itself. */
+private fun paneRows(page: CarPage): List<Row> =
+    page.rows.filter { it.action.isEmpty() }.map { row ->
+        val builder = Row.Builder().setTitle(row.title)
+        if (row.text.isNotEmpty()) builder.addText(row.text)
+        builder.build()
     }
-    if (page.fallback.isNotBlank()) {
-        val row = Row.Builder()
-            .setTitle(carRowText(page.fallback, CAR_PAGE_ROW_TITLE_MAX))
-        val hint = carRowText(page.phoneHint.ifBlank { CAR_PAGE_PHONE_HINT }, CAR_PAGE_ROW_TEXT_MAX)
-        if (hint.isNotEmpty()) row.addText(hint)
-        rows += row.build()
-    } else if (clipped) {
-        val row = Row.Builder().setTitle(CAR_PAGE_MORE_TITLE)
-        val hint = carRowText(page.phoneHint.ifBlank { CAR_PAGE_PHONE_HINT }, CAR_PAGE_ROW_TEXT_MAX)
-        if (hint.isNotEmpty()) row.addText(hint)
-        rows += row.build()
-    }
-    return rows
-}
 
 private fun isShortPanePage(page: CarPage, status: ConnectionStatus): Boolean {
     val blocks = page.blocks
@@ -268,185 +213,46 @@ internal fun carPageRows(
     error: String? = null,
     onRetry: () -> Unit = {},
 ): List<Row> {
-    val statusRows = statusRows(status).toMutableList()
-    if (!error.isNullOrBlank()) {
-        val errorText = error ?: ""
-        val errorRow = Row.Builder()
-            .setTitle(carRowText(errorText, CAR_PAGE_ROW_TITLE_MAX))
-            .addText("Tap to reload")
-        errorRow.setOnClickListener { onRetry() }
-        statusRows += errorRow.build()
-    }
-    val candidates = mutableListOf<Row>()
-    val textRun = StringBuilder()
-
-    fun flushTextRun() {
-        val combined = textRun.toString().trim().replace(Regex("\\s+"), " ")
-        textRun.clear()
-        if (combined.isEmpty()) return
-        var remaining = combined
-        val rowMax = CAR_PAGE_ROW_TITLE_MAX + CAR_PAGE_ROW_TEXT_MAX
-        while (remaining.isNotEmpty()) {
-            val title = carRowText(remaining, CAR_PAGE_ROW_TITLE_MAX)
-            if (title.isEmpty()) break
-            val row = Row.Builder().setTitle(title)
-            if (remaining.length > CAR_PAGE_ROW_TITLE_MAX) {
-                val rest = carRowText(remaining.drop(CAR_PAGE_ROW_TITLE_MAX), CAR_PAGE_ROW_TEXT_MAX)
-                if (rest.isNotEmpty()) row.addText(rest)
-            }
-            candidates += row.build()
-            if (remaining.length <= rowMax) break
-            remaining = remaining.drop(rowMax).trimStart()
-        }
-    }
-
-    page.blocks.forEach { block ->
-        if (block !is CarPageBlock.Text) flushTextRun()
-        when (block) {
-            is CarPageBlock.Text -> {
-                if (textRun.length > 0) textRun.append(' ')
-                textRun.append(block.text.trim())
-            }
-            is CarPageBlock.Rows -> {
-                val label = carRowText(block.label, CAR_PAGE_ROW_TITLE_MAX)
-                if (label.isNotEmpty()) {
-                    candidates += Row.Builder().setTitle(label).build()
-                }
-                block.items.forEach { item ->
-                    val title = carRowText(item.title, CAR_PAGE_ROW_TITLE_MAX)
-                    if (title.isEmpty()) return@forEach
-                    val row = Row.Builder().setTitle(title)
-                    val detail = carRowText(item.text, CAR_PAGE_ROW_TEXT_MAX)
-                    if (detail.isNotEmpty()) row.addText(detail)
-                    candidates += row.build()
-                }
-            }
-            is CarPageBlock.Radio -> {
-                block.options.forEach { option ->
-                    val row = Row.Builder()
-                        .setTitle(carRowText(option.label.ifBlank { option.id }, CAR_PAGE_ROW_TITLE_MAX))
-                    val detail = listOfNotNull(
-                        option.text.takeIf { it.isNotBlank() },
-                        "Selected".takeIf { option.selected },
-                    ).joinToString(" · ")
-                    if (detail.isNotEmpty()) row.addText(carRowText(detail, CAR_PAGE_ROW_TEXT_MAX))
-                    row.setOnClickListener { onSelect(block.id, option.id) }
-                    candidates += row.build()
-                }
-                if (block.options.isEmpty()) {
-                    val label = carRowText(block.label, CAR_PAGE_ROW_TITLE_MAX)
-                    if (label.isNotEmpty()) candidates += Row.Builder().setTitle(label).build()
-                }
-            }
-            is CarPageBlock.Buttons -> {
-                block.items.forEach { button ->
-                    val row = Row.Builder()
-                        .setTitle(carRowText(button.label.ifBlank { "Button" }, CAR_PAGE_ROW_TITLE_MAX))
-                        .setEnabled(button.enabled)
-                    if (button.enabled) {
-                        row.setOnClickListener { onButton(button.id) }
-                    }
-                    candidates += row.build()
-                }
-            }
-            is CarPageBlock.Input -> Unit
-            is CarPageBlock.Image -> {
-                val row = Row.Builder()
-                    .setTitle(carRowText(block.alt.ifBlank { "Image" }, CAR_PAGE_ROW_TITLE_MAX))
-                imageFor(block.url)?.let { row.setImage(it) }
-                candidates += row.build()
-            }
-        }
-    }
-    flushTextRun()
-
-    val budget = (CAR_PAGE_MAX_ROWS - statusRows.size).coerceAtLeast(1)
-    val fallback = page.fallback.trim()
-    val hasContent = candidates.isNotEmpty() || fallback.isNotEmpty()
-    // Inputs collapse behind the More fields summary when the page has content
-    // of its own, leaving room for at least three content rows and the hint.
-    val contentReserve = if (hasContent) {
-        minOf(CAR_PAGE_CONTENT_RESERVE, (budget - 1).coerceAtLeast(1))
-    } else {
-        0
-    }
-    val inputBudget = if (hasContent) (budget - contentReserve).coerceAtLeast(1) else budget
-    val inputs = page.inputs
-    val inputRows = mutableListOf<Row>()
-    var inputSummary: Row? = null
-
-    if (inputs.size == 1) {
-        val input = inputs.single()
-        val title = carRowText(input.label.ifBlank { input.id }, CAR_PAGE_ROW_TITLE_MAX)
-        val value = if (input.value.isNotBlank()) input.value else input.placeholder
-        val row = Row.Builder().setTitle(CAR_PAGE_SPEAK_TITLE)
-        val detail = listOfNotNull(
-            title.takeIf { it.isNotBlank() },
-            value.takeIf { it.isNotBlank() },
-        ).joinToString(": ")
-        if (detail.isNotBlank()) row.addText(carRowText(detail, CAR_PAGE_ROW_TEXT_MAX))
-        if (context != null) {
-            row.setImage(CarTheme.icon(context, R.drawable.ic_car_mic, CarTheme.inkMuted))
-        }
-        row.setOnClickListener { onSpeak() }
-        inputRows += row.build()
-    } else if (inputs.size > 1) {
-        val shown = when {
-            inputs.size <= inputBudget -> inputs.size
-            inputBudget <= 1 -> 1
-            else -> inputBudget - 1
-        }
-        val omitted = inputs.size - shown
-        inputs.take(shown).forEachIndexed { index, input ->
-            val row = Row.Builder()
-                .setTitle(carRowText(input.label.ifBlank { input.id }, CAR_PAGE_ROW_TITLE_MAX))
-            val value = if (input.value.isNotBlank()) input.value else input.placeholder
-            val detail = listOfNotNull(
-                value.takeIf { it.isNotBlank() },
-                "$omitted more fields".takeIf { omitted > 0 && inputBudget <= 1 },
-            ).joinToString(" · ")
-            if (detail.isNotBlank()) row.addText(carRowText(detail, CAR_PAGE_ROW_TEXT_MAX))
-            if (context != null && index == shown - 1) {
-                row.setImage(CarTheme.icon(context, R.drawable.ic_car_mic, CarTheme.inkMuted))
-            }
-            row.setOnClickListener { onInput(input.id) }
-            inputRows += row.build()
-        }
-        if (omitted > 0 && inputBudget > 1) {
-            val hint = carRowText(
-                page.phoneHint.ifBlank { CAR_PAGE_PHONE_HINT },
-                CAR_PAGE_ROW_TEXT_MAX,
-            )
-            inputSummary = Row.Builder()
-                .setTitle(CAR_PAGE_MORE_INPUTS_TITLE)
-                .addText(carRowText("$omitted more fields · $hint", CAR_PAGE_ROW_TEXT_MAX))
-                .setOnClickListener { onInput(inputs[shown].id) }
-                .build()
-        }
-    }
-
-    val fixed = statusRows.size + inputRows.size + if (inputSummary != null) 1 else 0
-    val available = (CAR_PAGE_MAX_ROWS - fixed).coerceAtLeast(0)
-    val hintNeeded = fallback.isNotEmpty() || candidates.size > available
-    val contentLimit = if (hintNeeded) (available - 1).coerceAtLeast(0) else available
-    val chosen = candidates.take(contentLimit)
     val rows = mutableListOf<Row>()
-    rows += statusRows
-    rows += chosen
-    if (hintNeeded && available >= 1) {
-        val title = if (fallback.isNotEmpty()) {
-            carRowText(fallback, CAR_PAGE_ROW_TITLE_MAX)
-        } else {
-            CAR_PAGE_MORE_TITLE
-        }
-        val row = Row.Builder().setTitle(title)
-        val detail = carRowText(page.phoneHint.ifBlank { CAR_PAGE_PHONE_HINT }, CAR_PAGE_ROW_TEXT_MAX)
-        if (detail.isNotEmpty()) row.addText(detail)
+    rows += statusRows(status)
+    if (!error.isNullOrBlank()) {
+        val row = Row.Builder()
+            .setTitle(error)
+            .addText("Tap to reload")
+        row.setOnClickListener { onRetry() }
         rows += row.build()
     }
-    inputSummary?.let { rows += it }
-    rows += inputRows
-    return rows.take(CAR_PAGE_MAX_ROWS)
+    page.rows.forEach { row ->
+        rows += carPageRow(row, context, imageFor, onSelect, onButton, onInput, onSpeak)
+    }
+    return rows
+}
+
+private fun carPageRow(
+    row: CarPageRow,
+    context: Context?,
+    imageFor: (String) -> CarIcon?,
+    onSelect: (String, String) -> Unit,
+    onButton: (String) -> Unit,
+    onInput: (String) -> Unit,
+    onSpeak: () -> Unit,
+): Row {
+    val builder = Row.Builder().setTitle(row.title)
+    if (row.text.isNotEmpty()) builder.addText(row.text)
+    if (row.imageUrl.isNotEmpty()) imageFor(row.imageUrl)?.let { builder.setImage(it) }
+    if (row.mic && context != null) {
+        builder.setImage(CarTheme.icon(context, R.drawable.ic_car_mic, CarTheme.inkMuted))
+    }
+    if (!row.enabled) builder.setEnabled(false)
+    when (row.action) {
+        "select" -> builder.setOnClickListener { onSelect(row.element, row.option) }
+        "button" -> if (row.enabled) {
+            builder.setOnClickListener { onButton(row.element) }
+        }
+        "input" -> builder.setOnClickListener { onInput(row.element) }
+        "speak" -> builder.setOnClickListener { onSpeak() }
+    }
+    return builder.build()
 }
 
 /**
@@ -476,17 +282,14 @@ fun buildCarPageInputTemplate(
     }
     val builder = SearchTemplate.Builder(callback)
         .setHeaderAction(Action.BACK)
-        .setSearchHint(carRowText(label.ifBlank { CAR_PAGE_SPEAK_TITLE }, 40))
+        .setSearchHint(label.ifBlank { CAR_PAGE_SPEAK_TITLE })
         .setShowKeyboardByDefault(false)
     if (initialText.isNotBlank()) builder.setInitialSearchText(initialText)
     val list = ItemList.Builder()
-    val draftText = carRowText(
-        draft.ifBlank { "Tap the search field and speak, or type when parked." },
-        CAR_PAGE_ROW_TEXT_MAX,
-    )
+    val draftText = draft.ifBlank { "Tap the search field and speak, or type when parked." }
     list.addItem(
         Row.Builder()
-            .setTitle(carRowText(label.ifBlank { CAR_PAGE_INPUT_TITLE }, CAR_PAGE_ROW_TITLE_MAX))
+            .setTitle(label.ifBlank { CAR_PAGE_INPUT_TITLE })
             .addText(draftText)
             .build(),
     )
@@ -508,7 +311,7 @@ fun buildCarPageInputTemplate(
             .build(),
     )
     if (error != null) {
-        list.addItem(Row.Builder().setTitle(carRowText(error, CAR_PAGE_ROW_TITLE_MAX)).build())
+        list.addItem(Row.Builder().setTitle(error).build())
     }
     return builder.setItemList(list.build()).build()
 }
