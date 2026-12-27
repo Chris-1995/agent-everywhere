@@ -25,6 +25,12 @@ internal const val LOADING_OLDER_TITLE = "Loading older messages…"
 internal const val HISTORY_ROW_TITLE = "History"
 internal const val OPEN_PAGE_TITLE = "Open Lavish page"
 internal const val MODEL_ROW_TITLE = "Model"
+internal const val VOICE_RECORD_TITLE = "Record voice message"
+internal const val VOICE_STOP_TITLE = "Stop and send"
+internal const val VOICE_RECORDING_TITLE = "Recording…"
+internal const val VOICE_TRANSCRIBING_TITLE = "Transcribing voice message…"
+internal const val VOICE_RETRY_TITLE = "Retry voice message"
+internal const val VOICE_DISCARD_TITLE = "Tap to discard recording"
 // The car host drops list items past the sixth row.
 internal const val CHAT_MAX_ITEMS = 6
 
@@ -56,13 +62,22 @@ fun buildChatTemplate(
     onOpenPage: () -> Unit = {},
     modelLabel: String? = null,
     onOpenModel: () -> Unit = {},
+    voice: CarVoiceState = CarVoiceState(),
+    onVoice: () -> Unit = {},
+    onDiscardVoice: () -> Unit = {},
 ): ListTemplate {
     val headerTitle = sessionTitle(title)
     if (loading) return loadingTemplate(headerTitle, status, context)
     val turns = recentMessages(messages).map(::carMessage)
     val statusItems = statusRows(status)
     val activityRow = activityLine(activity)?.let { Row.Builder().setTitle(it).build() }
-    val errorRow = error?.let { Row.Builder().setTitle(it).build() }
+    val voiceError = voice.error?.takeIf { voice.phase == CarVoicePhase.ERROR }
+    val canDiscardVoice = voice.phase == CarVoicePhase.ERROR && voice.canRetry
+    val errorRow = (error ?: voiceError)?.let { text ->
+        val row = Row.Builder().setTitle(text)
+        if (canDiscardVoice) row.addText(VOICE_DISCARD_TITLE)
+        row.build()
+    }
     val modelRow = modelLabel?.let { label ->
         val row = Row.Builder()
             .setTitle(MODEL_ROW_TITLE)
@@ -70,6 +85,7 @@ fun buildChatTemplate(
         row.build()
     }
     val olderRow = if (hasMoreOlder) loadOlderRow(loadingOlder) else null
+    val voiceRow = voiceRow(voice)
     val pageRow = pageTitle?.let { title ->
         val row = Row.Builder()
             .setTitle(OPEN_PAGE_TITLE)
@@ -80,10 +96,12 @@ fun buildChatTemplate(
     val historyRow = Row.Builder()
         .setTitle(HISTORY_ROW_TITLE)
         .build()
-    // Keep conversation, activity and error rows; the rest fill the remaining slots.
+    // Keep conversation, activity and error rows; an active voice row cannot be dropped.
+    val voiceActive = voiceRow != null && voice.phase != CarVoicePhase.IDLE
     val reserved = statusItems.size + 1 +
         (if (activityRow != null) 1 else 0) +
-        (if (errorRow != null) 1 else 0)
+        (if (errorRow != null) 1 else 0) +
+        (if (voiceActive) 1 else 0)
     val slots = (CHAT_MAX_ITEMS - reserved).coerceAtLeast(0)
     val showModel = modelRow != null && slots >= 1
     val afterModel = (slots - if (showModel) 1 else 0).coerceAtLeast(0)
@@ -91,7 +109,9 @@ fun buildChatTemplate(
     val afterPage = (afterModel - if (showPage) 1 else 0).coerceAtLeast(0)
     val showOlder = olderRow != null && afterPage >= 1
     val afterOlder = (afterPage - if (showOlder) 1 else 0).coerceAtLeast(0)
-    val showHistory = afterOlder >= 1
+    val showVoice = voiceRow != null && (voiceActive || afterOlder >= 1)
+    val afterVoice = (afterOlder - if (showVoice && !voiceActive) 1 else 0).coerceAtLeast(0)
+    val showHistory = afterVoice >= 1
     val list = ItemList.Builder()
     val actions = mutableListOf<() -> Unit>()
     fun add(item: Item, action: () -> Unit) {
@@ -102,6 +122,7 @@ fun buildChatTemplate(
     if (showModel) add(modelRow!!) { onOpenModel() }
     if (showOlder) add(olderRow!!) { if (!loadingOlder) onLoadOlder() }
     if (showPage) add(pageRow!!) { onOpenPage() }
+    if (showVoice) add(voiceRow!!) { onVoice() }
     if (showHistory) add(historyRow) { onOpenHistory() }
     add(
         conversationItem(
@@ -114,7 +135,7 @@ fun buildChatTemplate(
         ),
     ) { onOpenHistory() }
     activityRow?.let { add(it) {} }
-    errorRow?.let { add(it) {} }
+    errorRow?.let { add(it) { if (canDiscardVoice) onDiscardVoice() } }
     // Selectable list because a ConversationItem has no click listener; tapping the
     // conversation card or the History row opens the read-only history screen.
     list.setOnSelectedListener { index -> actions.getOrNull(index)?.invoke() }
@@ -122,6 +143,25 @@ fun buildChatTemplate(
         .setHeader(statusHeader(headerTitle, status, context))
         .setSingleList(list.build())
         .build()
+}
+
+internal fun voiceRow(state: CarVoiceState): Row? = when (state.phase) {
+    CarVoicePhase.IDLE -> Row.Builder()
+        .setTitle(VOICE_RECORD_TITLE)
+        .build()
+    CarVoicePhase.RECORDING -> Row.Builder()
+        .setTitle(VOICE_RECORDING_TITLE)
+        .addText(VOICE_STOP_TITLE)
+        .build()
+    CarVoicePhase.TRANSCRIBING -> Row.Builder()
+        .setTitle(VOICE_TRANSCRIBING_TITLE)
+        .setEnabled(false)
+        .build()
+    CarVoicePhase.ERROR -> {
+        val row = Row.Builder()
+            .setTitle(if (state.canRetry) VOICE_RETRY_TITLE else VOICE_RECORD_TITLE)
+        row.build()
+    }
 }
 
 /** Latest Lavish page: a URL from new chat messages wins over the session snapshot. */

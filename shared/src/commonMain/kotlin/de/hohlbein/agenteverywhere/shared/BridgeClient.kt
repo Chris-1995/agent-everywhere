@@ -45,6 +45,17 @@ interface BridgeClient {
         onActivity: (ToolActivity?) -> Unit,
     ): Reply = say(sessionId, text, onPartial)
 
+    /** Uploads 16 kHz mono 16-bit PCM and returns the assistant reply. */
+    fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        throw UnsupportedOperationException("audio upload not supported")
+
+    fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k)
+
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
             session.copy(
