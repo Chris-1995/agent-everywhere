@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
+import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Template
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -25,13 +26,23 @@ class ChatHistoryScreen(
     private val state: ChatState,
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var windowStart = 0
+    private val paging = HistoryPaging()
+    private val onStateChanged: () -> Unit = { invalidate() }
+    private val contentLimit by lazy {
+        val hostLimit = runCatching {
+            carContext.getCarService(ConstraintManager::class.java)
+                .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+        }.getOrDefault(HISTORY_FALLBACK_ROW_LIMIT)
+        historyRowLimit(hostLimit)
+    }
     private val vpn = VpnWatcher(carContext) { invalidate() }
 
     init {
+        state.addOnChangeListener(onStateChanged)
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 if (event == Lifecycle.Event.ON_DESTROY) {
+                    state.removeOnChangeListener(onStateChanged)
                     vpn.stop()
                     scope.cancel()
                 }
@@ -40,49 +51,55 @@ class ChatHistoryScreen(
         vpn.start()
     }
 
-    private fun loadOlder() {
-        if (state.loadingOlder || !state.hasMoreOlder) return
-        windowStart = 0
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            state.loadOlder()
-            invalidate()
-        }
-        invalidate()
-    }
-
-    private fun showNewer() {
-        windowStart += HISTORY_WINDOW_STEP
-        invalidate()
-    }
-
-    private fun showEarlier() {
-        windowStart = (windowStart - HISTORY_WINDOW_STEP).coerceAtLeast(0)
-        invalidate()
-    }
-
-    override fun onGetTemplate(): Template {
-        val status = ConnectionStatus.of(
+    private fun currentStatus(): ConnectionStatus =
+        ConnectionStatus.of(
             bridgeStatus(
                 checking = state.messages == null || state.reloading,
                 unreachable = state.unreachable,
             ),
             vpn.connected,
         )
+
+    private fun messageSlots(): Int =
+        historyMessageSlots(contentLimit, statusRows(currentStatus()).size)
+
+    private fun loadOlder() {
+        if (state.loadingOlder || state.messages == null) return
+        val messages = state.messages.orEmpty()
+        val step = paging.nextOlderStep(messages, messageSlots()) ?: return
+        if (!step.hasOlderLoaded && !state.hasMoreOlder) return
+        if (step.hasOlderLoaded) {
+            if (paging.advanceTo(messages, step.boundary)) invalidate()
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val loaded = state.loadOlder()
+            if (loaded) paging.advanceTo(state.messages.orEmpty(), step.boundary)
+            invalidate()
+        }
+        invalidate()
+    }
+
+    override fun onGetTemplate(): Template {
+        val status = currentStatus()
+        val messages = state.messages.orEmpty()
+        val loading = state.messages == null || state.reloading
+        if (!loading) {
+            paging.window(messages, historyMessageSlots(contentLimit, statusRows(status).size))
+        }
         return buildChatHistoryTemplate(
             title = session.title,
-            messages = state.messages.orEmpty(),
-            loading = state.messages == null || state.reloading,
+            messages = messages,
+            loading = loading,
             loadingOlder = state.loadingOlder,
             hasMoreOlder = state.hasMoreOlder,
             error = state.error,
             onLoadOlder = ::loadOlder,
-            onBack = { screenManager.pop() },
             kind = session.kind,
             status = status,
             context = carContext,
-            windowStart = windowStart,
-            onNewer = ::showNewer,
-            onOlderWindow = ::showEarlier,
+            listLimit = contentLimit,
+            olderThan = paging.olderThan,
         )
     }
 }

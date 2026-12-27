@@ -5,6 +5,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -17,6 +18,8 @@ private data class RecordedRequest(
     val path: String,
     val body: String,
     val query: String = "",
+    val contentType: String = "",
+    val bodyBytes: ByteArray = ByteArray(0),
 )
 
 private class BridgeStub(
@@ -30,12 +33,15 @@ private class BridgeStub(
 
     init {
         server.createContext("/") { exchange ->
-            val requestBody = exchange.requestBody.bufferedReader().use { it.readText() }
+            val requestBytes = exchange.requestBody.readBytes()
+            val requestBody = String(requestBytes, Charsets.UTF_8)
             val request = RecordedRequest(
                 exchange.requestMethod,
                 exchange.requestURI.path,
                 requestBody,
                 exchange.requestURI.rawQuery.orEmpty(),
+                exchange.requestHeaders.getFirst("Content-Type").orEmpty(),
+                requestBytes,
             )
             requests += request
             val (responseStatus, responseBody) = routes[request.path] ?: (status to this.body)
@@ -246,6 +252,115 @@ class HttpBridgeClientTest {
         )
         assertEquals("https://example.test/page/two", session.page)
         assertTrue(session.hasLavishPage)
+    }
+
+    @Test
+    fun sessionsParsesParentStatusAndRunningChildren() = withStub(
+        body = """{"sessions":[
+            {"id":"ses_child","title":"Child","kind":"factory","parent_id":"ses_parent",
+             "agent":"factory","status":"running","children_running":2,"children_count":3},
+            {"id":"ses_plain","title":"Plain"}
+        ]}""",
+    ) { stub ->
+        val sessions = HttpBridgeClient(stub.url).sessions()
+
+        assertEquals("ses_parent", sessions[0].parentId)
+        assertEquals("factory", sessions[0].agent)
+        assertEquals("running", sessions[0].status)
+        assertEquals(2, sessions[0].childrenRunning)
+        assertEquals(3, sessions[0].childrenCount)
+        assertEquals(null, sessions[1].parentId)
+        assertEquals("", sessions[1].status)
+        assertEquals(0, sessions[1].childrenRunning)
+        assertEquals(0, sessions[1].childrenCount)
+    }
+
+    @Test
+    fun sessionDetailParsesSessionAndToolCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_parent" to (200 to """{
+                "id":"ses_parent","title":"Run","kind":"factory","updated":1700,
+                "parent_id":null,"agent":"general","status":"running","children_running":1,
+                "children_count":2,
+                "tool_calls":[
+                    {"id":"call_1","tool":"shell","command":"pytest -q",
+                     "status":"running","output":"","time":1600}
+                ]
+            }"""),
+        ),
+    ) { stub ->
+        val detail = HttpBridgeClient(stub.url).sessionDetail("ses_parent")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_parent", request.path)
+        assertEquals("ses_parent", detail.session.id)
+        assertEquals("Run", detail.session.title)
+        assertEquals(SessionKind.FACTORY, detail.session.kind)
+        assertEquals(1700L, detail.session.updated)
+        assertEquals("general", detail.session.agent)
+        assertEquals("running", detail.session.status)
+        assertEquals(1, detail.session.childrenRunning)
+        assertEquals(2, detail.session.childrenCount)
+        val call = detail.toolCalls.single()
+        assertEquals(
+            SessionToolCall("call_1", "shell", "pytest -q", "running", "", 1600),
+            call,
+        )
+    }
+
+    @Test
+    fun sessionTreeParsesChildrenWithoutToolCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_parent/tree" to (200 to """{
+                "session":{"id":"ses_parent","title":"Run","kind":"factory","updated":1700,
+                    "parent_id":null,"agent":"general","status":"running",
+                    "children_running":1,"children_count":1},
+                "children":[
+                    {"id":"ses_child","title":"Build","kind":"factory","updated":1600,
+                     "parent_id":"ses_parent","agent":"factory","status":"running",
+                     "children_running":0,"children_count":0}
+                ],
+                "depth_limit":1
+            }"""),
+        ),
+    ) { stub ->
+        val tree = HttpBridgeClient(stub.url).sessionTree("ses_parent")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_parent/tree", request.path)
+        assertEquals("ses_parent", tree.session.id)
+        assertEquals(1, tree.session.childrenCount)
+        val child = tree.children.single()
+        assertEquals("ses_child", child.id)
+        assertEquals("ses_parent", child.parentId)
+        assertEquals("factory", child.agent)
+        assertEquals("running", child.status)
+        assertEquals(1, tree.depthLimit)
+        assertTrue(tree.toolCalls.isEmpty())
+    }
+
+    @Test
+    fun sessionToolCallsParsesShellCalls() = withStub(
+        routes = mapOf(
+            "/sessions/ses_child/tools" to (200 to """{
+                "tool_calls":[
+                    {"id":"call_1","tool":"shell","command":"pytest -q",
+                     "status":"running","output":"12 passed","time":1600}
+                ]
+            }"""),
+        ),
+    ) { stub ->
+        val calls = HttpBridgeClient(stub.url).sessionToolCalls("ses_child")!!
+
+        val request = stub.requests.single()
+        assertEquals("GET", request.method)
+        assertEquals("/sessions/ses_child/tools", request.path)
+        assertEquals(
+            SessionToolCall("call_1", "shell", "pytest -q", "running", "12 passed", 1600),
+            calls.single(),
+        )
     }
 
     @Test
@@ -470,6 +585,87 @@ class HttpBridgeClientTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun sayAudioPostsPcmToAudioEndpointAndParsesReply() = withStub(
+        body = """{"accepted":true,"answer":"Done","time":5,
+            "user":{"text":"voice message","time":4}}""",
+    ) { stub ->
+        val pcm = byteArrayOf(1, 2, 3, 4)
+
+        val reply = HttpBridgeClient(stub.url).sayAudio("ses_one", pcm)
+
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions/ses_one/audio", request.path)
+        assertEquals("audio/l16;rate=16000;channels=1", request.contentType)
+        assertContentEquals(pcm, request.bodyBytes)
+        assertEquals("Done", reply.answer)
+        assertEquals("voice message", reply.user.text)
+        assertEquals(5L, reply.time)
+    }
+
+    @Test
+    fun sayAudioPollsPendingTurnUntilAnswer() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val seen = mutableListOf<String>()
+        val contentTypes = mutableListOf<String>()
+        var polls = 0
+        server.createContext("/") { exchange ->
+            exchange.requestBody.readBytes()
+            seen += "${exchange.requestMethod} ${exchange.requestURI}"
+            if (exchange.requestMethod == "POST") {
+                contentTypes += exchange.requestHeaders.getFirst("Content-Type").orEmpty()
+            }
+            val (status, body) = when {
+                exchange.requestMethod == "POST" -> 202 to """{"accepted":true,"pending":true,
+                    "turn":"t1","partial":"",
+                    "user":{"text":"voice message","time":1}}"""
+                ++polls == 1 -> 202 to """{"accepted":true,"pending":true,"turn":"t1",
+                    "partial":"Half ",
+                    "user":{"text":"voice message","time":1}}"""
+                else -> 200 to """{"accepted":true,"answer":"Half done","time":3,
+                    "user":{"text":"voice message","time":1}}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val partials = mutableListOf<String>()
+            val reply = HttpBridgeClient("http://127.0.0.1:${server.address.port}")
+                .sayAudio("ses_one", byteArrayOf(9, 8), { partials += it }, {})
+
+            assertEquals(listOf("Half "), partials)
+            assertEquals("Half done", reply.answer)
+            assertEquals(
+                listOf(
+                    "POST /sessions/ses_one/audio",
+                    "GET /sessions/ses_one/turn?turn=t1",
+                    "GET /sessions/ses_one/turn?turn=t1",
+                ),
+                seen,
+            )
+            assertEquals(listOf("audio/l16;rate=16000;channels=1"), contentTypes)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun sayAudioMapsNon2xxErrorText() = withStub(
+        status = 502,
+        body = """{"accepted":false,"error":"transcription failed"}""",
+    ) { stub ->
+        val error = assertFailsWith<BridgeResponseException> {
+            HttpBridgeClient(stub.url).sayAudio("ses_one", byteArrayOf(1, 2))
+        }
+
+        assertEquals(502, error.status)
+        assertEquals("transcription failed", error.message)
     }
 
     @Test

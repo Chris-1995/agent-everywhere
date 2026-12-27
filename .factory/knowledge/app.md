@@ -23,7 +23,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   question in card order (end flag only on the last call for `SEND_AND_END`).
   `BridgeClient` interface (`sessions(limit)`,
   `createSession(title = "", channel, device, agent)` returning the new session id,
-  `history(sessionId, limit)`, `say(sessionId, text)`,
+  `history(sessionId, limit)`, `say(sessionId, text)`, `sayAudio(sessionId, pcm16Mono16k)`,
   `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
   `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
   `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
@@ -37,12 +37,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   known local list, including an empty list, instead of leaving `sessions` null;
   `commonTest/PhoneSessionsStateTest.kt` covers it.
   `ChatState` (`ChatState.kt`; `historyLimit` defaults to `CHAT_HISTORY_LIMIT = 100`,
-  the car passes `CHAT_TURNS = 10`, optional `ChatCacheStore`) and `DecisionState`
+  phone and car use that default with `ChatCacheStore`; `recentMessages` keeps the
+  latest `CHAT_TURNS = 10` for the car `ConversationItem`) and `DecisionState`
   (`DecisionState.kt`) hold the conversation and decision state shared by phone and car
   renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
   decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
   and a second send while waiting, and load/send drop blank messages while keeping all
-  loaded pages. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  loaded pages. Raw-message history window fixtures shared with the bridge tests are in
+  `tests/fixtures/history_window.json`. `PhoneChat.kt` maps that state for the phone
+  (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain
@@ -143,21 +146,20 @@ Application ID: `de.hohlbein.agenteverywhere`.
   spinner; `buildSessionListTemplate` shows the load error plus a clickable `Retry` row
   (reload) when the bridge is reachable.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
-  `error`, `loading`, loads `history(session.id, limit = 10)` and trims it to the latest ten
-  non-blank messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
-  wrapper that owns a `ChatState`, launches on `Dispatchers.Main` and
-  calls `invalidate()` on load completion and through the change callback around a send.
-  `send` sets `waiting` and calls the callback before `say` (activity row while the
-  turn runs), appends
+  `error`, `loading`, loads `history(session.id, limit = historyLimit)` (default
+  `CHAT_HISTORY_LIMIT = 100`, cached older pages kept), and sends through
+  `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin wrapper that owns a
+  `ChatState`, launches on `Dispatchers.Main` and calls `invalidate()` on load
+  completion and through the change callback around a send. `send` sets `waiting` and
+  calls the callback before `say` (activity row while the turn runs), appends
   `reply.user` plus assistant message with `reply.time` or sets `error`, drops blank
-  entries and trims `messages` to the latest ten, then clears `waiting` and calls the
-  callback again. `waiting`
+  entries, then clears `waiting` and calls the callback again. `waiting`
   ignores a second reply while a turn is pending. Empty history
   and errors still build one `ConversationItem` with placeholder message `No messages yet`
   and the chat callback, so the reply affordance stays available; a history or send error
   adds a `Row` with the error text below it. `buildChatTemplate` in `ChatTemplate.kt` shows
-  the latest ten non-blank messages; sender is `Me` for role `user` and `Agent` otherwise
-  (the template truncates at ten). Design: `CarMessaging.kt` holds the shared `selfPerson`,
+  the latest ten non-blank messages in the `ConversationItem`; sender is `Me` for role
+  `user` and `Agent` otherwise (the template truncates at ten). Design: `CarMessaging.kt` holds the shared `selfPerson`,
   `senderNameFor(role)`, `carMessage`, `recentMessages`, `placeholderMessage` and
   `loadingTemplate` used by both car templates. `ConversationItem` keeps the message
   sender as a `Bundle` and `Person` reads it back through `Bundle`; JVM unit tests stub
@@ -182,9 +184,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   A blank title stays empty (also in the chat header and notifications, no `(untitled)`
   placeholder); previews take up to five non-blank messages, otherwise one `No messages
   yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
-  its title and sets `Action.BACK` as start header action, and the delete confirmation
-  skips the session title row; `ChatTemplateTest` covers blank headers for loading and
-  loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
+  its title and the delete confirmation skips the session title row. Every car
+  ListTemplate/Message/Pane template sets `Action.BACK` as start header action through
+  `statusHeader` (the SearchTemplates set it directly); on the root session list the
+  `SessionsScreen` `OnBackPressedCallback` cancels a pending delete or leaves the car app
+  with `CarContext.finishCarApp()` because `ScreenManager.pop()` is a no-op at the root.
+  `ChatTemplateTest` covers blank headers for loading and loaded chat and
+  `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
   (explicit create, fixed car create values, error rows, retry, created-session dedupe,
   clearing `unreachable` after a successful create, local `requestDelete`/`cancelDelete`/
@@ -217,6 +223,26 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
   Text goes unchanged to the bridge, no second confirmation.
+- Car voice recording: `ChatTemplate` shows a voice row (idle/recording/transcribing/retry
+  and voice error). `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
+  `RECORD_AUDIO` permission) on a user tap and requests permission via
+  `CarContext.requestPermissions` (parked-safe). Recording reads 16 kHz mono 16-bit PCM
+  in 512-byte chunks (`CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE`) until the user stops it
+  (no pause stop), capped at `CarVoiceRecorder.MAX_AUDIO_BYTES` = 16 MiB (the bridge's
+  `AUDIO_MAX_BYTES`); reaching the cap stops capture and shows `Recording too long` without
+  keeping the audio. It requests transient-exclusive audio focus (speech/navigation
+  attributes) before `startRecording()`, abandons it on stop, destroy and capture end,
+  and a focus loss stops capture as `Recording stopped`. `stopAndSend` uploads through
+  `ChatState.sendAudio`/`BridgeClient.sayAudio` and shows the answer in the same chat.
+  Errors keep the PCM for retry; permission/short-audio/too-long errors discard it. A kept
+  recording's error row can discard it, an active voice row is reserved within the
+  six-item limit, and a host-closed microphone moves the recorder to an error state.
+  `sayAudio` posts to `/sessions/<id>/audio` with a 19-minute read timeout (9 chunks *
+  120 s plus the turn); `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused
+  keeps the PCM). `ChatState.send` returns true for any attempted send, including a
+  failed one whose error the phone restores into the composer; false only for the early
+  blank/not-loaded/waiting guard. `CarVoiceRecorder` is the pure state machine covered
+  by car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service
@@ -307,6 +333,32 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `session-load-timings.txt` to the E2E results directory. The session `LazyColumn` carries
   test tag `sessions_list` so that test can scroll to the last preview row; without the
   scroll a ten-row list does not compose its last row on shorter screens.
+- Phone run tree (#203): session rows with children (or `children_running > 0`) open
+  `AeSessionTreeScreen` instead of the chat via `Session.hasRunTree(localSessions)`
+  (`childrenRunning > 0 || childrenCount > 0 || root factory run || any local child`), so a finished server
+  run whose children are not in the device-local list still opens its tree; the row shows
+  `children_running` next to its kind icon. The tree loads `client.sessionTree(id)`
+  (`GET /sessions/<id>/tree`) once for the parent and its server-side children, so
+  children that were never opened on this device still appear; `SessionTree` carries the
+  parent, children and `depthLimit` (the tree response carries no shell calls). Each
+  visible tree row loads its shell calls lazily with `client.sessionToolCalls(id)`
+  (`GET /sessions/<id>/tools`, falling back to `sessionDetail(id)`), so the rows show
+  before the per-session history fetches finish. The tree shows the parent row, direct
+  children indented one level (depth limit is visible in the header) and shell tool
+  calls under their session; both row types indent with the `Space4` spacing token per
+  level. A blank session title renders no title text and never an `(untitled)` or
+  `Session` header placeholder (same phone title rule as the list). Tapping a session
+  opens its chat, tapping a tool call
+  opens its command/output screen. Phone `ChatListEntry`, `FileChatListStore`,
+  `toSessions`/`refreshFrom`, `PhoneSessionsState.previewsLoaded` and `SessionsFlow.open`
+  keep the metadata through `SessionMeta` (`meta()`, `applyMeta()`, `mergedFrom()`,
+  `mergedFromKeepingCounts()` in `Models.kt`) instead of hand-copied fields; dropping
+  them makes the count 0 and the tree empty. `PhoneApp` registers a `BackHandler` for
+  the tree: back closes the tool output first, then returns to the session list.
+  `FakeBridgeServer` serves `parent_id`/`status`/`children_*` in `/sessions`, plus
+  `/sessions/<id>/tree` and `/sessions/<id>/tools`; `PhoneE2ETest.factoryRunTree_…`
+  covers the overview count, tap-to-tree, indentation, child metadata/chat, shell
+  output and back navigation.
 - Phone sessions and new session (#47, #49): `MainActivity` always shows `PhoneApp`;
   a `session_id` extra becomes `initialSession`/`openRequest` (no `session_kind` means
   decision) so `PhoneApp` routes it through `SessionsFlow` like any other open. `PhoneApp` uses
@@ -388,21 +440,45 @@ Application ID: `de.hohlbein.agenteverywhere`.
   two composition frames after the fetch, keys and markdown control state use stable
   role/time/text occurrence keys so prepending keeps the position and form state, only a
   changed newest message scrolls to item 0, and `Start of session` shows above the oldest
-  message. Car `buildChatTemplate` takes
-  `hasMoreOlder`/`loadingOlder`/`onLoadOlder`/`onOpenHistory`, keeps the `ConversationItem`
-  to the newest ten messages (ListTemplate truncates a conversation to ten and drops the
-  oldest), adds a clickable `Load older messages` row above it that becomes a disabled
-  `Loading older messages…` row while the fetch runs, and offers a `Message history` row
-  once more than ten messages are loaded. That row pushes a separate `ChatHistoryScreen`
-  (sharing the chat's `ChatState`, with its own VPN watcher) so the host back action pops
-  back to `ChatScreen`; it builds `buildChatHistoryTemplate`, a read-only ListTemplate of
-  Rows (plain text via `markdownToPlainText`, sender via `messageSenderLabel`) within the
-  100-item `ListTemplate` limit. The history template pages its window (`windowStart`,
-  `HISTORY_WINDOW_STEP = 80` keeps an overlap so no loaded message is skipped, with
-  `Earlier messages`/`Newer messages` rows), adds the same loading-aware
-  `Load older messages` row (which resets the window to the newly loaded older rows) and
-  shows `Start of session` only when all loaded messages fit in the list. `ChatScreen` and
-  `ChatHistoryScreen` keep the list visible while `loadingOlder`.
+  message. Car `ChatScreen` uses `ChatState` with the shared default
+  `CHAT_HISTORY_LIMIT = 100` and the `FileChatCacheStore` under `filesDir/chat-cache`
+  (the same cache local removal cleans) so the history screen has loaded pages and cached
+  history. The chat `ItemList` is selectable (a `ConversationItem` has no click listener
+  and a selectable list cannot mix in row click listeners): index mapping in
+  `buildChatTemplate` routes the `ConversationItem`, the `History` row (shown
+  whenever the six-item budget allows) and the other action rows; tapping the
+  `ConversationItem` opens history regardless; the
+  `ConversationItem` still shows the newest ten messages for replying and carries
+  `chatCallback` for voice replies, plus a clickable `Load older messages` row that
+  becomes disabled while loading. Both open the separate `ChatHistoryScreen` (sharing
+  the chat's `ChatState`, with its own VPN watcher) so host back pops to `ChatScreen`
+  and from there to the session list; the history screen queries
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` (fallback 6, library cap
+  100) and sizes the list so no more than the host limit of rows is sent.
+  `buildChatHistoryTemplate` renders newest messages first as plain-text Rows
+  (`markdownToPlainText`, sender via `messageSenderLabel`) with a stable-format `Load
+  older` row at the top (`Loading older messages…` secondary text and disabled while
+  fetching, titles/count unchanged) that calls `ChatState.loadOlder()` through the
+  bridge `?before=` cursor when the window reaches the oldest loaded message, or advances
+  locally through already loaded older messages without a bridge call, and moves the
+  window back one page. Paging is anchored to the oldest displayed message key
+  (`HistoryPaging`: `historyMessageKeys` = role/time/text hash plus occurrence counted
+  from the oldest side, `historyWindow` takes messages strictly older than the boundary)
+  instead of a skip count from the newest end, so a new message arriving at the newest
+  end between Load older taps cannot shift the next window into a duplicate, and a
+  partial window or a status row changing the slot count keeps the same boundary. The
+  screen records the oldest rendered key and `nextOlderStep`/`advanceTo` only move the
+  boundary when older messages exist; `historyWindow`/`historyVisibleMessages` and
+  `HistoryPaging` are pure and unit-tested. Messages whose `markdownToPlainText` is
+  blank are filtered out of the history window instead of rendering raw Markdown.
+  `Start of session` replaces the top row once no older page remains; an error is
+  attached as secondary text on the top row to keep row titles/count stable, status rows
+  count against the same limit, and empty history shows `No messages yet`. `ChatScreen`
+  and `ChatHistoryScreen` keep the list visible while `loadingOlder`. `ChatState` has
+  `addOnChangeListener`/`removeOnChangeListener` (notified on load start/finish, send
+  updates, older-page loading and pending changes); `ChatHistoryScreen` subscribes and
+  invalidates on shared-state changes plus removes the listener on destroy, so a reload
+  triggered by `ChatScreen` updates an open history screen.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.
@@ -555,6 +631,24 @@ Application ID: `de.hohlbein.agenteverywhere`.
   other open. Notification replies use the same `NotificationReplyService` and
   `sendReply` path as the car, and mark-as-read cancels the notification and records the
   answer fingerprint, so the background watch does not repeat the card.
+- Phone notifications (#52, #200): the answer card is the shared car notification
+  (`postAnswerNotification`): `MessagingStyle` with the full answer as plain text and
+  the session title, reply (`RemoteInput`) and mark-as-read actions, and
+  `VISIBILITY_PUBLIC` so the text stays readable on the lock screen. One notification
+  id per session, so a second answer updates the same card instead of stacking; every
+  answer re-alerts (no `FLAG_ONLY_ALERT_ONCE`) on the high-importance `messages`
+  channel. Tapping it launches `MainActivity` with `session_id`, `session_title` and
+  `session_kind`, which opens `PhoneApp(initialSession = ...)` directly in the chat or
+  decision screen, and `onNewIntent` updates an already running activity. A
+  `session_id` without kind opens through `PhoneApp` as a decision session, so it is
+  added to the local list like any other open. Notification replies use the same
+  `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
+  the notification. `VisibleChat` (car `CarNotifications.kt`) holds the resumed chat
+  session: `postAnswerNotification` skips it, and `SessionPresence` in `PhoneApp`
+  cancels the card when a session opens (chat or decision) and clears the gate on
+  pause; `MainActivity.applyIntent` cancels on a session intent too. The phone chat no
+  longer posts a card for its own answers.
+
 - Phone local removal (#83, #113, #116): the pull-to-refresh overlay indicator is
   disabled (#71) and reloads show the content `Reloading sessions` row. Each row overflow
   opens `Remove from list` (test tag `session_remove_<id>`); confirming
@@ -571,6 +665,23 @@ Application ID: `de.hohlbein.agenteverywhere`.
   "Send and end" (maps to `Closed("Decision sent")`). A 404 from card or a decision maps
   to `Closed`, other failures to `Failed("Could not load the card")` or `Open.error`.
   `app` declares `kotlinx-coroutines-android:1.9.0` directly.
+
+- App version (#184): `AppVersionInfo(versionCode: Int?, versionName, buildDate)` in
+  `shared/commonMain/AppVersionInfo.kt` formats `versionLine` as
+  `<versionCode> · built <yyyy-MM-dd>`, or `built <yyyy-MM-dd>` when `versionCode` is null
+  (both covered by `AppVersionInfoTest`). `AeSessionsScreen` takes `versionInfo` and shows
+  a quiet `About` entry below the last session row (`sessions_about`); `AeAboutDialog`
+  shows the line, `versionName` and copies the exact line to the clipboard via
+  `LocalClipboardManager` (tags `about_dialog`, `about_version`, `about_close`, E2E
+  `aboutDialog_showsVersionAndCopiesTheLine`). `appVersionName` in `gradle.properties` is
+  the single source for the version name read by both `app` and `desktop`. Phone builds
+  the values from `BuildConfig.VERSION_CODE`/`VERSION_NAME` and `BUILD_DATE`, generated in
+  `app/build.gradle.kts` (`buildConfig = true`, `LocalDate.now(ZoneOffset.UTC)`); desktop
+  gets `desktopVersionInfo` (`versionCode = null`) from the `generateBuildInfo` task in
+  `desktop/build.gradle.kts`, which declares `buildDate` and `appVersionName` as task
+  inputs so a new date reruns it. In Gradle Kotlin DSL `java.time.LocalDate` does not
+  resolve (`java` is the Java extension); import `java.time.LocalDate`/`ZoneOffset` at
+  the top of the script.
 
 ## Session delete (#51; local-list switch #113, #116)
 
@@ -1184,3 +1295,31 @@ Application ID: `de.hohlbein.agenteverywhere`.
   short-lived heads-up is kept: the first successful shot inside that window becomes
   `16-dhu-notification.png`, and once the window has passed the run fails instead of
   copying a stale frame that shows no heads-up.
+## Car template limits (#218, 2026-12-27)
+
+- Verified from the Car App Library docs/source (no car run): `ListTemplate` rows come
+  from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`; the library default
+  and minimum is 6 (`content_limit_list` in `integers.xml`), the host may allow more, and
+  `ListTemplate.Builder.build()` keeps at most 100 items (`MAX_ALLOWED_ITEMS`). Row title
+  is mandatory and up to 2 lines (wrapped or after a line break) per the Rows design
+  guide (https://developer.android.com/design/ui/cars/guides/components/row); the
+  `setTitle` javadoc states no line count. `Row.addText` secondary text is up to 2 lines
+  in a `ListTemplate` (two strings: one line each; one string: wraps up to 2 lines;
+  longer text is truncated while driving, shown in full only when parked). The library
+  sets no character counts, so the 80/120 char caps in `bridge.py` and
+  `CarPageTemplate.kt` are app budgets.
+- `CarPageTemplate` uses the 6-row default as a fixed cap. Status rows take 0-2 rows
+  (plus 1 interaction-error row when present), and a phone-hint row takes 1 when content
+  is pruned. Microphone/input rows: a single input is always 1 row (`Speak answer`).
+  Several inputs with page content take 2 rows when there is no status row (1 input +
+  `More fields on the phone`, via `CAR_PAGE_CONTENT_RESERVE = 4`), but only 1 row with 1
+  or 2 status rows (reserve shrinks to `budget - 1`, detail says `N more fields`).
+  Several inputs without page content (pure form page) have `contentReserve = 0` and may
+  use all `6 - statusRows.size` rows: up to 6 with no status row (6 input rows, or 5 +
+  `More fields on the phone` for >6 inputs), 5 with one, 4 with two. So there is no
+  fixed 3-row reserve: with content it is 1-4 rows including status, and without content
+  the 0-2 status rows sit beside up to 6 - status rows of inputs. `bridge.py` still
+  keeps `CAR_PAGE_MAX_ROWS = 5` assuming one reserved row; #219 makes the bridge own the
+  final row budget. Details in
+  `docs/architecture.md` section "Car template limits".
+

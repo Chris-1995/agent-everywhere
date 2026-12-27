@@ -45,6 +45,15 @@ object VisibleChat : ChatVisibility {
     @Volatile
     var phoneSessionId: String? = null
 
+    /** Phone-side presence helper (main #200): marks a session opened/closed. */
+    fun opened(sessionId: String) {
+        phoneSessionId = sessionId
+    }
+
+    fun closed(sessionId: String) {
+        if (phoneSessionId == sessionId) phoneSessionId = null
+    }
+
     override fun isOpen(sessionId: String): Boolean =
         carSessionId == sessionId || phoneSessionId == sessionId
 }

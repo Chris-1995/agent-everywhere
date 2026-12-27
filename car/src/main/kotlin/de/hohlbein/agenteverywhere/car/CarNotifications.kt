@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.answerFingerprint
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.markdownToPlainText
 
@@ -45,6 +46,10 @@ fun answerLines(messages: List<Message>): List<AnswerLine> =
             fromUser = message.role == "user",
         )
     }
+
+fun cancelAnswerNotification(context: Context, sessionId: String) {
+    NotificationManagerCompat.from(context).cancel(notificationId(sessionId))
+}
 
 fun replyRemoteInput(): RemoteInput =
     RemoteInput.Builder(REPLY_RESULT_KEY)
@@ -192,6 +197,8 @@ fun buildAnswerNotification(
         .setSmallIcon(R.drawable.ic_notification)
         .setStyle(style)
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+        // Show the answer text on the lock screen instead of "contents hidden".
+        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
         .addAction(replyAction(context, sessionId, title, kind))
         .addAction(markReadAction(context, sessionId, fingerprint))
         .setAutoCancel(true)
@@ -212,6 +219,10 @@ fun postAnswerNotification(
     quiet: Boolean = false,
     fingerprint: String? = null,
 ): Boolean {
+    // A card for an answer the user is already looking at would only repeat it; the
+    // quiet channel is the exception, used by the background watch while a chat stays open.
+    if (VisibleChat.isOpen(sessionId) && !quiet) return false
+
     val manager = NotificationManagerCompat.from(context)
     if (!notificationsAllowed(context, quiet)) {
         // The car session list shows a hint for this; never drop a post without a trace.
@@ -236,6 +247,27 @@ fun postAnswerNotification(
         Log.w(TAG, "Answer notification for $sessionId failed", it)
     }.isSuccess
 }
+
+fun postAnswerNotification(
+    context: Context,
+    sessionId: String,
+    title: String,
+    answer: Message,
+    kind: SessionKind? = null,
+    onlyAlertOnce: Boolean = false,
+    quiet: Boolean = false,
+    fingerprint: String? = null,
+): Boolean =
+    postAnswerNotification(
+        context,
+        sessionId,
+        title,
+        listOf(answer),
+        kind,
+        onlyAlertOnce,
+        quiet,
+        fingerprint ?: answerFingerprint(answer),
+    )
 
 fun buildReplyFailureNotification(
     context: Context,

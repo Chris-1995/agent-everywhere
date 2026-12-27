@@ -62,7 +62,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.car.VisibleChat
-import de.hohlbein.agenteverywhere.car.postAnswerAndRemember
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
 import de.hohlbein.agenteverywhere.shared.DesignTokens
@@ -139,15 +138,7 @@ fun PhoneChatScreen(
                 onClick = speech.onClick,
             )
         },
-        onAssistantAnswer = { answer ->
-            postAnswerAndRemember(
-                context,
-                session.id,
-                session.title,
-                answer,
-                session.kind,
-            )
-        },
+
         cache = cache,
         modelRecents = modelRecents,
         onOpenLink = { url, inApp ->
