@@ -63,8 +63,10 @@ class CarFakeBridgeFixtureTest(unittest.TestCase):
         self.assertEqual(self._get("/models"), self._fixture("models.json"))
 
     def test_both_fakes_load_the_same_fixture_files(self):
-        self.assertEqual(self.module.FIXTURE_FILES,
-                         ("models.json", "session-with-pages.json"))
+        self.assertEqual(
+            self.module.FIXTURE_FILES,
+            ("models.json", "session-with-pages.json", "reply.json"),
+        )
         source = PHONE_FAKE.read_text(encoding="utf-8")
         for name in self.module.FIXTURE_FILES:
             self.assertIn(f'"{name}"', source)
