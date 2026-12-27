@@ -430,7 +430,7 @@ class Dhu:
             bufsize=1,
         )
 
-    def wait_for_tls(self, timeout: float = 20) -> bool:
+    def wait_for_tls(self, timeout: float = 45) -> bool:
         deadline = time.time() + timeout
         while time.time() < deadline:
             if self.proc.poll() is not None:
@@ -530,7 +530,7 @@ def restart_head_unit_server(ui: Ui) -> None:
     if not server:
         raise RuntimeError("Start head unit server entry not found after restart")
     tap_node(server)
-    for _ in range(10):
+    for _ in range(20):
         if port_listening(5277):
             log("head unit server is listening on 5277 after restart")
             return
@@ -542,7 +542,7 @@ def connect_dhu(ui: Ui, attempts: int = 5) -> Dhu:
     for attempt in range(1, attempts + 1):
         name = "dhu.log" if attempt == 1 else f"dhu-attempt-{attempt}.log"
         dhu = Dhu(OUT / name)
-        if dhu.wait_for_tls(30) and dhu.send("focus video"):
+        if dhu.wait_for_tls(45) and dhu.send("focus video"):
             time.sleep(2)
             # The first connection usually shows Android Auto's onboarding on the phone.
             # While that dialog is up the head unit has no video focus, so accept it
@@ -566,7 +566,7 @@ def connect_dhu(ui: Ui, attempts: int = 5) -> Dhu:
         log(f"DHU connection attempt {attempt} did not become ready")
         dhu.stop()
         restart_head_unit_server(ui)
-        time.sleep(2)
+        time.sleep(5)
     raise RuntimeError("DHU did not connect after retries")
 
 
