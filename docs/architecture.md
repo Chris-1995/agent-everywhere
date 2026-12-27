@@ -111,22 +111,37 @@ Checked on 2026-12-27 against the Car App Library docs and source; no car run wa
 |---|---|---|
 | `ListTemplate` rows | host limit from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`; library default and minimum 6, the host may allow more; the app falls back to 6 | [ConstraintManager](https://developer.android.com/reference/androidx/car/app/constraints/ConstraintManager#CONTENT_LIMIT_TYPE_LIST), `content_limit_list = 6` in [`integers.xml`](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/car/app/app/src/main/res/values/integers.xml) |
 | items `ListTemplate.Builder.build()` keeps | 100 (`MAX_ALLOWED_ITEMS`); items past that are dropped | [`ListTemplate.java`](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/car/app/app/src/main/java/androidx/car/app/model/ListTemplate.java) |
-| row title | one line, no character limit in the library | [Row.Builder.setTitle](https://developer.android.com/reference/androidx/car/app/model/Row.Builder#setTitle(java.lang.CharSequence)) |
-| row text | up to 2 lines via `addText`; two strings take one line each, one string wraps to at most 2 lines; no character limit, the host wraps or truncates to the screen width | [ListTemplate.Builder.build](https://developer.android.com/reference/androidx/car/app/model/ListTemplate.Builder#build()), [Row.Builder.addText](https://developer.android.com/reference/androidx/car/app/model/Row.Builder#addText(java.lang.CharSequence)) |
+| row title | mandatory, up to 2 lines (wrapped or after a line break); no character limit in the library | [Rows design guide](https://developer.android.com/design/ui/cars/guides/components/row), [Row.Builder.setTitle](https://developer.android.com/reference/androidx/car/app/model/Row.Builder#setTitle(java.lang.CharSequence)) |
+| row text | optional secondary text, up to 2 lines via `addText`; two strings take one line each, one string wraps to at most 2 lines; longer text is truncated while driving and shown in full only when parked; no character limit | [Rows design guide](https://developer.android.com/design/ui/cars/guides/components/row), [Row.Builder.addText](https://developer.android.com/reference/androidx/car/app/model/Row.Builder#addText(java.lang.CharSequence)) |
 
 The 80/120-character row caps in `bridge.py` and `CarPageTemplate.kt` are app budgets,
 not host limits. `ChatHistoryTemplate.kt` already reads the real list limit through
 `ConstraintManager`; `CarPageTemplate.kt` uses the 6-row default as a fixed cap.
 
 `CarPageTemplate` adds its own rows around the page content: up to two status rows at
-the top (`Bridge offline`, `VPN offline`), one microphone row at the bottom
-(`Speak answer`), and one phone-hint row when the page has a fallback or content was
-pruned. With page content present, `CAR_PAGE_CONTENT_RESERVE = 4` caps the input area
-at two rows (one input row plus `More fields on the phone`). So microphone and status
-rows take at most 3 of the 6 default rows (2 status + 1 microphone), leaving 3 rows for
-page content and hint; an interaction error row adds one more. `bridge.py` currently
-keeps at most 5 rows per `rows` block (`CAR_PAGE_MAX_ROWS = 5`) assuming one reserved
-row; #219 makes the bridge deliver the final rows and removes the car-side truncation.
+the top (`Bridge offline`, `VPN offline`), one extra interaction-error row when an
+error is shown, the input area, and one phone-hint row when the page has a fallback or
+content was pruned. The rows reserved for the microphone/status rows depend on the page:
+
+- Single input: exactly 1 input row (`Speak answer`), with or without page content.
+- Several inputs on a page with content: the input area takes at most 2 rows (1 input
+  row plus `More fields on the phone`) when no status row is present, because
+  `CAR_PAGE_CONTENT_RESERVE = 4` leaves `budget - 4` = 2 of the 6 rows. With 1 or 2
+  status rows the remaining budget is 5 or 4, so the reserve shrinks to `budget - 1` and
+  the input area takes 1 row (with `N more fields` in its detail). Status rows take
+  0-2 rows, so microphone and status together reserve 1-4 rows here; the remaining
+  2-4 rows hold page content and the optional phone hint.
+- Several inputs on a page without content (a pure form page, e.g. from
+  `lavish_html_to_car_page`): `hasContent = false`, so `contentReserve = 0` and the input
+  area may use all `6 - statusRows.size` rows, up to 6 with no status rows (6 inputs, or
+  5 input rows plus `More fields on the phone` with more than 6 inputs), 5 with one
+  status row, and 4 with two status rows. There is no fixed microphone/status reserve in
+  this case beyond the 0-2 status rows and the input area's own rows (1 for a single
+  input up to 6 - status rows for several).
+
+`bridge.py` currently keeps at most 5 rows per `rows` block (`CAR_PAGE_MAX_ROWS = 5`),
+which assumes one reserved row and is too tight for a multi-input page; #219 makes the
+bridge deliver the final rows and removes the car-side truncation.
 
 ## Waiting
 
