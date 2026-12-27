@@ -1162,3 +1162,21 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Car template limits (#218, 2026-12-27)
+
+- Verified from the Car App Library docs/source (no car run): `ListTemplate` rows come
+  from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`; the library default
+  and minimum is 6 (`content_limit_list` in `integers.xml`), the host may allow more, and
+  `ListTemplate.Builder.build()` keeps at most 100 items (`MAX_ALLOWED_ITEMS`). Row title
+  is one line; `Row.addText` gives up to 2 text lines in a `ListTemplate` (two strings:
+  one line each; one string: wraps up to 2 lines). The library sets no character counts,
+  so the 80/120 char caps in `bridge.py` and `CarPageTemplate.kt` are app budgets.
+- `CarPageTemplate` uses the 6-row default as a fixed cap. Its status rows take up to 2
+  rows, the microphone/input area up to 2 (single input is one `Speak answer` row;
+  `CAR_PAGE_CONTENT_RESERVE = 4` caps inputs to 2 rows when content exists), and a
+  phone-hint row takes 1 when content is pruned. Microphone and status rows therefore
+  reserve at most 3 of the 6 rows (2 status + 1 microphone); an interaction error row
+  adds one. `bridge.py` still keeps `CAR_PAGE_MAX_ROWS = 5` assuming one reserved row;
+  #219 makes the bridge own the final row budget. Details in `docs/architecture.md`
+  section "Car template limits".

@@ -103,6 +103,31 @@ host's list limits. The bottom `Speak answer` microphone row opens the speech-fi
 `POST /sessions/<id>/page/interaction`, which validates the element, queues a Lavish
 prompt for the agent and returns the updated model while the agent refreshes the page.
 
+### Car template limits
+
+Checked on 2026-12-27 against the Car App Library docs and source; no car run was needed.
+
+| Limit | Value | Source |
+|---|---|---|
+| `ListTemplate` rows | host limit from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`; library default and minimum 6, the host may allow more; the app falls back to 6 | [ConstraintManager](https://developer.android.com/reference/androidx/car/app/constraints/ConstraintManager#CONTENT_LIMIT_TYPE_LIST), `content_limit_list = 6` in [`integers.xml`](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/car/app/app/src/main/res/values/integers.xml) |
+| items `ListTemplate.Builder.build()` keeps | 100 (`MAX_ALLOWED_ITEMS`); items past that are dropped | [`ListTemplate.java`](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/car/app/app/src/main/java/androidx/car/app/model/ListTemplate.java) |
+| row title | one line, no character limit in the library | [Row.Builder.setTitle](https://developer.android.com/reference/androidx/car/app/model/Row.Builder#setTitle(java.lang.CharSequence)) |
+| row text | up to 2 lines via `addText`; two strings take one line each, one string wraps to at most 2 lines; no character limit, the host wraps or truncates to the screen width | [ListTemplate.Builder.build](https://developer.android.com/reference/androidx/car/app/model/ListTemplate.Builder#build()), [Row.Builder.addText](https://developer.android.com/reference/androidx/car/app/model/Row.Builder#addText(java.lang.CharSequence)) |
+
+The 80/120-character row caps in `bridge.py` and `CarPageTemplate.kt` are app budgets,
+not host limits. `ChatHistoryTemplate.kt` already reads the real list limit through
+`ConstraintManager`; `CarPageTemplate.kt` uses the 6-row default as a fixed cap.
+
+`CarPageTemplate` adds its own rows around the page content: up to two status rows at
+the top (`Bridge offline`, `VPN offline`), one microphone row at the bottom
+(`Speak answer`), and one phone-hint row when the page has a fallback or content was
+pruned. With page content present, `CAR_PAGE_CONTENT_RESERVE = 4` caps the input area
+at two rows (one input row plus `More fields on the phone`). So microphone and status
+rows take at most 3 of the 6 default rows (2 status + 1 microphone), leaving 3 rows for
+page content and hint; an interaction error row adds one more. `bridge.py` currently
+keeps at most 5 rows per `rows` block (`CAR_PAGE_MAX_ROWS = 5`) assuming one reserved
+row; #219 makes the bridge deliver the final rows and removes the car-side truncation.
+
 ## Waiting
 
 Measured on the Pi: a short answer without tools 3.3 seconds, an answer with two looks at
