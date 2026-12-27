@@ -216,7 +216,7 @@ class ChatControllerTest {
         )
         hosted.handleControlEvent(event, message, formState)
 
-        assertEquals(listOf(event), hostedEvents)
+        assertEquals<List<MarkdownControlEvent>>(listOf(event), hostedEvents)
         assertEquals(1, client.said.size)
     }
 

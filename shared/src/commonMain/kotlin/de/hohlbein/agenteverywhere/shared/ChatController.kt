@@ -166,7 +166,6 @@ class ChatController(
         val unreachable = state.unreachable || modelPicker.state.unreachable
         if (shouldReloadOnVpnReconnect(vpnConnected, state.loaded, unreachable)) {
             load()
-            modelPicker.reloadIfNeeded()
         }
         if (vpnConnected) modelPicker.reloadIfNeeded()
     }
