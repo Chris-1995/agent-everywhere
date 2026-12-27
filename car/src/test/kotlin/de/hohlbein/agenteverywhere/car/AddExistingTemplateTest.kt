@@ -86,7 +86,7 @@ class AddExistingTemplateTest {
 
         val row = rows(template).single()
         assertEquals(longTitle, row.title.toString())
-        assertEquals(longPreview, row.texts.single().toString())
+        assertEquals("General · $longPreview", row.texts.single().toString())
     }
 
     @Test
