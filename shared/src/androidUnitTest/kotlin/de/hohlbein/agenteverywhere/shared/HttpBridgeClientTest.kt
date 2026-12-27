@@ -5,6 +5,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -17,6 +18,8 @@ private data class RecordedRequest(
     val path: String,
     val body: String,
     val query: String = "",
+    val contentType: String = "",
+    val bodyBytes: ByteArray = ByteArray(0),
 )
 
 private class BridgeStub(
@@ -30,12 +33,15 @@ private class BridgeStub(
 
     init {
         server.createContext("/") { exchange ->
-            val requestBody = exchange.requestBody.bufferedReader().use { it.readText() }
+            val requestBytes = exchange.requestBody.readBytes()
+            val requestBody = String(requestBytes, Charsets.UTF_8)
             val request = RecordedRequest(
                 exchange.requestMethod,
                 exchange.requestURI.path,
                 requestBody,
                 exchange.requestURI.rawQuery.orEmpty(),
+                exchange.requestHeaders.getFirst("Content-Type").orEmpty(),
+                requestBytes,
             )
             requests += request
             val (responseStatus, responseBody) = routes[request.path] ?: (status to this.body)
@@ -582,6 +588,87 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun sayAudioPostsPcmToAudioEndpointAndParsesReply() = withStub(
+        body = """{"accepted":true,"answer":"Done","time":5,
+            "user":{"text":"voice message","time":4}}""",
+    ) { stub ->
+        val pcm = byteArrayOf(1, 2, 3, 4)
+
+        val reply = HttpBridgeClient(stub.url).sayAudio("ses_one", pcm)
+
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions/ses_one/audio", request.path)
+        assertEquals("audio/l16;rate=16000;channels=1", request.contentType)
+        assertContentEquals(pcm, request.bodyBytes)
+        assertEquals("Done", reply.answer)
+        assertEquals("voice message", reply.user.text)
+        assertEquals(5L, reply.time)
+    }
+
+    @Test
+    fun sayAudioPollsPendingTurnUntilAnswer() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val seen = mutableListOf<String>()
+        val contentTypes = mutableListOf<String>()
+        var polls = 0
+        server.createContext("/") { exchange ->
+            exchange.requestBody.readBytes()
+            seen += "${exchange.requestMethod} ${exchange.requestURI}"
+            if (exchange.requestMethod == "POST") {
+                contentTypes += exchange.requestHeaders.getFirst("Content-Type").orEmpty()
+            }
+            val (status, body) = when {
+                exchange.requestMethod == "POST" -> 202 to """{"accepted":true,"pending":true,
+                    "turn":"t1","partial":"",
+                    "user":{"text":"voice message","time":1}}"""
+                ++polls == 1 -> 202 to """{"accepted":true,"pending":true,"turn":"t1",
+                    "partial":"Half ",
+                    "user":{"text":"voice message","time":1}}"""
+                else -> 200 to """{"accepted":true,"answer":"Half done","time":3,
+                    "user":{"text":"voice message","time":1}}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val partials = mutableListOf<String>()
+            val reply = HttpBridgeClient("http://127.0.0.1:${server.address.port}")
+                .sayAudio("ses_one", byteArrayOf(9, 8), { partials += it }, {})
+
+            assertEquals(listOf("Half "), partials)
+            assertEquals("Half done", reply.answer)
+            assertEquals(
+                listOf(
+                    "POST /sessions/ses_one/audio",
+                    "GET /sessions/ses_one/turn?turn=t1",
+                    "GET /sessions/ses_one/turn?turn=t1",
+                ),
+                seen,
+            )
+            assertEquals(listOf("audio/l16;rate=16000;channels=1"), contentTypes)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun sayAudioMapsNon2xxErrorText() = withStub(
+        status = 502,
+        body = """{"accepted":false,"error":"transcription failed"}""",
+    ) { stub ->
+        val error = assertFailsWith<BridgeResponseException> {
+            HttpBridgeClient(stub.url).sayAudio("ses_one", byteArrayOf(1, 2))
+        }
+
+        assertEquals(502, error.status)
+        assertEquals("transcription failed", error.message)
+    }
+
+    @Test
     fun sayReportsPendingActivityUntilFinalAnswer() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var polls = 0
@@ -957,6 +1044,12 @@ class HttpBridgeClientTest {
                {"type":"input","id":"note","label":"Note","value":"hi","multiline":true},
                {"type":"image","id":"img","url":"https://example.test/a.png","alt":"Diagram"}
              ],
+             "rows":[
+               {"title":"Choose a plan","text":"Pick one option below."},
+               {"title":"Starter","text":"Selected","action":"select","element":"plan","option":"starter"},
+               {"title":"Send","action":"button","element":"go","enabled":false},
+               {"title":"Speak answer","text":"Note: hi","action":"speak","element":"note","mic":true}
+             ],
              "fallback":"Not shown here: table.","phone_hint":"Full page on the phone"}
         """.trimIndent(),
     ) { stub ->
@@ -975,6 +1068,14 @@ class HttpBridgeClientTest {
         assertTrue(loaded.inputs.single().multiline)
         assertEquals("Diagram", (loaded.blocks[5] as CarPageBlock.Image).alt)
         assertEquals("Full page on the phone", loaded.phoneHint)
+        assertEquals(4, loaded.rows.size)
+        assertEquals("Starter", loaded.rows[1].title)
+        assertEquals("select", loaded.rows[1].action)
+        assertEquals("plan", loaded.rows[1].element)
+        assertEquals("starter", loaded.rows[1].option)
+        assertFalse(loaded.rows[2].enabled)
+        assertEquals("speak", loaded.rows[3].action)
+        assertTrue(loaded.rows[3].mic)
         val request = stub.requests.single()
         assertEquals("GET", request.method)
         assertEquals("/sessions/ses_x/car-page", request.path)
@@ -995,6 +1096,8 @@ class HttpBridgeClientTest {
             "input",
             "new",
             "https://example.test:4387/session/abc",
+            mapOf("note" to "new"),
+            mapOf("plan" to "pro"),
         )
 
         assertEquals("new", page!!.inputs.single().value)
@@ -1006,6 +1109,45 @@ class HttpBridgeClientTest {
         assertEquals("input", json.getString("action"))
         assertEquals("new", json.getString("value"))
         assertEquals("https://example.test:4387/session/abc", json.getString("url"))
+        assertEquals("new", json.getJSONObject("inputs").getString("note"))
+        assertEquals("pro", json.getJSONObject("radios").getString("plan"))
+    }
+
+    @Test
+    fun refreshCarPagePostsLocalFormStateAndParsesDeliveredRows() = withStub(
+        body = """
+            {"url":"https://example.test:4387/session/abc","title":"Form",
+             "blocks":[
+               {"type":"input","id":"note","label":"Note","value":"new"},
+               {"type":"radio","id":"plan","label":"Plan","options":[
+                 {"id":"pro","label":"Pro","selected":true}]}
+             ],
+             "rows":[
+               {"title":"Pro","text":"Selected","action":"select",
+                "element":"plan","option":"pro"},
+               {"title":"Speak answer","text":"Note: new","action":"speak",
+                "element":"note","mic":true}
+             ],
+             "phone_hint":"Full page on the phone"}
+        """.trimIndent(),
+    ) { stub ->
+        val page = HttpBridgeClient(stub.url).refreshCarPage(
+            "ses_x",
+            "https://example.test:4387/session/abc",
+            mapOf("note" to "new"),
+            mapOf("plan" to "pro"),
+        )
+
+        val loaded = page!!
+        assertEquals("Note: new", loaded.rows[1].text)
+        assertEquals("pro", loaded.rows[0].option)
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions/ses_x/car-page", request.path)
+        val json = JSONObject(request.body)
+        assertEquals("https://example.test:4387/session/abc", json.getString("url"))
+        assertEquals("new", json.getJSONObject("inputs").getString("note"))
+        assertEquals("pro", json.getJSONObject("radios").getString("plan"))
     }
 
 }

@@ -115,8 +115,8 @@ class CarPageScreen(
     }
 
     private suspend fun loadImages(page: CarPage): Map<String, CarIcon> {
-        val urls = page.blocks.filterIsInstance<CarPageBlock.Image>()
-            .map { it.url }
+        val urls = page.rows.map { it.imageUrl }
+            .filter { it.isNotBlank() }
             .distinct()
         if (urls.isEmpty()) return emptyMap()
         val result = mutableMapOf<String, CarIcon>()

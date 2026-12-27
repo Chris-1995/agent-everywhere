@@ -314,6 +314,7 @@ object BridgeProtocolCodec {
             blocks = blocks,
             fallback = jsonString(obj, "fallback"),
             phoneHint = jsonString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
+            rows = decodeCarPageRows(obj.optJSONArray("rows")),
         )
     }
 
@@ -338,7 +339,13 @@ object BridgeProtocolCodec {
                                     JSONObject()
                                         .put("id", row.id)
                                         .put("title", row.title)
-                                        .put("text", row.text),
+                                        .put("text", row.text)
+                                        .put("action", row.action)
+                                        .put("element", row.element)
+                                        .put("option", row.option)
+                                        .put("enabled", row.enabled)
+                                        .put("image", row.imageUrl)
+                                        .put("mic", row.mic),
                                 )
                             }
                         },
@@ -392,12 +399,27 @@ object BridgeProtocolCodec {
             }
             blocks.put(item)
         }
+        val rows = JSONArray()
+        page.rows.forEach { row ->
+            rows.put(
+                JSONObject()
+                    .put("title", row.title)
+                    .put("text", row.text)
+                    .put("action", row.action)
+                    .put("element", row.element)
+                    .put("option", row.option)
+                    .put("enabled", row.enabled)
+                    .put("image", row.imageUrl)
+                    .put("mic", row.mic),
+            )
+        }
         return JSONObject()
             .put("url", page.url)
             .put("title", page.title)
             .put("blocks", blocks)
             .put("fallback", page.fallback)
             .put("phone_hint", page.phoneHint)
+            .put("rows", rows)
     }
 
     private fun decodeCarPageRows(array: JSONArray?): List<CarPageRow> =
@@ -410,6 +432,12 @@ object BridgeProtocolCodec {
                     id = item.optString("id"),
                     title = item.optString("title"),
                     text = item.optString("text"),
+                    action = item.optString("action"),
+                    element = item.optString("element"),
+                    option = item.optString("option"),
+                    enabled = item.optBoolean("enabled", true),
+                    imageUrl = item.optString("image"),
+                    mic = item.optBoolean("mic", false),
                 )
             }
         }
