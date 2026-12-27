@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 FIXTURES_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bridge"
-FIXTURE_FILES = ("models.json", "session-with-pages.json")
+FIXTURE_FILES = ("models.json", "session-with-pages.json", "reply.json")
 
 
 def _load_fixture(name: str) -> dict:
@@ -28,6 +28,7 @@ def _load_fixture(name: str) -> dict:
 FIXTURES = {name: _load_fixture(name) for name in FIXTURE_FILES}
 MODELS = FIXTURES["models.json"]
 SESSIONS = FIXTURES["session-with-pages.json"]["sessions"]
+REPLY = FIXTURES["reply.json"]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -108,10 +109,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             text = json.loads(body or b"{}").get("text", "")
             now = int(time.time() * 1000)
-            answer = "Answer from the car bridge"
+            reply = dict(REPLY)
+            answer = reply["answer"]
             session["messages"].append({"role": "user", "text": text, "time": now})
             session["messages"].append({"role": "assistant", "text": answer, "time": now + 1})
-            self._send(200, {"answer": answer, "time": now + 1, "user": {"text": text, "time": now}})
+            reply["time"] = now + 1
+            reply["user"] = dict(reply.get("user", {}))
+            reply["user"]["text"] = text
+            reply["user"]["time"] = now
+            self._send(200, reply)
             return
         self._send(404, {"error": "Not found"})
 

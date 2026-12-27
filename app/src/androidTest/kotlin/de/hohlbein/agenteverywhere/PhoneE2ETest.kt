@@ -147,6 +147,12 @@ class PhoneE2ETest {
         store.save(store.load().withSession(session))
     }
 
+    private fun fixtureReplyAnswer(): String {
+        val fixtureText = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("reply.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return JSONObject(fixtureText).getString("answer")
+    }
+
     @Test
     fun sessionList_opensChat_andSendsReply() {
         server.addSession(
@@ -196,7 +202,8 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("Hello bridge")
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").assertIsEnabled().performClick()
-        waitForText("Answer from bridge")
+        val answer = fixtureReplyAnswer()
+        waitForText(answer)
         onNodeWithText("Hello bridge").assertIsDisplayed()
         val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
         assertEquals("Hello bridge", JSONObject(say.body).getString("text"))
@@ -433,7 +440,7 @@ class PhoneE2ETest {
         waitForText("Denkt nach…")
         screenshot("04-chat-waiting")
         server.sayGate?.countDown()
-        waitForText("Answer from bridge")
+        waitForText(fixtureReplyAnswer())
         assertFalse(hasText("Denkt nach…"))
 
         server.sayFailureStatus = 503
@@ -759,7 +766,7 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("Plan the garden")
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
-        waitForText("Answer from bridge")
+        waitForText(fixtureReplyAnswer())
         onNodeWithTag("chat_back").performClick()
         waitForTag("session_row_new-session-1")
         waitForText("Plan the garden")

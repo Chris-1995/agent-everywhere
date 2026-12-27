@@ -111,7 +111,7 @@ internal class FakeBridgeServer {
     @Volatile var cardGate: CountDownLatch? = null
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
-    @Volatile var answerText = "Answer from bridge"
+    @Volatile var answerText = loadFixtureReplyAnswer("reply.json")
     @Volatile var streamingSay = false
     @Volatile var partialAnswer = ""
     @Volatile var finishStreamedTurn = false
@@ -150,6 +150,9 @@ internal class FakeBridgeServer {
 
     private fun loadFixtureSessions(name: String): List<SharedSession> =
         BridgeProtocolCodec.decodeSessions(JSONObject(fixtureText(name)))
+
+    private fun loadFixtureReplyAnswer(name: String): String =
+        JSONObject(fixtureText(name)).getString("answer")
 
     @Synchronized
     fun addSession(session: FakeSession): FakeBridgeServer {
