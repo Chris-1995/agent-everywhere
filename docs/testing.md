@@ -285,7 +285,11 @@ because Google's APK is not in the Android SDK and is not redistributed in this
 repository. It installs the SDK package `extras;google;auto` for the Linux x86_64 DHU
 binary plus `libc++1` and `libc++abi1`, installs the debug app APK from artifact
 `agent-everywhere-debug`, and runs `.github/scripts/android_auto_e2e.py` inside
-`reactivecircus/android-emulator-runner`.
+`reactivecircus/android-emulator-runner`. The DHU starts with `-i hybrid` so touch
+taps and rotary navigation both work: in the default touch-only input mode `dpad`
+commands send nothing, so a list row below the fold (the paging `More` row) could not
+be reached. The driver uses taps for the picker and rotary focus plus click for the
+More row.
 
 The driver provisions Android Auto through its settings UI with `uiautomator dump`:
 developer mode (Version tapped ten times), Unknown sources, Start head unit server

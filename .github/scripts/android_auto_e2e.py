@@ -474,6 +474,11 @@ class Dhu:
         args = [str(binary), "--headless"]
         if config:
             args += ["-c", str(config)]
+        # Hybrid enables touch taps and rotary navigation: the DHU sends nothing for
+        # dpad commands in its default touch-only input mode, so the list's More row
+        # (below the fold) could not be reached. Placed after -c so it wins over the
+        # config file's input setting.
+        args += ["-i", "hybrid"]
         log(f"starting DHU: {' '.join(args)} (cwd={self.dir})")
         self.log_path = log_path
         self.log_file = open(log_path, "w", encoding="utf-8")
@@ -894,15 +899,22 @@ def tap_picker_result(dhu: Dhu, session_id: str, baseline_open: int, baseline_pi
 def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
     """Move rotary focus to the More row and assert the list advances to page 2.
 
-    Rotary focus starts on New session again after every return to the list, so each
-    candidate rotation count starts from a fresh list. A click on a card or the New
-    session row opens a screen; that is left before the next count is tried.
+    The DHU runs with `-i hybrid`; a tap on the empty header switches back to touch
+    mode, so the next rotate focuses the first row again. The rotation counts cover
+    the More row's index with one focus stop per row (6) and with the card action
+    buttons as stops (12 to 15), with or without the first rotate focusing the row.
+    A click on a card or the New session row opens a screen; that is left before the
+    next count is tried.
     """
     log("paging the car session list with More")
     baseline = app_log_count("sessionsPage=2")
-    for rotations in (5, 6, 4, 7, 3, 8, 9, 2, 10, 11, 12, 13, 14, 1):
+    for rotations in (6, 12, 15, 5, 11, 14, 7, 13, 16, 4, 10, 17, 3, 8, 9, 2, 1):
         before = log_offset(requests_log)
         before_list = app_log_count("sessionsList page=1")
+        before_delete = app_log_count("deleteConfirm=")
+        if not dhu.send("tap 500 70"):
+            raise RuntimeError("DHU stopped while resetting rotary focus")
+        time.sleep(0.4)
         for _ in range(rotations):
             if not dhu.send("dpad rotate right"):
                 raise RuntimeError("DHU stopped while paging the session list")
@@ -913,6 +925,14 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
         if marker:
             log(f"car session list advanced to the next page: {marker}")
             return
+        if app_log_count("deleteConfirm=") > before_delete:
+            # A card's Remove action opened the local delete prompt; back cancels it.
+            dhu.send("keycode back")
+            returned = wait_new_app_log("sessionsList page=1", before_list, timeout=10)
+            if returned is None:
+                raise RuntimeError("car session list did not reload after closing the delete prompt")
+            time.sleep(0.8)
+            continue
         new_text = request_log_since(requests_log, before)
         if new_text.strip():
             # A wrong click may open a chat or the picker (back pops it) or a decision

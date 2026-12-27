@@ -262,6 +262,7 @@ class SessionsScreen(
     }
 
     private fun requestDelete(session: BridgeSession) {
+        Log.d(CAR_E2E_LOG_TAG, "deleteConfirm=${session.id}")
         state = state.requestDelete(session)
         invalidate()
     }

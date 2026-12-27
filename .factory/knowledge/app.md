@@ -1213,7 +1213,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   result (scan from y=110 down the result column), asserts the chat history request, the
   `openSession`/`addExistingPicked` log and the local chat list containing `ses_car_8`,
   then returns and walks rotary focus to `More` until page 2 logs different cards,
-  starting each candidate rotation count from a fresh list. Each attempt truncates
+  starting each candidate rotation count from a fresh list. The DHU runs with
+  `-i hybrid`; in its default touch-only mode `dpad` commands send nothing, so rotary
+  focus never reached the More row and the step failed. A tap on the empty header resets
+  rotary focus before each candidate count (6 for row stops, 12/15 with card action
+  buttons as stops, plus the off-by-one variants). `SessionsScreen.requestDelete` logs
+  `deleteConfirm=<id>` so a wrong rotary click on a card's Remove action is backed out
+  before the next candidate. Each attempt truncates
   `fake-bridge-requests.log` before starting the fake bridge, otherwise reruns in the
   same emulator matched the previous attempt's `GET /sessions` and believed the app had
   opened before actually clicking it. It asserts no `DELETE /sessions` and saves DHU
