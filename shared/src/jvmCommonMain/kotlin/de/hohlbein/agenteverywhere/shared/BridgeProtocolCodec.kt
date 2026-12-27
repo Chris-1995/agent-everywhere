@@ -17,9 +17,6 @@ object BridgeProtocolCodec {
     private fun optionalString(obj: JSONObject, key: String): String? =
         if (obj.isNull(key)) null else obj.optString(key).ifBlank { null }
 
-    private fun itemString(obj: JSONObject, key: String): String =
-        if (obj.isNull(key)) "" else obj.optString(key)
-
     fun jsonString(obj: JSONObject, key: String): String =
         if (obj.isNull(key)) "" else obj.optString(key)
 
@@ -312,11 +309,11 @@ object BridgeProtocolCodec {
             }
         }
         return CarPage(
-            url = itemString(obj, "url"),
-            title = itemString(obj, "title"),
+            url = jsonString(obj, "url"),
+            title = jsonString(obj, "title"),
             blocks = blocks,
-            fallback = itemString(obj, "fallback"),
-            phoneHint = itemString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
+            fallback = jsonString(obj, "fallback"),
+            phoneHint = jsonString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
         )
     }
 

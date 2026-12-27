@@ -29,7 +29,7 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
                     text = text,
                     time = time,
                     agent = item.optString("agent").takeIf { it.isNotBlank() },
-                    activity = parseToolActivity(item.optJSONObject("activity")),
+                    activity = BridgeProtocolCodec.decodeToolActivity(item.optJSONObject("activity")),
                     page = item.optString("page").takeIf { it.isNotBlank() },
                 )
             }

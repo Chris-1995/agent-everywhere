@@ -1169,9 +1169,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (`isLavishUrl`, `extractLavishUrls`, `messagePage`); `LavishPages.kt` delegates to it.
 - `shared/jvmCommonMain/.../BridgeProtocolCodec.kt` owns JSON encode/decode for
   `Session`, `Message`, `SessionPage`, `HistoryUpdate`, `HistoryPage`, `DecisionCard`,
-  `CarPage`, `ModelInfo`, `PendingTurn` and `Reply` (plus `ToolActivity`). `HttpBridgeClient`
-  still has its own wire parsing except the activity parser wrapper; moving client,
-  stores and test fakes onto the codec are follow-ups.
+  `CarPage`, `ModelInfo`, `PendingTurn` and `Reply` (plus `ToolActivity`).
+  `HttpBridgeClient` delegates all wire parsing to this codec while keeping its legacy
+  response guards; moving stores and test fakes onto the codec are follow-ups.
 - Wire fixtures live in `fixtures/bridge/*.json` and are read by both
   `tests/test_project.py` (`BridgeProtocolFixtureTest`) and
   `shared/src/desktopTest/.../BridgeProtocolFixtureTest.kt`. That Kotlin test finds the

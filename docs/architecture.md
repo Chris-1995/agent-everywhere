@@ -174,8 +174,9 @@ their old response shapes.
 and `Reply`; `BridgeProtocol` holds the Lavish review URL validation and extraction
 rules once, and `LavishPages` delegates to them. The fixture set in
 `fixtures/bridge/` is read by both `tests/test_project.py` (against the Python bridge)
-and the Kotlin tests, so a wire or URL-rule change breaks both sides together. Client,
-stores and test fakes move onto this codec in follow-ups.
+and the Kotlin tests, so a wire or URL-rule change breaks both sides together.
+`HttpBridgeClient` delegates its wire parsing to `BridgeProtocolCodec`; stores and test
+fakes move onto it in follow-ups.
 
 ## Building blocks
 
