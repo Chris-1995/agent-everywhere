@@ -1009,6 +1009,8 @@ class HttpBridgeClientTest {
             "input",
             "new",
             "https://example.test:4387/session/abc",
+            mapOf("note" to "new"),
+            mapOf("plan" to "pro"),
         )
 
         assertEquals("new", page!!.inputs.single().value)
@@ -1020,6 +1022,45 @@ class HttpBridgeClientTest {
         assertEquals("input", json.getString("action"))
         assertEquals("new", json.getString("value"))
         assertEquals("https://example.test:4387/session/abc", json.getString("url"))
+        assertEquals("new", json.getJSONObject("inputs").getString("note"))
+        assertEquals("pro", json.getJSONObject("radios").getString("plan"))
+    }
+
+    @Test
+    fun refreshCarPagePostsLocalFormStateAndParsesDeliveredRows() = withStub(
+        body = """
+            {"url":"https://example.test:4387/session/abc","title":"Form",
+             "blocks":[
+               {"type":"input","id":"note","label":"Note","value":"new"},
+               {"type":"radio","id":"plan","label":"Plan","options":[
+                 {"id":"pro","label":"Pro","selected":true}]}
+             ],
+             "rows":[
+               {"title":"Pro","text":"Selected","action":"select",
+                "element":"plan","option":"pro"},
+               {"title":"Speak answer","text":"Note: new","action":"speak",
+                "element":"note","mic":true}
+             ],
+             "phone_hint":"Full page on the phone"}
+        """.trimIndent(),
+    ) { stub ->
+        val page = HttpBridgeClient(stub.url).refreshCarPage(
+            "ses_x",
+            "https://example.test:4387/session/abc",
+            mapOf("note" to "new"),
+            mapOf("plan" to "pro"),
+        )
+
+        val loaded = page!!
+        assertEquals("Note: new", loaded.rows[1].text)
+        assertEquals("pro", loaded.rows[0].option)
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions/ses_x/car-page", request.path)
+        val json = JSONObject(request.body)
+        assertEquals("https://example.test:4387/session/abc", json.getString("url"))
+        assertEquals("new", json.getJSONObject("inputs").getString("note"))
+        assertEquals("pro", json.getJSONObject("radios").getString("plan"))
     }
 
 }

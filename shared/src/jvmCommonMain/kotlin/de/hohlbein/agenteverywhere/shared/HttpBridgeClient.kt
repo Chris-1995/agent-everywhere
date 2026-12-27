@@ -312,20 +312,53 @@ class HttpBridgeClient(
             ?.let(::parseCarPage)
     }
 
+    override fun refreshCarPage(
+        sessionId: String,
+        url: String?,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
+    ): CarPage? {
+        val body = JSONObject()
+        if (!url.isNullOrBlank()) body.put("url", url.trim())
+        putCarPageForm(body, inputs, radios)
+        return requestOrNull("POST", "/sessions/$sessionId/car-page", body.toString())
+            ?.let(::parseCarPage)
+    }
+
     override fun interactCarPage(
         sessionId: String,
         elementId: String,
         action: String,
         value: String?,
         url: String?,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
     ): CarPage? {
         val body = JSONObject()
             .put("element", elementId)
             .put("action", action)
         if (value != null) body.put("value", value)
         if (!url.isNullOrBlank()) body.put("url", url.trim())
+        putCarPageForm(body, inputs, radios)
         return requestOrNull("POST", "/sessions/$sessionId/page/interaction", body.toString())
             ?.let(::parseCarPage)
+    }
+
+    private fun putCarPageForm(
+        body: JSONObject,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
+    ) {
+        if (inputs.isNotEmpty()) {
+            val json = JSONObject()
+            inputs.forEach { (id, value) -> json.put(id, value) }
+            body.put("inputs", json)
+        }
+        if (radios.isNotEmpty()) {
+            val json = JSONObject()
+            radios.forEach { (id, value) -> json.put(id, value) }
+            body.put("radios", json)
+        }
     }
 
     private fun parseCarPage(raw: String): CarPage {

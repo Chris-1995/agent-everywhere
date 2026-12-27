@@ -279,11 +279,16 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   `audio`, `iframe`, `select`, …) are skipped and summarized in `fallback` with
   `phone_hint = "Full page on the phone"`; scripts/styles/head never render and
   long text is bounded (`CAR_PAGE_TEXT_MAX = 240`, `CAR_PAGE_HTML_LIMIT = 1000000`).
-  `POST /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
-  button|select|input|submit), "value"?}`, validates against the page, applies the
-  selected/value overlay, queues a Lavish prompt (`tag: car-interaction`, element
-  target) at `POST <lavish-origin>/api/<key>/prompts` for the
-  agent, and returns the updated model. Interactive blocks/buttons/options carry the
+  `POST /sessions/<id>/car-page` accepts `{"url"?, "inputs": {id: value},
+  "radios": {groupId: optionId}}`, overlays the car's local form values on the fresh
+  HTML before recomputing `rows`, and returns the same model (used by the refresh
+  loop so local form state and delivered rows stay in sync). `POST
+  /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
+  button|select|input|submit), "value"?, "inputs"?, "radios"?}`, validates against the
+  page, applies the local form overlay and then the selected/value overlay, queues a
+  Lavish prompt (`tag: car-interaction`, element target) at
+  `POST <lavish-origin>/api/<key>/prompts` for the agent, and returns the updated
+  model with recomputed rows. Interactive blocks/buttons/options carry the
   enclosing form/fieldset/heading as `context` and an actual CSS `selector` only when
   it identifies exactly one element in the artifact; prompts and target labels include
   the context (so repeated `name="note"` fields and `Antwort vormerken` buttons say

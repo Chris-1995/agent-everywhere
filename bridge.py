@@ -2651,7 +2651,8 @@ def latest_page_url(sid: str, messages=None) -> str | None:
     return pages[-1]["url"] if pages else None
 
 
-def car_page_for_session(sid: str, url: str | None = None) -> dict:
+def car_page_for_session(sid: str, url: str | None = None,
+                         form: dict | None = None) -> dict:
     """Fetch and convert the session's Lavish page; raises LookupError when absent."""
     raw_url = url.strip() if isinstance(url, str) else ""
     if raw_url and not is_lavish_url(raw_url):
@@ -2663,7 +2664,11 @@ def car_page_for_session(sid: str, url: str | None = None) -> dict:
     stored = {page["url"]: page for page in get_pages(sid)}
     title = stored.get(raw_url, {}).get("title", "")
     html = fetch_lavish_html(raw_url)
-    return lavish_html_to_car_page(html, raw_url, title)
+    page = lavish_html_to_car_page(html, raw_url, title)
+    if form:
+        _car_page_apply_form(page, form)
+        page["rows"] = _car_page_rows(page)
+    return page
 
 
 def post_lavish_prompt(url: str, text: str, element: str = "",
@@ -2753,6 +2758,36 @@ def _car_page_selector(page: dict, element: str, action: str,
     return ""
 
 
+def _car_page_apply_form(page: dict, data: dict) -> None:
+    """Overlay the car's local input values and radio selections on a fresh page."""
+    inputs = data.get("inputs") if isinstance(data, dict) else None
+    radios = data.get("radios") if isinstance(data, dict) else None
+    if inputs is not None:
+        if not isinstance(inputs, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in inputs.items()):
+            raise ValueError("inputs must be an object of strings")
+    if radios is not None:
+        if not isinstance(radios, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in radios.items()):
+            raise ValueError("radios must be an object of strings")
+    for block in page.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        block_id = block.get("id")
+        if kind == "input" and inputs and block_id in inputs:
+            block["value"] = inputs[block_id]
+        elif kind == "radio" and radios and block_id in radios:
+            choice = radios[block_id]
+            options = [option for option in block.get("options") or []
+                       if isinstance(option, dict)]
+            if any(option.get("id") == choice for option in options):
+                for option in options:
+                    option["selected"] = option.get("id") == choice
+
+
 def _car_page_finish(updated: dict, prompt: str, label: str):
     updated["rows"] = _car_page_rows(updated)
     return updated, prompt, label
@@ -2839,6 +2874,7 @@ def interact_with_car_page(sid: str, data: dict) -> dict:
     title = stored.get(raw_url, {}).get("title", "")
     html = fetch_lavish_html(raw_url)
     page = lavish_html_to_car_page(html, raw_url, title)
+    _car_page_apply_form(page, data)
     updated, prompt, label = apply_car_page_interaction(page, element, action, value)
     selector = _car_page_selector(updated, _clean_text(element),
                                   _clean_text(action).lower(), value)
@@ -3461,6 +3497,21 @@ class Handler(BaseHTTPRequestHandler):
                 and parts[3] in ("interaction", "interact"):
             try:
                 page = interact_with_car_page(parts[1], data)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._send(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                return self._send(502, {"error": str(exc)})
+            return self._send(200, page)
+
+        if len(parts) == 3 and parts[0] == "sessions" \
+                and parts[2] in ("car-page", "carpage", "car_page"):
+            url = data.get("url")
+            if url is not None and not isinstance(url, str):
+                return self._send(400, {"error": "url must be a string"})
+            try:
+                page = car_page_for_session(parts[1], url, data)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             except LookupError as exc:

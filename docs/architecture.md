@@ -102,7 +102,9 @@ the host's list and text limits. The bottom `Speak answer` microphone row opens 
 speech-first `SearchTemplate` (keyboard off by default), and each interaction is posted
 back via `POST /sessions/<id>/page/interaction`, which validates the element, queues a
 Lavish prompt for the agent and returns the updated model (with recomputed rows) while the
-agent refreshes the page.
+agent refreshes the page. Refresh (`POST /sessions/<id>/car-page`) and interactions send
+the car's local input values and radio selections; the bridge overlays them on fresh HTML
+before planning the rows, so delivered rows match the visible form state.
 
 ### Car template limits
 

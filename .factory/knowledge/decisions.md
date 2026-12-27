@@ -500,8 +500,8 @@ recognition, no cached answers.
   first, using the shared `AddExistingFlow` paging/search. Picking a row adds the session
   to the same device-local list store as the phone, closes the picker and opens the chat
   or decision screen; local removal still never deletes server sessions. Rows stay within
-  the host's six-item and text limits, with a search-to-narrow hint when the list is
-  truncated.
+  the host's six-item budget, with a search-to-narrow hint when the list is truncated;
+  long titles/previews are laid out as given (the host wraps/clips).
 
 - Car read-only chat history (#164, 2026-12-23): the car chat stays a selectable
   `ConversationItem` list for replying, but tapping the conversation or the `History`
