@@ -23,6 +23,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -31,6 +32,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -547,6 +549,28 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun aboutDialog_showsVersionAndCopiesTheLine() {
+        server.addSession(FakeSession(id = "about-1", title = "About session"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_about-1")
+        onNodeWithTag("sessions_list").performScrollToNode(hasTestTag("sessions_about"))
+        onNodeWithTag("sessions_about").performClick()
+        waitForTag("about_dialog")
+
+        val expectedLine = "${BuildConfig.VERSION_CODE} · built ${BuildConfig.BUILD_DATE}"
+        onNodeWithTag("about_version").assertTextContains(expectedLine)
+        onNodeWithText("Version name ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        onNodeWithTag("about_version").performClick()
+        waitForText("Copied")
+        val clipboard = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(expectedLine, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        screenshot("09-about-dialog")
+        onNodeWithTag("about_close").performClick()
+        waitUntil { !hasTag("about_dialog") }
+    }
+
+    @Test
     fun removeFromList_asksFirst_andRemovesOnlyLocalEntry() {
         assertDeleteDialogStyleUsesDesignTokens()
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
@@ -931,7 +955,7 @@ class PhoneE2ETest {
         waitForTag("session_row_old-1")
 
         onNodeWithTag("add_existing").performClick()
-        waitForTag("add_existing_row_new-1")
+        waitForAddExistingRow("add_existing_row_new-1")
         onNodeWithTag("add_existing_row_new-1").performClick()
         waitForTag("chat_input")
         onNodeWithTag("chat_back").performClick()
@@ -1371,6 +1395,102 @@ class PhoneE2ETest {
         onNodeWithText("Loaded later").assertIsDisplayed()
     }
 
+    @Test
+    fun factoryRunTree_showsChildrenShellCall_andOpensChat() {
+        val childUpdated = 1_700_000_200_000L
+        server.addSession(
+            FakeSession(
+                id = "run-parent",
+                title = "Nightly factory run",
+                kind = "factory",
+                agent = "general",
+                status = "done",
+                updated = 1_700_000_300_000L,
+            ),
+        )
+        server.addSession(
+            FakeSession(
+                id = "run-child",
+                title = "Build the app",
+                kind = "factory",
+                agent = "builder",
+                parentId = "run-parent",
+                status = "running",
+                updated = childUpdated,
+                messages = mutableListOf(FakeMessage("assistant", "Child answer")),
+            ),
+        )
+        server.setToolCalls(
+            "run-child",
+            listOf(
+                FakeToolCall(
+                    id = "call_1",
+                    command = "pytest -q",
+                    status = "completed",
+                    output = "12 passed",
+                    time = childUpdated,
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_run-parent")
+        waitForTag("session_row_run-child")
+        waitForTag("session_children_running_run-parent")
+        onNodeWithTag("session_children_running_run-parent").assertIsDisplayed()
+        assertEquals(
+            1,
+            compose.onAllNodesWithText("Nightly factory run").fetchSemanticsNodes().size,
+        )
+        screenshot("30-run-overview")
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_list")
+        waitForTag("tree_session_run-parent")
+        waitForTag("tree_session_run-child")
+        waitForTag("tree_depth_limit")
+        onNodeWithText("Depth limit: 1 level").assertIsDisplayed()
+        val parentLeft = onNodeWithTag("tree_session_run-parent")
+            .fetchSemanticsNode().boundsInRoot.left
+        val childLeft = onNodeWithTag("tree_session_run-child")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("child row is indented under its parent", childLeft > parentLeft)
+        val childMeta = compose.onNodeWithTag(
+            "tree_session_run-child_meta", useUnmergedTree = true,
+        ).fetchSemanticsNode().config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
+        assertTrue(childMeta.contains("builder"))
+        assertTrue(childMeta.contains("factory"))
+        assertTrue(childMeta.contains("running"))
+        assertTrue(Regex("\\d{2}:\\d{2}").containsMatchIn(childMeta))
+        waitForTag("tree_tool_call_1")
+        onNodeWithTag("tree_tool_call_1").assertIsDisplayed()
+        val toolLeft = onNodeWithTag("tree_tool_call_1")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("shell call sits indented below the child", toolLeft >= childLeft)
+        screenshot("31-run-tree")
+
+        onNodeWithTag("tree_tool_call_1").performClick()
+        waitForTag("tool_output")
+        onNodeWithText("pytest -q").assertIsDisplayed()
+        onNodeWithText("12 passed").assertIsDisplayed()
+        screenshot("32-tool-output")
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("tree_list")
+        waitUntil { !hasTag("tool_output") }
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("session_row_run-parent")
+        waitUntil { !hasTag("tree_list") }
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_session_run-child")
+        onNodeWithTag("tree_session_run-child").performClick()
+        waitForTag("chat_input")
+        waitForText("Child answer")
+        assertFalse(hasTag("tree_list"))
+        screenshot("33-child-chat")
+    }
+
     private fun launchActivity(
         sessionId: String? = null,
         title: String? = null,
@@ -1607,6 +1727,63 @@ class PhoneE2ETest {
 
     private fun waitForTag(tag: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
+    }
+
+    // The Add Existing list loads from the bridge on every open, and the emulator can
+    // stop delivering frames for many seconds while the dialog opens (run 51347602803:
+    // no app frame for 15 s, the IME inset animations were force-finished 8-10 s after
+    // the open). One bounded wait, one reopen and a second bounded wait ride out such a
+    // stall; a rendered dialog without the row is a real failure and is not retried.
+    private fun waitForAddExistingRow(tag: String) {
+        if (waitForAddExistingRowOnce(tag)) return
+        Log.i("E2E", "Add Existing did not show $tag, reopening once: ${addExistingState()}")
+        runCatching {
+            onNodeWithTag("add_existing_close").performClick()
+            waitUntil { !hasTag("add_existing_dialog") }
+        }
+        onNodeWithTag("add_existing").performClick()
+        if (waitForAddExistingRowOnce(tag)) return
+        val state = addExistingState()
+        Log.i("E2E", "wait for $tag failed after reopening Add Existing: $state")
+        throw AssertionError("Add Existing did not show $tag after a reopen: $state")
+    }
+
+    // True when the row showed. False only when the dialog rendered no load state at
+    // all, which a reopen can recover; a dialog that rendered without the row throws.
+    private fun waitForAddExistingRowOnce(tag: String): Boolean {
+        val rendered = try {
+            compose.waitUntil(timeoutMillis = 15_000) {
+                hasTag(tag) || hasTag("add_existing_error") || hasTag("add_existing_empty") ||
+                    (hasTag("add_existing_list") && !hasTag("add_existing_loading"))
+            }
+            true
+        } catch (_: ComposeTimeoutException) {
+            false
+        }
+        if (hasTag(tag)) return true
+        if (rendered) {
+            val state = addExistingState()
+            Log.i("E2E", "Add Existing rendered without $tag: $state")
+            throw AssertionError("Add Existing did not show $tag: $state")
+        }
+        return false
+    }
+
+    private fun addExistingState(): String {
+        val search = runCatching {
+            compose.onAllNodesWithTag("add_existing_search").fetchSemanticsNodes()
+                .firstOrNull()?.config
+        }.getOrNull()
+        val query = if (search != null && SemanticsProperties.EditableText in search) {
+            search[SemanticsProperties.EditableText].text
+        } else {
+            null
+        }
+        return "dialog=${hasTag("add_existing_dialog")} " +
+            "loading=${hasTag("add_existing_loading")} " +
+            "list=${hasTag("add_existing_list")} " +
+            "empty=${hasTag("add_existing_empty")} " +
+            "error=${hasTag("add_existing_error")} search='$query'"
     }
 
     private fun waitForText(text: String) {
