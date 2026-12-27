@@ -897,17 +897,45 @@ def tap_picker_result(dhu: Dhu, session_id: str, baseline_open: int, baseline_pi
 
 
 def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
-    """Move rotary focus to the More row and assert the list advances to page 2.
+    """Tap the More row and assert the list advances to page 2.
 
-    The DHU runs with `-i hybrid`; a tap on the empty header switches back to touch
-    mode, so the next rotate focuses the first row again. The rotation counts cover
-    the More row's index with one focus stop per row (6) and with the card action
-    buttons as stops (12 to 15), with or without the first rotate focusing the row.
-    A click on a card or the New session row opens a screen; that is left before the
-    next count is tried.
+    The More row is a plain selectable row, so a touch tap fires the list's selection
+    listener just like the Add Existing row. Scanning the list column vertically avoids
+    depending on the exact rotary focus count, which the DHU's ConversationItem rows
+    make unreliable. A tap that opens another screen is backed out before continuing.
     """
     log("paging the car session list with More")
     baseline = app_log_count("sessionsPage=2")
+    # Touch scan over the list column.
+    for y in range(200, 560, 16):
+        before = log_offset(requests_log)
+        before_list = app_log_count("sessionsList page=1")
+        before_delete = app_log_count("deleteConfirm=")
+        if not dhu.send(f"tap {ADD_EXISTING_TAP_X} {y}"):
+            raise RuntimeError("DHU stopped while paging the session list")
+        time.sleep(1.2)
+        marker = wait_new_app_log("sessionsPage=2", baseline, timeout=2.0)
+        if marker:
+            log(f"car session list advanced to the next page: {marker}")
+            return
+        if app_log_count("deleteConfirm=") > before_delete:
+            dhu.send("keycode back")
+            returned = wait_new_app_log("sessionsList page=1", before_list, timeout=10)
+            if returned is None:
+                raise RuntimeError("car session list did not reload after closing the delete prompt")
+            time.sleep(0.8)
+            continue
+        new_text = request_log_since(requests_log, before)
+        if new_text.strip():
+            returned = wait_new_app_log("sessionsList page=1", before_list, timeout=2)
+            if returned is None:
+                dhu.send("keycode back")
+                returned = wait_new_app_log("sessionsList page=1", before_list, timeout=15)
+            if returned is None:
+                raise RuntimeError("car session list did not reload after a wrong paging click")
+            time.sleep(0.8)
+            continue
+    # Rotary fallback for hosts where touch taps do not reach the selection listener.
     for rotations in (6, 12, 15, 5, 11, 14, 7, 13, 16, 4, 10, 17, 3, 8, 9, 2, 1):
         before = log_offset(requests_log)
         before_list = app_log_count("sessionsList page=1")
@@ -926,7 +954,6 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
             log(f"car session list advanced to the next page: {marker}")
             return
         if app_log_count("deleteConfirm=") > before_delete:
-            # A card's Remove action opened the local delete prompt; back cancels it.
             dhu.send("keycode back")
             returned = wait_new_app_log("sessionsList page=1", before_list, timeout=10)
             if returned is None:
@@ -935,9 +962,6 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
             continue
         new_text = request_log_since(requests_log, before)
         if new_text.strip():
-            # A wrong click may open a chat or the picker (back pops it) or a decision
-            # session that closes itself with a 404 card and returns to the list on its
-            # own; sending back in the latter case would close the whole car app.
             returned = wait_new_app_log("sessionsList page=1", before_list, timeout=2)
             if returned is None:
                 dhu.send("keycode back")

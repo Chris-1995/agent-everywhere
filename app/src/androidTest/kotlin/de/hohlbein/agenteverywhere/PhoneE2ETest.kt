@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -31,6 +32,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -49,15 +51,22 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
+import de.hohlbein.agenteverywhere.car.REPLY_RESULT_KEY
+import de.hohlbein.agenteverywhere.car.cancelAnswerNotification
+import de.hohlbein.agenteverywhere.car.notificationId
+import de.hohlbein.agenteverywhere.car.postAnswerNotification
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.toChatListEntry
 import de.hohlbein.agenteverywhere.shared.withSession
 import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
@@ -545,6 +554,28 @@ class PhoneE2ETest {
         assertEquals("q2", posts.last().getString("question"))
         assertEquals("full", posts.last().getString("option"))
         assertTrue(posts.last().getBoolean("end"))
+    }
+
+    @Test
+    fun aboutDialog_showsVersionAndCopiesTheLine() {
+        server.addSession(FakeSession(id = "about-1", title = "About session"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_about-1")
+        onNodeWithTag("sessions_list").performScrollToNode(hasTestTag("sessions_about"))
+        onNodeWithTag("sessions_about").performClick()
+        waitForTag("about_dialog")
+
+        val expectedLine = "${BuildConfig.VERSION_CODE} · built ${BuildConfig.BUILD_DATE}"
+        onNodeWithTag("about_version").assertTextContains(expectedLine)
+        onNodeWithText("Version name ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        onNodeWithTag("about_version").performClick()
+        waitForText("Copied")
+        val clipboard = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(expectedLine, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        screenshot("09-about-dialog")
+        onNodeWithTag("about_close").performClick()
+        waitUntil { !hasTag("about_dialog") }
     }
 
     @Test
@@ -1271,6 +1302,84 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun answerNotification_onePerSession_keepsTheText_andStopsWhileItsChatIsOpen() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val sessionId = "notify-1"
+        val title = "Locked_screen_chat"
+        server.addSession(FakeSession(id = sessionId, title = title))
+        cancelAnswerNotification(context, sessionId)
+
+        fun active() = manager.activeNotifications.filter { it.id == notificationId(sessionId) }
+        fun styleOf(notification: Notification) =
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)!!
+
+        postAnswerNotification(
+            context,
+            sessionId,
+            title,
+            Message("assistant", "First **answer**", 1_000L),
+            SessionKind.GENERAL,
+        )
+        compose.waitUntil(5_000) { active().isNotEmpty() }
+        val first = active().single().notification
+        assertEquals(title, styleOf(first).conversationTitle.toString())
+        assertEquals("First answer", styleOf(first).messages.single().text.toString())
+        assertEquals(Notification.VISIBILITY_PUBLIC, first.visibility)
+        assertEquals(
+            "every answer alerts",
+            0,
+            first.flags and Notification.FLAG_ONLY_ALERT_ONCE,
+        )
+        assertTrue(
+            first.actions.any { action ->
+                action.remoteInputs?.any { it.resultKey == REPLY_RESULT_KEY } == true
+            },
+        )
+
+        postAnswerNotification(
+            context,
+            sessionId,
+            title,
+            Message("assistant", "Second answer", 2_000L),
+            SessionKind.GENERAL,
+        )
+        compose.waitUntil(5_000) {
+            styleOf(active().single().notification).messages.last().text.toString() == "Second answer"
+        }
+        assertEquals("one card per session", 1, active().size)
+
+        launchActivity(sessionId = sessionId, title = title, kind = "general")
+        waitForTag("chat_input")
+        compose.waitUntil(5_000) { active().isEmpty() }
+
+        postAnswerNotification(
+            context,
+            sessionId,
+            title,
+            Message("assistant", "While open", 3_000L),
+            SessionKind.GENERAL,
+        )
+        assertTrue("no card while the chat is open", active().isEmpty())
+
+        scenario?.close()
+        scenario = null
+        postAnswerNotification(
+            context,
+            sessionId,
+            title,
+            Message("assistant", "After close", 4_000L),
+            SessionKind.GENERAL,
+        )
+        compose.waitUntil(5_000) { active().isNotEmpty() }
+        assertEquals(
+            "After close",
+            styleOf(active().single().notification).messages.last().text.toString(),
+        )
+        cancelAnswerNotification(context, sessionId)
+    }
+
+    @Test
     fun slowHistory_showsHeaderAndRowsBeforePreviews() {
         val gate = CountDownLatch(1)
         server.historyGate = gate
@@ -1292,6 +1401,102 @@ class PhoneE2ETest {
         gate.countDown()
         waitForText("Loaded later")
         onNodeWithText("Loaded later").assertIsDisplayed()
+    }
+
+    @Test
+    fun factoryRunTree_showsChildrenShellCall_andOpensChat() {
+        val childUpdated = 1_700_000_200_000L
+        server.addSession(
+            FakeSession(
+                id = "run-parent",
+                title = "Nightly factory run",
+                kind = "factory",
+                agent = "general",
+                status = "done",
+                updated = 1_700_000_300_000L,
+            ),
+        )
+        server.addSession(
+            FakeSession(
+                id = "run-child",
+                title = "Build the app",
+                kind = "factory",
+                agent = "builder",
+                parentId = "run-parent",
+                status = "running",
+                updated = childUpdated,
+                messages = mutableListOf(FakeMessage("assistant", "Child answer")),
+            ),
+        )
+        server.setToolCalls(
+            "run-child",
+            listOf(
+                FakeToolCall(
+                    id = "call_1",
+                    command = "pytest -q",
+                    status = "completed",
+                    output = "12 passed",
+                    time = childUpdated,
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_run-parent")
+        waitForTag("session_row_run-child")
+        waitForTag("session_children_running_run-parent")
+        onNodeWithTag("session_children_running_run-parent").assertIsDisplayed()
+        assertEquals(
+            1,
+            compose.onAllNodesWithText("Nightly factory run").fetchSemanticsNodes().size,
+        )
+        screenshot("30-run-overview")
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_list")
+        waitForTag("tree_session_run-parent")
+        waitForTag("tree_session_run-child")
+        waitForTag("tree_depth_limit")
+        onNodeWithText("Depth limit: 1 level").assertIsDisplayed()
+        val parentLeft = onNodeWithTag("tree_session_run-parent")
+            .fetchSemanticsNode().boundsInRoot.left
+        val childLeft = onNodeWithTag("tree_session_run-child")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("child row is indented under its parent", childLeft > parentLeft)
+        val childMeta = compose.onNodeWithTag(
+            "tree_session_run-child_meta", useUnmergedTree = true,
+        ).fetchSemanticsNode().config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
+        assertTrue(childMeta.contains("builder"))
+        assertTrue(childMeta.contains("factory"))
+        assertTrue(childMeta.contains("running"))
+        assertTrue(Regex("\\d{2}:\\d{2}").containsMatchIn(childMeta))
+        waitForTag("tree_tool_call_1")
+        onNodeWithTag("tree_tool_call_1").assertIsDisplayed()
+        val toolLeft = onNodeWithTag("tree_tool_call_1")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("shell call sits indented below the child", toolLeft >= childLeft)
+        screenshot("31-run-tree")
+
+        onNodeWithTag("tree_tool_call_1").performClick()
+        waitForTag("tool_output")
+        onNodeWithText("pytest -q").assertIsDisplayed()
+        onNodeWithText("12 passed").assertIsDisplayed()
+        screenshot("32-tool-output")
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("tree_list")
+        waitUntil { !hasTag("tool_output") }
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("session_row_run-parent")
+        waitUntil { !hasTag("tree_list") }
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_session_run-child")
+        onNodeWithTag("tree_session_run-child").performClick()
+        waitForTag("chat_input")
+        waitForText("Child answer")
+        assertFalse(hasTag("tree_list"))
+        screenshot("33-child-chat")
     }
 
     private fun launchActivity(
