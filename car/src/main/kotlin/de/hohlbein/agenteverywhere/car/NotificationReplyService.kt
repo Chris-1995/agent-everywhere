@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
+import de.hohlbein.agenteverywhere.shared.AnswerWatcher
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
@@ -31,10 +32,23 @@ class NotificationReplyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_MARK_READ -> {
-                intent.getStringExtra(EXTRA_SESSION_ID)?.let {
-                    NotificationManagerCompat.from(this).cancel(notificationId(it))
+                val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)
+                val fingerprint = intent.getStringExtra(EXTRA_ANSWER_FINGERPRINT)
+                if (sessionId != null) {
+                    NotificationManagerCompat.from(this).cancel(notificationId(sessionId))
                 }
-                stopSelf(startId)
+                if (sessionId != null && fingerprint != null) {
+                    // Handled, not only cancelled: the answer watch must not post it again.
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            AnswerWatcher(answerWatchStore(this@NotificationReplyService))
+                                .markHandled(sessionId, fingerprint)
+                        }
+                        stopSelf(startId)
+                    }
+                } else {
+                    stopSelf(startId)
+                }
             }
             ACTION_REPLY -> receiveReply(intent, startId)
             else -> stopSelf(startId)
@@ -59,7 +73,7 @@ class NotificationReplyService : Service() {
                         withContext(Dispatchers.IO) { sendReply(client, id, replyText) }
                     },
                     onReply = { id, reply ->
-                        postAnswerNotification(
+                        postAnswerAndRemember(
                             this@NotificationReplyService,
                             id,
                             title,

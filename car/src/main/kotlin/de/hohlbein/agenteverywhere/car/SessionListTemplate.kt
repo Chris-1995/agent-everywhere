@@ -17,6 +17,8 @@ private const val SESSIONS_TITLE = "Sessions"
 private const val NEW_SESSION_TITLE = "New session"
 internal const val ADD_EXISTING_TITLE = "Add Existing"
 private const val REMOVE_TITLE = "Remove from list?"
+internal const val NOTIFICATION_HINT =
+    "Allow notifications on the phone to hear answers while away"
 // The car host drops list items past the sixth row.
 internal const val SESSION_LIST_MAX_ITEMS = 6
 internal const val SESSION_LIST_MORE = "More sessions — remove one to see the rest"
@@ -38,14 +40,16 @@ internal fun sessionSelection(
     hasErrorRow: Boolean,
     hasLoadErrorRow: Boolean = false,
     visibleSessions: Int = Int.MAX_VALUE,
+    hintRowCount: Int = 0,
 ): SessionSelection {
     val loadErrorRowCount = if (hasLoadErrorRow) 2 else 0
-    val newSessionIndex = offlineRowCount + loadErrorRowCount + if (hasErrorRow) 1 else 0
+    val topRowCount = offlineRowCount + hintRowCount
+    val newSessionIndex = topRowCount + loadErrorRowCount + if (hasErrorRow) 1 else 0
     val addExistingIndex = newSessionIndex + 1
     val sessionIndex = index - addExistingIndex - 1
     return when {
-        index < 0 || index < offlineRowCount -> SessionSelection.Ignore
-        hasLoadErrorRow && index == offlineRowCount + 1 -> SessionSelection.Retry
+        index < 0 || index < topRowCount -> SessionSelection.Ignore
+        hasLoadErrorRow && index == topRowCount + 1 -> SessionSelection.Retry
         index == newSessionIndex -> SessionSelection.Create
         index == addExistingIndex -> SessionSelection.AddExisting
         index > addExistingIndex && sessionIndex < visibleSessions ->
@@ -73,9 +77,15 @@ fun buildSessionListTemplate(
     onSelected: (BridgeSession) -> Unit = {},
     onDelete: (BridgeSession) -> Unit = {},
     context: Context? = null,
+    notificationsEnabled: Boolean = true,
 ): ListTemplate {
     if (loading || creating) return loadingTemplate(SESSIONS_TITLE, status, context)
     val offlineRows = statusRows(status)
+    val hintRows = if (notificationsEnabled) {
+        emptyList()
+    } else {
+        listOf(Row.Builder().setTitle(NOTIFICATION_HINT).build())
+    }
     val loadErrorRows = if (error != null && offlineRows.isEmpty()) {
         reloadErrorRows(error)
     } else {
@@ -84,7 +94,7 @@ fun buildSessionListTemplate(
     val hasLoadErrorRow = loadErrorRows.isNotEmpty()
     if (sessions.isEmpty()) {
         val createErrorRow = createError?.let { Row.Builder().setTitle(it).build() }
-        val topRows = offlineRows + loadErrorRows + listOfNotNull(createErrorRow)
+        val topRows = offlineRows + hintRows + loadErrorRows + listOfNotNull(createErrorRow)
         val showNewSession = loadErrorRows.isEmpty() && (offlineRows.isEmpty() || createErrorRow != null)
         val list = ItemList.Builder()
         if (showNewSession || hasLoadErrorRow) {
@@ -95,6 +105,7 @@ fun buildSessionListTemplate(
                         offlineRows.size,
                         hasErrorRow = createErrorRow != null,
                         hasLoadErrorRow = hasLoadErrorRow,
+                        hintRowCount = hintRows.size,
                     )
                 ) {
                     SessionSelection.Create -> onCreate()
@@ -117,7 +128,7 @@ fun buildSessionListTemplate(
             .build()
     }
     val createErrorRow = createError?.let { Row.Builder().setTitle(it).build() }
-    val topRows = offlineRows + loadErrorRows + listOfNotNull(createErrorRow)
+    val topRows = offlineRows + hintRows + loadErrorRows + listOfNotNull(createErrorRow)
     val capacity = (SESSION_LIST_MAX_ITEMS - topRows.size - 2).coerceAtLeast(0)
     val needsMore = sessions.size > capacity
     val showMore = needsMore && capacity > 1
@@ -131,6 +142,7 @@ fun buildSessionListTemplate(
                     hasErrorRow = createErrorRow != null,
                     hasLoadErrorRow = hasLoadErrorRow,
                     visibleSessions = take,
+                    hintRowCount = hintRows.size,
                 )
             ) {
                 SessionSelection.Create -> onCreate()
