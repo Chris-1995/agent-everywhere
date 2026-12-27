@@ -30,6 +30,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -536,6 +537,28 @@ class PhoneE2ETest {
         assertEquals("q2", posts.last().getString("question"))
         assertEquals("full", posts.last().getString("option"))
         assertTrue(posts.last().getBoolean("end"))
+    }
+
+    @Test
+    fun aboutDialog_showsVersionAndCopiesTheLine() {
+        server.addSession(FakeSession(id = "about-1", title = "About session"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_about-1")
+        onNodeWithTag("sessions_list").performScrollToNode(hasTestTag("sessions_about"))
+        onNodeWithTag("sessions_about").performClick()
+        waitForTag("about_dialog")
+
+        val expectedLine = "${BuildConfig.VERSION_CODE} · built ${BuildConfig.BUILD_DATE}"
+        onNodeWithTag("about_version").assertTextContains(expectedLine)
+        onNodeWithText("Version name ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        onNodeWithTag("about_version").performClick()
+        waitForText("Copied")
+        val clipboard = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(expectedLine, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        screenshot("09-about-dialog")
+        onNodeWithTag("about_close").performClick()
+        waitUntil { !hasTag("about_dialog") }
     }
 
     @Test
