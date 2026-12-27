@@ -129,7 +129,7 @@ content was pruned. The rows reserved for the microphone/status rows depend on t
   `CAR_PAGE_CONTENT_RESERVE = 4` leaves `budget - 4` = 2 of the 6 rows. With 1 or 2
   status rows the remaining budget is 5 or 4, so the reserve shrinks to `budget - 1` and
   the input area takes 1 row (with `N more fields` in its detail). Status rows take
-  0-2 rows, so microphone and status together reserve 1-4 rows here; the remaining
+  0-2 rows, so microphone and status together reserve 2-4 rows here; the remaining
   2-4 rows hold page content and the optional phone hint.
 - Several inputs on a page without content (a pure form page, e.g. from
   `lavish_html_to_car_page`): `hasContent = false`, so `contentReserve = 0` and the input
