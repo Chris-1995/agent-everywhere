@@ -21,6 +21,8 @@ private const val FALLBACK_ERROR = "Could not reach the bridge"
 private const val SEND_CONFLICT_RETRIES = 2
 private const val SEND_CONFLICT_RETRY_MS = 500L
 
+enum class AudioSendResult { SENT, FAILED, REFUSED }
+
 private sealed interface SendUpdate {
     data class Partial(val text: String) : SendUpdate
     data class Activity(val activity: ToolActivity?) : SendUpdate
@@ -72,8 +74,21 @@ class ChatState(
         private set
     var pendingElsewhere: Boolean = false
         private set
+    private val listeners = mutableListOf<() -> Unit>()
 
     val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
+
+    fun addOnChangeListener(listener: () -> Unit) {
+        listeners += listener
+    }
+
+    fun removeOnChangeListener(listener: () -> Unit) {
+        listeners -= listener
+    }
+
+    private fun notifyChanged() {
+        listeners.toList().forEach { it() }
+    }
 
     val loading: Boolean get() = messages == null || waiting || reloading
 
@@ -92,6 +107,7 @@ class ChatState(
     fun beginLoad() {
         reloading = true
         unreachable = false
+        notifyChanged()
     }
 
     suspend fun load() {
@@ -122,6 +138,7 @@ class ChatState(
             unreachable = it.isBridgeUnreachable()
         }
         reloading = false
+        notifyChanged()
         if (result.isSuccess) {
             if (!waiting) applyPending(pendingTurnOrNull())
             withContext(ioDispatcher) { saveCache() }
@@ -134,6 +151,7 @@ class ChatState(
     suspend fun loadOlder(): Boolean {
         if (loadingOlder || !hasMoreOlder || messages == null) return false
         loadingOlder = true
+        notifyChanged()
         val current = messages.orEmpty()
         val result = try {
             withContext(ioDispatcher) {
@@ -168,6 +186,7 @@ class ChatState(
             error = it.message ?: FALLBACK_ERROR
             unreachable = it.isBridgeUnreachable()
         }
+        notifyChanged()
         if (result.isSuccess && loadedPage) {
             withContext(ioDispatcher) { saveCache() }
         }
@@ -226,10 +245,32 @@ class ChatState(
         val pending = result.getOrNull()
         if (pending != null) {
             applyPending(pending)
+            notifyChanged()
         } else if (pendingElsewhere) {
             applyPending(null)
             load()
         }
+    }
+
+    /** Reads the undelivered prompts from the bridge; a failure keeps the last list. */
+    suspend fun refreshInbox() {
+        val items = withContext(ioDispatcher) {
+            runCatching { client.inbox(sessionId) }.getOrNull()
+        } ?: return
+        pending = items
+        notifyChanged()
+    }
+
+    /** Drops one pending prompt from opencode's inbox; false keeps it in the list. */
+    suspend fun cancelPending(itemId: String): Boolean {
+        val result = withContext(ioDispatcher) {
+            runCatching { client.cancelInbox(sessionId, itemId) }
+        }
+        result.exceptionOrNull()?.let { error = it.message ?: FALLBACK_ERROR }
+        if (!result.getOrDefault(false)) return false
+        pending = pending.filterNot { it.id == itemId }
+        notifyChanged()
+        return true
     }
 
     private fun fetchUpdate(): HistoryUpdate {
@@ -262,44 +303,75 @@ class ChatState(
         )
     }
 
-    /** Reads the undelivered prompts from the bridge; a failure keeps the last list. */
-    suspend fun refreshInbox() {
-        val items = withContext(ioDispatcher) {
-            runCatching { client.inbox(sessionId) }.getOrNull()
-        } ?: return
-        pending = items
-    }
-
-    /** Drops one pending prompt from opencode's inbox; false keeps it in the list. */
-    suspend fun cancelPending(itemId: String): Boolean {
-        val result = withContext(ioDispatcher) {
-            runCatching { client.cancelInbox(sessionId, itemId) }
-        }
-        result.exceptionOrNull()?.let { error = it.message ?: FALLBACK_ERROR }
-        if (!result.getOrDefault(false)) return false
-        pending = pending.filterNot { it.id == itemId }
-        return true
-    }
-
+    /** Returns true when the send was attempted; failures are reported in [error]. */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (messages == null || text.isBlank()) return false
+        return sendTurn(onChanged) { onPartial, onActivity ->
+            sendReply(client, sessionId, text, onPartial, onActivity)
+        }
+    }
+
+    /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
+    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
+        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
+        val sent = sendTurn(onChanged) { onPartial, onActivity ->
+            client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
+        }
+        return if (sent) AudioSendResult.SENT else AudioSendResult.FAILED
+    }
+
+    private suspend fun sendTurn(
+        onChanged: () -> Unit,
+        request: ((String) -> Unit, (ToolActivity?) -> Unit) -> Reply,
+    ): Boolean {
+        fun changed() {
+            onChanged()
+            notifyChanged()
+        }
         sending++
         partialAnswer = ""
         activity = null
         error = null
-        onChanged()
+        changed()
         try {
-            var result = postMessage(text, onChanged)
+            var result: Result<Reply>? = null
             var conflicts = 0
-            // The bridge's turn lock is held for a moment while the first prompt
-            // starts; the message is not lost, it is posted again.
-            while (result.exceptionOrNull().isTurnConflict() && conflicts < SEND_CONFLICT_RETRIES) {
+            while (true) {
+                partialAnswer = ""
+                activity = null
+                val attempt = coroutineScope {
+                    val updates = Channel<SendUpdate>(Channel.UNLIMITED)
+                    val reply = async(ioDispatcher) {
+                        runCatching {
+                            request(
+                                { partial -> updates.trySend(SendUpdate.Partial(partial)) },
+                                { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                            )
+                        }.also { updates.close() }
+                    }
+                    for (update in updates) {
+                        when (update) {
+                            is SendUpdate.Partial -> if (update.text != partialAnswer) {
+                                partialAnswer = update.text
+                                changed()
+                            }
+                            is SendUpdate.Activity -> if (update.activity != activity) {
+                                activity = update.activity
+                                changed()
+                            }
+                        }
+                    }
+                    reply.await()
+                }
+                result = attempt
+                val failure = attempt.exceptionOrNull()
+                if (failure == null || !failure.isTurnConflict() || conflicts >= SEND_CONFLICT_RETRIES) break
                 conflicts++
                 delay(SEND_CONFLICT_RETRY_MS)
-                result = postMessage(text, onChanged)
             }
-            if (result.isSuccess) {
-                val reply = result.getOrThrow()
+            val finalResult = result!!
+            if (finalResult.isSuccess) {
+                val reply = finalResult.getOrThrow()
                 partialAnswer = ""
                 applyPending(null)
                 messages = appendSent(
@@ -311,24 +383,24 @@ class ChatState(
                 )
                 unreachable = false
             } else {
-                val failure = result.exceptionOrNull()!!
+                val failure = finalResult.exceptionOrNull()!!
                 partialAnswer = ""
                 // A 409 means a turn still runs elsewhere; keep its activity visible.
                 applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
                 error = failure.message ?: FALLBACK_ERROR
                 unreachable = failure.isBridgeUnreachable()
             }
-            if (result.isSuccess && cache != null) {
+            if (finalResult.isSuccess && cache != null) {
                 // Keep the old hash: the next open fetches the new tail and merges it,
                 // including other channels' messages sent around this turn. No hash
                 // round trip on the answer/notification path.
                 withContext(ioDispatcher) { saveCache() }
             }
             if (!unreachable) refreshInbox()
-            return true
+            return finalResult.isSuccess
         } finally {
             sending--
-            onChanged()
+            changed()
         }
     }
 
@@ -351,35 +423,6 @@ class ChatState(
         }
         return result
     }
-
-    private suspend fun postMessage(text: String, onChanged: () -> Unit): Result<Reply> =
-        coroutineScope {
-            val updates = Channel<SendUpdate>(Channel.UNLIMITED)
-            val reply = async(ioDispatcher) {
-                runCatching {
-                    sendReply(
-                        client,
-                        sessionId,
-                        text,
-                        onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
-                        onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
-                    )
-                }.also { updates.close() }
-            }
-            for (update in updates) {
-                when (update) {
-                    is SendUpdate.Partial -> if (update.text != partialAnswer) {
-                        partialAnswer = update.text
-                        onChanged()
-                    }
-                    is SendUpdate.Activity -> if (update.activity != activity) {
-                        activity = update.activity
-                        onChanged()
-                    }
-                }
-            }
-            reply.await()
-        }
 
     /**
      * Drops the boundary messages an older raw page repeats from the accumulated window.

@@ -51,6 +51,17 @@ interface BridgeClient {
         onActivity: (ToolActivity?) -> Unit,
     ): Reply = say(sessionId, text, onPartial)
 
+    /** Uploads 16 kHz mono 16-bit PCM and returns the assistant reply. */
+    fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        throw UnsupportedOperationException("audio upload not supported")
+
+    fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k)
+
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
             session.copy(
@@ -68,6 +79,15 @@ interface BridgeClient {
         sessionsWithMessages(limit = offset + limit, historyLimit = historyLimit)
             .drop(offset)
             .take(limit)
+
+    /** Session detail with tool calls; null when unsupported. */
+    fun sessionDetail(sessionId: String): SessionDetail? = null
+
+    /** Shell calls for one session, loaded lazily by the run tree; null when unsupported. */
+    fun sessionToolCalls(sessionId: String): List<SessionToolCall>? = null
+
+    /** Parent session with direct children; null when unsupported. */
+    fun sessionTree(sessionId: String): SessionTree? = null
 
     /** Latest Lavish page of the session converted for car templates, or null when absent. */
     fun carPage(sessionId: String, url: String? = null): CarPage? = null

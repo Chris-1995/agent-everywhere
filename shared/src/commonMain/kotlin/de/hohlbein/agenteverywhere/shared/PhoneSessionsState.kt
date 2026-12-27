@@ -58,7 +58,7 @@ data class PhoneSessionsState(
                     pages = preview.pages.ifEmpty { session.pages },
                     updated = if (preview.updated > 0) preview.updated else session.updated,
                     messages = if (preview.messages.isEmpty()) session.messages else preview.messages,
-                )
+                ).applyMeta(session.meta().mergedFrom(preview.meta()))
             },
         )
     }
