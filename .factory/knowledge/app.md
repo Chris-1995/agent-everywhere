@@ -1177,6 +1177,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (sessions, messages, history updates, decision cards, replies, pending turns) are
   encoded through `BridgeProtocolCodec`; the fakes no longer build those JSON shapes
   themselves.
+- The phone fake resolves fixture sessions in `/history`, `/history/hash` and `/say` as
+  well as the list/tree routes, so opening a fixture session from Add Existing loads its
+  messages and a reply appends to the fixture copy in memory. The E2E
+  `addExisting_showsFixtureSessionFromSharedFixtures` opens the fixture row and asserts
+  the fixture message and history request.
 - `tests/test_fake_bridges.py` checks the car fake's fixture-backed responses and that
   both fakes reference the same fixture files. The phone fake's fixture loading is only
   exercised by the Android E2E suite.

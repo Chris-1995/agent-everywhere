@@ -739,6 +739,7 @@ class PhoneE2ETest {
         val session = JSONObject(fixtureText).getJSONArray("sessions").getJSONObject(0)
         val sessionId = session.getString("id")
         val title = session.getString("title")
+        val firstMessage = session.getJSONArray("messages").getJSONObject(0).getString("text")
 
         launchActivity(vpnConnected = true, seedLocalList = false)
         waitForTag("add_existing")
@@ -746,8 +747,12 @@ class PhoneE2ETest {
         waitForAddExistingRow("add_existing_row_$sessionId")
         onNodeWithText(title).assertIsDisplayed()
         screenshot("14-add-existing-fixture-session")
-        onNodeWithTag("add_existing_close").performClick()
-        waitUntil { !hasTag("add_existing_dialog") }
+        onNodeWithTag("add_existing_row_$sessionId").performClick()
+        waitForTag("chat_input")
+        waitForText(firstMessage)
+        assertTrue(
+            server.requests.any { it.method == "GET" && it.path == "/sessions/$sessionId/history" },
+        )
     }
 
     @Test
