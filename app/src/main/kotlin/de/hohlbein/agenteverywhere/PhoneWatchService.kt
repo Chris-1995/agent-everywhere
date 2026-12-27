@@ -15,7 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import de.hohlbein.agenteverywhere.car.ensureMessageChannel
 import de.hohlbein.agenteverywhere.car.notificationId
-import de.hohlbein.agenteverywhere.car.postAnswerNotification
+import de.hohlbein.agenteverywhere.car.postAnswerAndRemember
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
@@ -167,7 +167,7 @@ class PhoneWatchService : Service() {
                             sessions = sessions,
                             vpnConnected = vpn,
                             onAnswer = { session, answer ->
-                                postAnswerNotification(
+                                postAnswerAndRemember(
                                     applicationContext,
                                     session.id,
                                     session.title,

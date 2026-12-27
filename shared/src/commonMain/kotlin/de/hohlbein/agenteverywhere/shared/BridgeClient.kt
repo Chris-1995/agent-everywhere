@@ -45,6 +45,17 @@ interface BridgeClient {
         onActivity: (ToolActivity?) -> Unit,
     ): Reply = say(sessionId, text, onPartial)
 
+    /** Uploads 16 kHz mono 16-bit PCM and returns the assistant reply. */
+    fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        throw UnsupportedOperationException("audio upload not supported")
+
+    fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k)
+
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
             session.copy(
@@ -63,8 +74,28 @@ interface BridgeClient {
             .drop(offset)
             .take(limit)
 
+    /** Session detail with tool calls; null when unsupported. */
+    fun sessionDetail(sessionId: String): SessionDetail? = null
+
+    /** Shell calls for one session, loaded lazily by the run tree; null when unsupported. */
+    fun sessionToolCalls(sessionId: String): List<SessionToolCall>? = null
+
+    /** Parent session with direct children; null when unsupported. */
+    fun sessionTree(sessionId: String): SessionTree? = null
+
     /** Latest Lavish page of the session converted for car templates, or null when absent. */
     fun carPage(sessionId: String, url: String? = null): CarPage? = null
+
+    /**
+     * Fetches the page with local car input values and radio selections overlaid
+     * before the bridge plans and truncates the delivered rows.
+     */
+    fun refreshCarPage(
+        sessionId: String,
+        url: String? = null,
+        inputs: Map<String, String> = emptyMap(),
+        radios: Map<String, String> = emptyMap(),
+    ): CarPage? = carPage(sessionId, url)
 
     /** Sends one car page interaction to the bridge; returns the refreshed page model. */
     fun interactCarPage(
@@ -73,6 +104,8 @@ interface BridgeClient {
         action: String,
         value: String? = null,
         url: String? = null,
+        inputs: Map<String, String> = emptyMap(),
+        radios: Map<String, String> = emptyMap(),
     ): CarPage? = null
 
     fun card(sessionId: String): DecisionCard?

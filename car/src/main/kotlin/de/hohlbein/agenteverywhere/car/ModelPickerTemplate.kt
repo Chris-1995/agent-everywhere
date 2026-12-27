@@ -93,9 +93,9 @@ private fun modelRow(
         entry.variant == null -> entry.providerLabel.orEmpty()
         else -> ""
     }
-    val builder = Row.Builder().setTitle(carRowText(title, CAR_PAGE_ROW_TITLE_MAX))
+    val builder = Row.Builder().setTitle(title)
     if (detail.isNotBlank()) {
-        builder.addText(carRowText(detail, CAR_PAGE_ROW_TEXT_MAX))
+        builder.addText(detail)
     }
     if (state.switching == null) {
         builder.setOnClickListener { onSelect(model, entry.variant) }
@@ -139,14 +139,14 @@ fun buildModelPickerTemplate(
     rows += statusRows(status)
     state.error?.let { message ->
         rows += Row.Builder()
-            .setTitle(carRowText(message, CAR_PAGE_ROW_TITLE_MAX))
+            .setTitle(message)
             .addText(MODEL_PICKER_RETRY_HINT)
             .setOnClickListener { onRetry() }
             .build()
     }
     state.switchError?.let { message ->
         rows += Row.Builder()
-            .setTitle(carRowText(message, CAR_PAGE_ROW_TITLE_MAX))
+            .setTitle(message)
             .build()
     }
     if (state.loading && state.models.isEmpty()) {
@@ -176,7 +176,7 @@ fun buildModelPickerTemplate(
                 rows += when (entry) {
                     is ModelEntry.Section ->
                         Row.Builder()
-                            .setTitle(carRowText(entry.label, CAR_PAGE_ROW_TITLE_MAX))
+                            .setTitle(entry.label)
                             .build()
                     is ModelEntry.Choice -> modelRow(entry, state, onSelect)
                 }

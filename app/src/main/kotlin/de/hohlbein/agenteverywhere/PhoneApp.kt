@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -12,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import de.hohlbein.agenteverywhere.shared.AppVersionInfo
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
 import de.hohlbein.agenteverywhere.shared.FileChatListStore
@@ -19,8 +21,11 @@ import de.hohlbein.agenteverywhere.shared.FileModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
+import de.hohlbein.agenteverywhere.shared.SessionToolCall
 import de.hohlbein.agenteverywhere.shared.SessionsFlow
+import de.hohlbein.agenteverywhere.shared.hasRunTree
 import de.hohlbein.agenteverywhere.shared.lavishPageUrl
+import de.hohlbein.agenteverywhere.shared.ui.AeSessionTreeScreen
 import de.hohlbein.agenteverywhere.shared.ui.AeSessionsScreen
 import de.hohlbein.agenteverywhere.shared.ui.rememberReconnect
 import java.io.File
@@ -39,6 +44,15 @@ fun PhoneApp(
     var openSession by remember { mutableStateOf(initialSession) }
     val batteryExempt = rememberBatteryOptimizationIgnored()
     var batteryDialogOpen by remember { mutableStateOf(false) }
+    var treeSession by remember { mutableStateOf<Session?>(null) }
+    var treeCall by remember { mutableStateOf<SessionToolCall?>(null) }
+    val versionInfo = remember {
+        AppVersionInfo(
+            versionCode = BuildConfig.VERSION_CODE,
+            versionName = BuildConfig.VERSION_NAME,
+            buildDate = BuildConfig.BUILD_DATE,
+        )
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val chatCache = remember(context) {
@@ -89,7 +103,16 @@ fun PhoneApp(
     } else {
         active
     }
+    val tree = treeSession
+    BackHandler(enabled = tree != null && session == null) {
+        if (treeCall != null) {
+            treeCall = null
+        } else {
+            treeSession = null
+        }
+    }
     if (session != null) {
+        SessionPresence(session.id)
         val backToList = {
             openSession = null
             flow.load()
@@ -111,6 +134,22 @@ fun PhoneApp(
                 modelRecents = modelRecents,
             )
         }
+    } else if (tree != null) {
+        AeSessionTreeScreen(
+            parent = tree,
+            client = client,
+            onBack = {
+                treeCall = null
+                treeSession = null
+            },
+            onOpenSession = { selected ->
+                treeCall = null
+                treeSession = null
+                flow.open(selected)
+            },
+            selectedCall = treeCall,
+            onSelectCall = { treeCall = it },
+        )
     } else {
         if (batteryDialogOpen) {
             BatteryExemptionDialog(onDismiss = { batteryDialogOpen = false })
@@ -124,10 +163,18 @@ fun PhoneApp(
             AeSessionsScreen(
                 state = state,
                 client = client,
+                versionInfo = versionInfo,
                 vpnConnected = vpnConnected,
                 onRetryLoad = { flow.load() },
                 onCreate = { flow.create() },
-                onOpen = { flow.open(it) },
+                onOpen = { selected ->
+                    if (selected.hasRunTree(state.sessions.orEmpty())) {
+                        treeCall = null
+                        treeSession = selected
+                    } else {
+                        flow.open(selected)
+                    }
+                },
                 onAddExisting = { flow.addExisting(it) },
                 onRequestDelete = { flow.requestDelete(it.id) },
                 onConfirmDelete = { flow.confirmDelete() },
