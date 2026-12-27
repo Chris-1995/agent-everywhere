@@ -818,33 +818,74 @@ LIST_ROW_STEP = 58
 def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
     """Tap the Add Existing row and wait for the search picker's server lookup.
 
-    With a connected status row there are two rows above the cards: New session at
-    about y=120 and Add Existing at about y=199 in the 720p DHU list. Tapping New
-    session created a session and its immediate back raced the pushed screen, so the
-    tap targets the Add Existing row first; later candidates only cover extra status
-    rows above it. A tap that still opens another screen waits for that screen to
-    finish before backing out.
+    The row position depends on status/hint rows, so scan the list column. A tap that
+    opens another screen (New session, a card, delete confirm) or pages the list is
+    backed out before trying the next position.
     """
     log("opening Add Existing from the car session list")
-    for rows_above in (0, 1, 2):
+
+    def _back_to_list(before_list: int) -> None:
+        returned = wait_new_app_log("sessionsList page=1", before_list, timeout=2)
+        if returned is None:
+            dhu.send("keycode back")
+            wait_new_app_log("sessionsList page=1", before_list, timeout=15)
+        time.sleep(0.8)
+
+    def _cleanup_stray_sessions() -> None:
+        # A stray New-session tap creates a server session and adds it locally.
+        # Remove any local entry not in the seeded fake-bridge set so paging stays stable.
+        seeded = {f"ses_car_{i}" for i in range(1, 22)}
+        raw = read_local_chat_list()
+        if not raw:
+            return
+        try:
+            items = json.loads(raw)
+        except Exception:
+            return
+        kept = [it for it in items if it.get("id") in seeded]
+        if len(kept) == len(items):
+            return
+        payload = json.dumps(kept, ensure_ascii=False)
+        subprocess.run(
+            ["adb", "shell", "run-as", APP_PACKAGE, "sh", "-c", f"cat > {LOCAL_LIST_PATH}"],
+            input=payload,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        log(f"removed stray local sessions after wrong tap ({len(items) - len(kept)})")
+
+    # Try likely Add Existing positions first (below New session), then scan wider.
+    candidates = [230, 250, 210, 270, 290, 199, 257, 315, 180, 320]
+    for y in candidates:
         before = log_offset(requests_log)
         screens = app_log_count("addExistingScreen")
-        y = ADD_EXISTING_ROW_Y + rows_above * LIST_ROW_STEP
+        before_list = app_log_count("sessionsList page=1")
+        before_delete = app_log_count("deleteConfirm=")
+        before_page2 = app_log_count("sessionsPage=2")
         if not dhu.send(f"tap {ADD_EXISTING_TAP_X} {y}"):
             raise RuntimeError("DHU stopped while opening Add Existing")
         deadline = time.time() + 5
         picker_opened = False
         wrong_screen = False
+        paged = False
+        created_session = False
         while time.time() < deadline:
             if app_log_count("addExistingScreen") > screens:
                 picker_opened = True
                 break
+            if app_log_count("deleteConfirm=") > before_delete:
+                wrong_screen = True
+                break
+            if app_log_count("sessionsPage=2") > before_page2:
+                paged = True
+                break
             new_text = request_log_since(requests_log, before)
-            if (
-                "POST /sessions" in new_text
-                or "/history" in new_text
-                or "/card" in new_text
-            ):
+            if "POST /sessions" in new_text:
+                wrong_screen = True
+                created_session = True
+                break
+            if "/history" in new_text or "/card" in new_text:
                 wrong_screen = True
                 break
             time.sleep(0.25)
@@ -855,9 +896,63 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
             log(f"Add Existing picker opened: {picker_line}")
             return
         if wrong_screen:
-            time.sleep(1.5)
-            dhu.send("keycode back")
-            time.sleep(1.5)
+            time.sleep(1.0)
+            _back_to_list(before_list)
+            if created_session:
+                _cleanup_stray_sessions()
+            continue
+        if paged:
+            # Tapped More; Add Existing is still on the next page, but stay simple:
+            # reload by going back is not possible at root. Keep scanning.
+            log("paging happened while scanning for Add Existing; continuing")
+            time.sleep(0.5)
+            continue
+
+    # Rotary fallback: reset focus and walk down until Add Existing opens.
+    for rotations in range(1, 10):
+        before = log_offset(requests_log)
+        screens = app_log_count("addExistingScreen")
+        before_list = app_log_count("sessionsList page=1")
+        before_delete = app_log_count("deleteConfirm=")
+        if not dhu.send("tap 500 70"):
+            raise RuntimeError("DHU stopped while resetting rotary focus")
+        time.sleep(0.4)
+        for _ in range(rotations):
+            if not dhu.send("dpad rotate right"):
+                raise RuntimeError("DHU stopped while rotating to Add Existing")
+            time.sleep(0.12)
+        dhu.send("dpad click")
+        deadline = time.time() + 5
+        picker_opened = False
+        wrong_screen = False
+        created_session = False
+        while time.time() < deadline:
+            if app_log_count("addExistingScreen") > screens:
+                picker_opened = True
+                break
+            if app_log_count("deleteConfirm=") > before_delete:
+                wrong_screen = True
+                break
+            new_text = request_log_since(requests_log, before)
+            if "POST /sessions" in new_text:
+                wrong_screen = True
+                created_session = True
+                break
+            if "/history" in new_text or "/card" in new_text:
+                wrong_screen = True
+                break
+            time.sleep(0.25)
+        if picker_opened:
+            picker_line = wait_new_request_contains(requests_log, before, "limit=20", 10)
+            if picker_line is None:
+                raise RuntimeError("Add Existing opened without loading server sessions")
+            log(f"Add Existing picker opened: {picker_line}")
+            return
+        if wrong_screen:
+            time.sleep(1.0)
+            _back_to_list(before_list)
+            if created_session:
+                _cleanup_stray_sessions()
     raise RuntimeError("Add Existing row did not open from the car session list")
 
 
