@@ -713,6 +713,7 @@ def wait_for_answer_notification(
     dhu: Dhu | None = None,
     shot: Path | None = None,
     timeout: float = 60,
+    posted_at: float | None = None,
 ) -> str:
     """Polls the notification shade and screenshots the DHU while the heads-up is fresh.
 
@@ -724,6 +725,7 @@ def wait_for_answer_notification(
     iteration = 0
     wants_shot = dhu is not None and shot is not None
     first_match = None
+    anchor = posted_at
     while time.time() < deadline:
         dump = notification_dump()
         if "de.hohlbein.agenteverywhere" not in dump or text not in dump:
@@ -732,9 +734,16 @@ def wait_for_answer_notification(
         now = time.time()
         if first_match is None:
             first_match = now
+            if anchor is None:
+                anchor = now
+            if posted_at is not None and first_match - posted_at > HUN_WINDOW:
+                raise RuntimeError(
+                    "the answer notification matched only after its heads-up faded; "
+                    "no DHU screenshot of it can be taken"
+                )
         if not wants_shot:
             return dump
-        if now - first_match > HUN_WINDOW:
+        if anchor is not None and time.time() - anchor > HUN_WINDOW:
             raise RuntimeError(
                 "the answer notification matched only after its heads-up faded; "
                 "no DHU screenshot of it can be taken"
@@ -743,10 +752,10 @@ def wait_for_answer_notification(
         candidate = shot.with_name(f"{shot.stem}-{iteration:02d}{shot.suffix}")
         dhu.send("focus video")
         captured = dhu.screenshot(candidate, timeout=15)
-        if captured and time.time() - first_match <= HUN_WINDOW:
+        if captured and anchor is not None and time.time() - anchor <= HUN_WINDOW:
             shutil.copyfile(candidate, shot)
             return dump
-        if time.time() - first_match > HUN_WINDOW:
+        if anchor is not None and time.time() - anchor > HUN_WINDOW:
             raise RuntimeError(
                 "the answer notification matched only after its heads-up faded; "
                 "no DHU screenshot of it can be taken"
@@ -779,10 +788,12 @@ def check_answer_notification(dhu: Dhu, ui: Ui) -> Dhu:
         raise RuntimeError(f"the fake bridge returned no answer text: {response}")
     if not wait_for_answer_watch_update(seeded):
         raise RuntimeError("the answer watch did not poll after the answer")
+    posted_at = time.time()
     dump = wait_for_answer_notification(
         answer_text,
         dhu=dhu,
         shot=OUT / "16-dhu-notification.png",
+        posted_at=posted_at,
     )
     (OUT / "dumpsys-notification.txt").write_text(dump, encoding="utf-8")
     checks = {

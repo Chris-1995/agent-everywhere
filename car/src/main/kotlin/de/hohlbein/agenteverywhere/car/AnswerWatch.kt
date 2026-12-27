@@ -62,8 +62,12 @@ fun scheduleAnswerWatch(context: Context) {
         .setPeriodic(ANSWER_WATCH_INTERVAL_MS)
         .setPersisted(true)
         .build()
-    runCatching { scheduler.schedule(job) }
-        .onFailure { Log.w(TAG, "Answer watch could not be scheduled", it) }
+    val result = runCatching { scheduler.schedule(job) }
+    if (result.isFailure) {
+        Log.w(TAG, "Answer watch could not be scheduled", result.exceptionOrNull())
+    } else if (result.getOrNull() != JobScheduler.RESULT_SUCCESS) {
+        Log.w(TAG, "Answer watch could not be scheduled (result=${result.getOrNull()})")
+    }
 }
 
 fun answerWatchStore(context: Context): AnswerSeenStore =
