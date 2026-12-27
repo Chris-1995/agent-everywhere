@@ -603,18 +603,8 @@ class HttpBridgeClient(
 }
 
 /** Parses only the bridge activity fields; reasoning and tool output are never included. */
-internal fun parseToolActivity(obj: JSONObject?): ToolActivity? {
-    if (obj == null) return null
-    val tool = jsonString(obj, "tool").trim()
-    if (tool.isEmpty()) return null
-    val label = jsonString(obj, "label").trim().ifEmpty { readableToolLabel(tool) }
-    return ToolActivity(
-        tool = tool,
-        label = label,
-        status = jsonString(obj, "status").trim(),
-        input = shortActivityInput(jsonString(obj, "input")),
-    )
-}
+internal fun parseToolActivity(obj: JSONObject?): ToolActivity? =
+    BridgeProtocolCodec.decodeToolActivity(obj)
 
 internal fun jsonString(obj: JSONObject, key: String): String =
-    if (obj.isNull(key)) "" else obj.optString(key)
+    BridgeProtocolCodec.jsonString(obj, key)

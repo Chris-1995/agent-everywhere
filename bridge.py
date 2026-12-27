@@ -1443,7 +1443,8 @@ def chat_turns(raw: list) -> list[dict]:
 # ------------------------------------------------------------ lavish pages
 
 LAVISH_PAGE_RE = re.compile(
-    r"https?://[^\s<>()\[\]{}\"'`*_~]*:4387/session/[^\s<>()\[\]{}\"'`*_~]+"
+    r"https?://[^\s<>()\[\]{}\"'`*_~]*:4387/session/[^\s<>()\[\]{}\"'`*_~]+",
+    re.IGNORECASE,
 )
 
 

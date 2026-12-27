@@ -1,0 +1,50 @@
+{
+  "cases": [
+    {
+      "text": "See `https://opencode-server.tail310833.ts.net:4387/session/one`, then **https://opencode-server.tail310833.ts.net:4387/session/two** and again https://opencode-server.tail310833.ts.net:4387/session/one. Ignore https://opencode-server.tail310833.ts.net:8444/lavish/one and https://opencode-server.tail310833.ts.net:4387/other.",
+      "urls": [
+        "https://opencode-server.tail310833.ts.net:4387/session/two",
+        "https://opencode-server.tail310833.ts.net:4387/session/one"
+      ]
+    },
+    {
+      "text": "Link: https://opencode-server.tail310833.ts.net:4387/session/key?x=1",
+      "urls": [
+        "https://opencode-server.tail310833.ts.net:4387/session/key?x=1"
+      ]
+    },
+    {
+      "text": "Upper: HTTPS://opencode-server.tail310833.ts.net:4387/session/upper",
+      "urls": [
+        "HTTPS://opencode-server.tail310833.ts.net:4387/session/upper"
+      ]
+    },
+    {
+      "text": "Trailing punctuation: http://192.168.1.5:4387/session/abc!!",
+      "urls": [
+        "http://192.168.1.5:4387/session/abc"
+      ]
+    },
+    {
+      "text": "No page here",
+      "urls": []
+    }
+  ],
+  "valid": [
+    "https://opencode-server.tail310833.ts.net:4387/session/one",
+    "http://192.168.1.5:4387/session/abc?x=1",
+    "HTTPS://opencode-server.tail310833.ts.net:4387/session/upper"
+  ],
+  "invalid": [
+    "https://opencode-server.tail310833.ts.net:8444/lavish/one",
+    "https://opencode-server.tail310833.ts.net:4387/other",
+    "ftp://example.test:4387/session/abc",
+    "https://example.test:4387/session/",
+    "https://example.test:4387/session/abc`",
+    "https://example.test:4387/session/abc_",
+    "https://example.test:4387/session/abc**",
+    "https://example.test:4387/session/abc x",
+    "https://example.test:4387/session/abc?x=1 y",
+    "https://example.test/session/abc"
+  ]
+}

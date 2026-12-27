@@ -1162,3 +1162,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Shared BridgeProtocol (#215, 2026-12-27)
+
+- `shared/commonMain/.../BridgeProtocol.kt` owns the Lavish URL rules
+  (`isLavishUrl`, `extractLavishUrls`, `messagePage`); `LavishPages.kt` delegates to it.
+- `shared/jvmCommonMain/.../BridgeProtocolCodec.kt` owns JSON encode/decode for
+  `Session`, `Message`, `SessionPage`, `HistoryUpdate`, `HistoryPage`, `DecisionCard`,
+  `CarPage`, `ModelInfo`, `PendingTurn` and `Reply` (plus `ToolActivity`). `HttpBridgeClient`
+  still has its own wire parsing except the activity parser wrapper; moving client,
+  stores and test fakes onto the codec are follow-ups.
+- Wire fixtures live in `fixtures/bridge/*.json` and are read by both
+  `tests/test_project.py` (`BridgeProtocolFixtureTest`) and
+  `shared/src/desktopTest/.../BridgeProtocolFixtureTest.kt`. That Kotlin test finds the
+  repository root by walking up from `user.dir` to `settings.gradle.kts`.
+- `bridge.py` `LAVISH_PAGE_RE` is case-insensitive so its extraction matches
+  `is_lavish_url` and the Kotlin rule for uppercase schemes.
