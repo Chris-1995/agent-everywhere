@@ -53,8 +53,9 @@ class CarPageState(
      */
     suspend fun refresh(url: String? = null) {
         if (loading || interacting) return
+        val (inputs, radios) = localFormState(page)
         val result = withContext(ioDispatcher) {
-            runCatching { client.carPage(sessionId, url) }
+            runCatching { client.refreshCarPage(sessionId, url, inputs, radios) }
         }
         result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         val updated = result.getOrNull() ?: return
@@ -73,9 +74,14 @@ class CarPageState(
         if (interacting) return false
         interacting = true
         error = null
+        val (inputs, radios) = localFormState(page)
         return try {
             val result = withContext(ioDispatcher) {
-                runCatching { client.interactCarPage(sessionId, elementId, action, value, url) }
+                runCatching {
+                    client.interactCarPage(
+                        sessionId, elementId, action, value, url, inputs, radios,
+                    )
+                }
             }
             result.onSuccess { updated ->
                 if (updated == null) {
@@ -96,6 +102,28 @@ class CarPageState(
         } finally {
             interacting = false
         }
+    }
+
+    /** Local input values and radio selections sent back so bridge rows stay in sync. */
+    private fun localFormState(
+        page: CarPage?,
+    ): Pair<Map<String, String>, Map<String, String>> {
+        if (page == null) {
+            return emptyMap<String, String>() to emptyMap<String, String>()
+        }
+        val inputs = page.blocks
+            .filterIsInstance<CarPageBlock.Input>()
+            .filter { it.id.isNotEmpty() }
+            .associate { it.id to it.value }
+        val radios = page.blocks
+            .filterIsInstance<CarPageBlock.Radio>()
+            .filter { it.id.isNotEmpty() }
+            .mapNotNull { block ->
+                block.options.firstOrNull { it.selected && it.id.isNotEmpty() }
+                    ?.let { block.id to it.id }
+            }
+            .toMap()
+        return inputs to radios
     }
 
     /**

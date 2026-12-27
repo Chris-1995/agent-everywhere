@@ -30,10 +30,19 @@ private class CarPageFakeClient(
     var pageResult: () -> CarPage? = { testPage },
     var interactionResult: (String, String, String?, String?) -> CarPage? =
         { _, _, _, _ -> testPage },
+    private val refreshResult:
+        ((String?, Map<String, String>, Map<String, String>) -> CarPage?)? = null,
 ) : CarPageApi {
     val interactions = mutableListOf<List<Any?>>()
 
     override fun carPage(sessionId: String, url: String?): CarPage? = pageResult()
+
+    override fun refreshCarPage(
+        sessionId: String,
+        url: String?,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
+    ): CarPage? = refreshResult?.invoke(url, inputs, radios) ?: pageResult()
 
     override fun interactCarPage(
         sessionId: String,
@@ -41,6 +50,8 @@ private class CarPageFakeClient(
         action: String,
         value: String?,
         url: String?,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
     ): CarPage? {
         interactions += listOf(sessionId, elementId, action, value, url)
         return interactionResult(elementId, action, value, url)
@@ -262,6 +273,78 @@ class CarPageStateTest {
         val page = state.page!!
         assertEquals("local text", page.blocks.filterIsInstance<CarPageBlock.Input>().single().value)
         assertTrue(page.blocks.any { it is CarPageBlock.Text && it.text == "Updated from agent" })
+    }
+
+    @Test
+    fun refreshKeepsNonEmptyDeliveredRowsInSyncWithLocalFormState() = runBlocking {
+        fun formPage(input: String, choice: String) = CarPage(
+            url = testPage.url,
+            title = "Form",
+            blocks = listOf(
+                CarPageBlock.Radio(
+                    "plan",
+                    label = "Plan",
+                    options = listOf(
+                        CarPageOption("a", "A", selected = choice == "a"),
+                        CarPageOption("b", "B", selected = choice == "b"),
+                    ),
+                ),
+                CarPageBlock.Input("note", "Note", value = input),
+            ),
+            rows = listOf(
+                CarPageRow(
+                    title = "A",
+                    text = if (choice == "a") "Selected" else "",
+                    action = "select", element = "plan", option = "a",
+                ),
+                CarPageRow(
+                    title = "B",
+                    text = if (choice == "b") "Selected" else "",
+                    action = "select", element = "plan", option = "b",
+                ),
+                CarPageRow(
+                    title = "Speak answer",
+                    text = "Note: $input",
+                    action = "speak", element = "note", mic = true,
+                ),
+            ),
+        )
+        var localInput = "old"
+        var localChoice = "a"
+        var refreshedInputs = emptyMap<String, String>()
+        var refreshedRadios = emptyMap<String, String>()
+        val client = CarPageFakeClient(
+            pageResult = { formPage("old", "a") },
+            interactionResult = { elementId, action, value, _ ->
+                if (elementId == "note" && action == "input") localInput = value.orEmpty()
+                if (elementId == "plan" && action == "select") localChoice = value.orEmpty()
+                formPage(localInput, localChoice)
+            },
+            refreshResult = { _, inputs, radios ->
+                refreshedInputs = inputs
+                refreshedRadios = radios
+                formPage(inputs["note"] ?: "old", radios["plan"] ?: "a")
+            },
+        )
+        val state = CarPageState(client, "ses_x")
+        state.load()
+
+        assertTrue(state.interact("note", "input", "new answer", testPage.url))
+        state.refresh(testPage.url)
+        var rows = state.page!!.rows
+        assertEquals(mapOf("note" to "new answer"), refreshedInputs)
+        assertEquals(mapOf("plan" to "a"), refreshedRadios)
+        assertEquals("Note: new answer", rows.first { it.action == "speak" }.text)
+        assertEquals("Selected", rows.first { it.option == "a" }.text)
+
+        assertTrue(state.interact("plan", "select", "b", testPage.url))
+        state.refresh(testPage.url)
+        rows = state.page!!.rows
+        assertEquals(mapOf("note" to "new answer"), refreshedInputs)
+        assertEquals(mapOf("plan" to "b"), refreshedRadios)
+        assertEquals("", rows.first { it.option == "a" }.text)
+        assertEquals("Selected", rows.first { it.option == "b" }.text)
+        assertEquals("Note: new answer", rows.first { it.action == "speak" }.text)
     }
 
     @Test
