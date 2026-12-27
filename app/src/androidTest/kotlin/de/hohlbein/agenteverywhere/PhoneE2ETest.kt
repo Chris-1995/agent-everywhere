@@ -1,11 +1,14 @@
 package de.hohlbein.agenteverywhere
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.ParcelFileDescriptor
+import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Offset
@@ -21,6 +24,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -29,6 +33,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -47,15 +52,25 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
+import de.hohlbein.agenteverywhere.car.REPLY_RESULT_KEY
+import de.hohlbein.agenteverywhere.car.VisibleChat
+import de.hohlbein.agenteverywhere.car.cancelAnswerNotification
+import de.hohlbein.agenteverywhere.car.messageChannelId
+import de.hohlbein.agenteverywhere.car.notificationId
+import de.hohlbein.agenteverywhere.car.pollAnswerWatch
+import de.hohlbein.agenteverywhere.car.postAnswerNotification
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.toChatListEntry
 import de.hohlbein.agenteverywhere.shared.withSession
 import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
@@ -67,7 +82,9 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -545,6 +562,28 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun aboutDialog_showsVersionAndCopiesTheLine() {
+        server.addSession(FakeSession(id = "about-1", title = "About session"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_about-1")
+        onNodeWithTag("sessions_list").performScrollToNode(hasTestTag("sessions_about"))
+        onNodeWithTag("sessions_about").performClick()
+        waitForTag("about_dialog")
+
+        val expectedLine = "${BuildConfig.VERSION_CODE} · built ${BuildConfig.BUILD_DATE}"
+        onNodeWithTag("about_version").assertTextContains(expectedLine)
+        onNodeWithText("Version name ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        onNodeWithTag("about_version").performClick()
+        waitForText("Copied")
+        val clipboard = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(expectedLine, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        screenshot("09-about-dialog")
+        onNodeWithTag("about_close").performClick()
+        waitUntil { !hasTag("about_dialog") }
+    }
+
+    @Test
     fun removeFromList_asksFirst_andRemovesOnlyLocalEntry() {
         assertDeleteDialogStyleUsesDesignTokens()
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
@@ -929,7 +968,7 @@ class PhoneE2ETest {
         waitForTag("session_row_old-1")
 
         onNodeWithTag("add_existing").performClick()
-        waitForTag("add_existing_row_new-1")
+        waitForAddExistingRow("add_existing_row_new-1")
         onNodeWithTag("add_existing_row_new-1").performClick()
         waitForTag("chat_input")
         onNodeWithTag("chat_back").performClick()
@@ -1268,6 +1307,149 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        File(context.filesDir, "answer-watch.json").delete()
+        // A card left over from an earlier failed run would satisfy the waits below.
+        manager.cancel(notificationId("watch-1"))
+        manager.cancel(notificationId("watch-2"))
+        VisibleChat.phoneSessionId = null
+        server.addSession(
+            FakeSession(
+                id = "watch-1",
+                title = "Background watch",
+                messages = mutableListOf(FakeMessage("assistant", "Old answer", 1_000L)),
+            ),
+        )
+        val client = HttpBridgeClient(server.baseUrl)
+
+        // The first poll only remembers the answers that are already there.
+        assertTrue(pollAnswerWatch(context, client = client).isEmpty())
+
+        server.answer("watch-1", "Fresh answer", 2_000L)
+        assertEquals(listOf("watch-1"), pollAnswerWatch(context, client = client))
+
+        val posted = waitForNotification(manager, notificationId("watch-1")).notification
+        val style = NotificationCompat.MessagingStyle
+            .extractMessagingStyleFromNotification(posted)!!
+        assertEquals("Background watch", style.conversationTitle.toString())
+        assertEquals("Fresh answer", style.messages.last().text.toString())
+        assertTrue(
+            "the card has no reply action",
+            posted.actions.any { action ->
+                action.remoteInputs?.any { it.resultKey == REPLY_RESULT_KEY } == true
+            },
+        )
+        assertTrue(
+            "updates re-alert",
+            (posted.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0,
+        )
+        assertNotNull("tapping the card does not open the session", posted.contentIntent)
+
+        assertTrue(pollAnswerWatch(context, client = client).isEmpty())
+
+        // An answer that arrives while its chat is open goes to the quiet channel.
+        server.addSession(
+            FakeSession(
+                id = "watch-2",
+                title = "Second watch",
+                messages = mutableListOf(FakeMessage("assistant", "Seed", 4_000L)),
+            ),
+        )
+        assertTrue(pollAnswerWatch(context, client = client).isEmpty())
+        VisibleChat.phoneSessionId = "watch-2"
+        server.answer("watch-2", "Quiet answer", 5_000L)
+        assertEquals(listOf("watch-2"), pollAnswerWatch(context, client = client))
+        val quiet = waitForNotification(manager, notificationId("watch-2")).notification
+        assertEquals(messageChannelId(quiet = true), quiet.channelId)
+        VisibleChat.phoneSessionId = null
+
+        manager.cancel(notificationId("watch-1"))
+        manager.cancel(notificationId("watch-2"))
+        File(context.filesDir, "answer-watch.json").delete()
+    }
+
+    @Test
+    fun answerNotification_onePerSession_keepsTheText_andStopsWhileItsChatIsOpen() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val sessionId = "notify-1"
+        val title = "Locked_screen_chat"
+        server.addSession(FakeSession(id = sessionId, title = title))
+        cancelAnswerNotification(context, sessionId)
+
+        fun active() = manager.activeNotifications.filter { it.id == notificationId(sessionId) }
+        fun styleOf(notification: Notification) =
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)!!
+
+        postAnswerNotification(
+            context,
+            sessionId,
+            title,
+            Message("assistant", "First **answer**", 1_000L),
+            SessionKind.GENERAL,
+        )
+        compose.waitUntil(5_000) { active().isNotEmpty() }
+        val first = active().single().notification
+        assertEquals(title, styleOf(first).conversationTitle.toString())
+        assertEquals("First answer", styleOf(first).messages.single().text.toString())
+        assertEquals(Notification.VISIBILITY_PUBLIC, first.visibility)
+        assertEquals(
+            "every answer alerts",
+            0,
+            first.flags and Notification.FLAG_ONLY_ALERT_ONCE,
+        )
+        assertTrue(
+            first.actions.any { action ->
+                action.remoteInputs?.any { it.resultKey == REPLY_RESULT_KEY } == true
+            },
+        )
+
+        postAnswerNotification(
+            context,
+            sessionId,
+            title,
+            Message("assistant", "Second answer", 2_000L),
+            SessionKind.GENERAL,
+        )
+        compose.waitUntil(5_000) {
+            styleOf(active().single().notification).messages.last().text.toString() == "Second answer"
+        }
+        assertEquals("one card per session", 1, active().size)
+
+        launchActivity(sessionId = sessionId, title = title, kind = "general")
+        waitForTag("chat_input")
+        compose.waitUntil(5_000) { active().isEmpty() }
+
+        postAnswerNotification(
+            context,
+            sessionId,
+            title,
+            Message("assistant", "While open", 3_000L),
+            SessionKind.GENERAL,
+        )
+        assertTrue("no card while the chat is open", active().isEmpty())
+
+        scenario?.close()
+        scenario = null
+        postAnswerNotification(
+            context,
+            sessionId,
+            title,
+            Message("assistant", "After close", 4_000L),
+            SessionKind.GENERAL,
+        )
+        compose.waitUntil(5_000) { active().isNotEmpty() }
+        assertEquals(
+            "After close",
+            styleOf(active().single().notification).messages.last().text.toString(),
+        )
+        cancelAnswerNotification(context, sessionId)
+
+    }
+
+    @Test
     fun slowHistory_showsHeaderAndRowsBeforePreviews() {
         val gate = CountDownLatch(1)
         server.historyGate = gate
@@ -1289,6 +1471,116 @@ class PhoneE2ETest {
         gate.countDown()
         waitForText("Loaded later")
         onNodeWithText("Loaded later").assertIsDisplayed()
+    }
+
+    // NotificationManagerService posts on its own worker, so an immediate query can
+    // miss a card that is already on its way.
+    private fun waitForNotification(
+        manager: NotificationManager,
+        id: Int,
+    ): StatusBarNotification {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (true) {
+            manager.activeNotifications.firstOrNull { it.id == id }?.let { return it }
+            if (System.currentTimeMillis() > deadline) fail("notification $id was not posted")
+            Thread.sleep(50)
+        }
+    }
+
+    @Test
+    fun factoryRunTree_showsChildrenShellCall_andOpensChat() {
+        val childUpdated = 1_700_000_200_000L
+        server.addSession(
+            FakeSession(
+                id = "run-parent",
+                title = "Nightly factory run",
+                kind = "factory",
+                agent = "general",
+                status = "done",
+                updated = 1_700_000_300_000L,
+            ),
+        )
+        server.addSession(
+            FakeSession(
+                id = "run-child",
+                title = "Build the app",
+                kind = "factory",
+                agent = "builder",
+                parentId = "run-parent",
+                status = "running",
+                updated = childUpdated,
+                messages = mutableListOf(FakeMessage("assistant", "Child answer")),
+            ),
+        )
+        server.setToolCalls(
+            "run-child",
+            listOf(
+                FakeToolCall(
+                    id = "call_1",
+                    command = "pytest -q",
+                    status = "completed",
+                    output = "12 passed",
+                    time = childUpdated,
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_run-parent")
+        waitForTag("session_row_run-child")
+        waitForTag("session_children_running_run-parent")
+        onNodeWithTag("session_children_running_run-parent").assertIsDisplayed()
+        assertEquals(
+            1,
+            compose.onAllNodesWithText("Nightly factory run").fetchSemanticsNodes().size,
+        )
+        screenshot("30-run-overview")
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_list")
+        waitForTag("tree_session_run-parent")
+        waitForTag("tree_session_run-child")
+        waitForTag("tree_depth_limit")
+        onNodeWithText("Depth limit: 1 level").assertIsDisplayed()
+        val parentLeft = onNodeWithTag("tree_session_run-parent")
+            .fetchSemanticsNode().boundsInRoot.left
+        val childLeft = onNodeWithTag("tree_session_run-child")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("child row is indented under its parent", childLeft > parentLeft)
+        val childMeta = compose.onNodeWithTag(
+            "tree_session_run-child_meta", useUnmergedTree = true,
+        ).fetchSemanticsNode().config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
+        assertTrue(childMeta.contains("builder"))
+        assertTrue(childMeta.contains("factory"))
+        assertTrue(childMeta.contains("running"))
+        assertTrue(Regex("\\d{2}:\\d{2}").containsMatchIn(childMeta))
+        waitForTag("tree_tool_call_1")
+        onNodeWithTag("tree_tool_call_1").assertIsDisplayed()
+        val toolLeft = onNodeWithTag("tree_tool_call_1")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("shell call sits indented below the child", toolLeft >= childLeft)
+        screenshot("31-run-tree")
+
+        onNodeWithTag("tree_tool_call_1").performClick()
+        waitForTag("tool_output")
+        onNodeWithText("pytest -q").assertIsDisplayed()
+        onNodeWithText("12 passed").assertIsDisplayed()
+        screenshot("32-tool-output")
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("tree_list")
+        waitUntil { !hasTag("tool_output") }
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("session_row_run-parent")
+        waitUntil { !hasTag("tree_list") }
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_session_run-child")
+        onNodeWithTag("tree_session_run-child").performClick()
+        waitForTag("chat_input")
+        waitForText("Child answer")
+        assertFalse(hasTag("tree_list"))
+        screenshot("33-child-chat")
     }
 
     private fun launchActivity(
@@ -1527,6 +1819,63 @@ class PhoneE2ETest {
 
     private fun waitForTag(tag: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
+    }
+
+    // The Add Existing list loads from the bridge on every open, and the emulator can
+    // stop delivering frames for many seconds while the dialog opens (run 51347602803:
+    // no app frame for 15 s, the IME inset animations were force-finished 8-10 s after
+    // the open). One bounded wait, one reopen and a second bounded wait ride out such a
+    // stall; a rendered dialog without the row is a real failure and is not retried.
+    private fun waitForAddExistingRow(tag: String) {
+        if (waitForAddExistingRowOnce(tag)) return
+        Log.i("E2E", "Add Existing did not show $tag, reopening once: ${addExistingState()}")
+        runCatching {
+            onNodeWithTag("add_existing_close").performClick()
+            waitUntil { !hasTag("add_existing_dialog") }
+        }
+        onNodeWithTag("add_existing").performClick()
+        if (waitForAddExistingRowOnce(tag)) return
+        val state = addExistingState()
+        Log.i("E2E", "wait for $tag failed after reopening Add Existing: $state")
+        throw AssertionError("Add Existing did not show $tag after a reopen: $state")
+    }
+
+    // True when the row showed. False only when the dialog rendered no load state at
+    // all, which a reopen can recover; a dialog that rendered without the row throws.
+    private fun waitForAddExistingRowOnce(tag: String): Boolean {
+        val rendered = try {
+            compose.waitUntil(timeoutMillis = 15_000) {
+                hasTag(tag) || hasTag("add_existing_error") || hasTag("add_existing_empty") ||
+                    (hasTag("add_existing_list") && !hasTag("add_existing_loading"))
+            }
+            true
+        } catch (_: ComposeTimeoutException) {
+            false
+        }
+        if (hasTag(tag)) return true
+        if (rendered) {
+            val state = addExistingState()
+            Log.i("E2E", "Add Existing rendered without $tag: $state")
+            throw AssertionError("Add Existing did not show $tag: $state")
+        }
+        return false
+    }
+
+    private fun addExistingState(): String {
+        val search = runCatching {
+            compose.onAllNodesWithTag("add_existing_search").fetchSemanticsNodes()
+                .firstOrNull()?.config
+        }.getOrNull()
+        val query = if (search != null && SemanticsProperties.EditableText in search) {
+            search[SemanticsProperties.EditableText].text
+        } else {
+            null
+        }
+        return "dialog=${hasTag("add_existing_dialog")} " +
+            "loading=${hasTag("add_existing_loading")} " +
+            "list=${hasTag("add_existing_list")} " +
+            "empty=${hasTag("add_existing_empty")} " +
+            "error=${hasTag("add_existing_error")} search='$query'"
     }
 
     private fun waitForText(text: String) {

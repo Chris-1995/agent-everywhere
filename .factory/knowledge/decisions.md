@@ -311,7 +311,8 @@ recognition, no cached answers.
 - Phone chat history window (#105, 2026-12-20): opening a chat loads the last ten visible
   user/assistant messages (`CHAT_TURNS = 10`), not the last ten raw opencode entries. The
   bridge's `/history?limit=N` asks opencode for a bounded overfetched raw window
-  (`max(4*N, 20)`, doubling up to 1000 only when fewer than N visible messages result) and
+  (`max(4*N, 20)`, doubling up to `HISTORY_RAW_MAX = 200` only when fewer than N
+  visible messages result) and
   drops a leading mid-answer assistant fragment, so ten visible messages arrive without
   fetching the whole session history. Consecutive assistant steps of one turn are joined
   into one complete answer message; blank tool/reasoning-only assistant steps neither
@@ -352,9 +353,9 @@ recognition, no cached answers.
   `LazyListState` and scrolls to the newest item when the chat loads and when messages are
   appended. The bridge hash is a double polynomial rolling hash over per-message SHA-256
   digests of the canonical full message JSON (id, full time including completed/streamed
-  and content) on a fixed 1000-message window, so in-place assistant text/time updates
+  and content) on a fixed 100-message window, so in-place assistant text/time updates
   change the hash; prefix hashes make each window boundary check O(1), so
-  `/history?after=<hash>` can fetch up to 2000 raw messages and match the cached hash
+  `/history?after=<hash>` can fetch up to 200 raw messages and match the cached hash
   against canonical windows ending at each newer boundary quickly. Long sessions whose
   window slid still get only the new tail, and the whole matched tail is returned rather
   than cut to `limit`; it follows the #105 visible rules (joined assistant turns, leading
@@ -502,6 +503,31 @@ recognition, no cached answers.
   or decision screen; local removal still never deletes server sessions. Rows stay within
   the host's six-item and text limits, with a search-to-narrow hint when the list is
   truncated.
+
+- Phone locked-screen answer notification (#200, 2026-12-23, decision #183): the answer
+  card stays the car `MessagingStyle` helper, now `VISIBILITY_PUBLIC` so the answer text
+  shows on the lock screen, one notification id per session so a second answer updates
+  the same card, and it re-alerts on every answer (no `FLAG_ONLY_ALERT_ONCE`). `VisibleChat`
+  suppresses the card while that session's chat is resumed, and `SessionPresence` cancels
+  it when the session opens (chat or decision), so opening marks it read. The phone chat
+  no longer posts a card for answers it already shows; the foreground service (#199) and
+  the lock-screen reply service do. Replying from the lock screen uses the same
+  `NotificationReplyService` and shared `sendReply` as the car.
+- Car read-only chat history (#164, 2026-12-23): the car chat stays a selectable
+  `ConversationItem` list for replying, but tapping the conversation or the `History`
+  row opens a separate read-only `ChatHistoryScreen`/`buildChatHistoryTemplate`
+  list of plain-text Rows (newest messages first, sender via `messageSenderLabel`;
+  Markdown stripped via `markdownToPlainText`). The window size comes from
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` with fallback 6 (cap 100),
+  and never sends more rows than the limit. A top `Load older` row (stable title and row
+  count while loading, disabled during fetch) calls `ChatState.loadOlder()` through the
+  bridge `?before=` cursor and replaces the window with the previous page without
+  duplicates; `Start of session` replaces it when no older page remains, and errors ride
+  as secondary text to keep refresh/template quota stable. `ChatScreen` lifts the car
+  ten-message fetch cap to `CHAT_HISTORY_LIMIT` and uses `FileChatCacheStore`. Back
+  returns history -> chat -> session overview; every template shows `Action.BACK` and
+  the root session list closes the car app via its `OnBackPressedCallback` (PR #154
+  behavior).
 
 - Sent message states (#202, 2026-12-27): a user message appears immediately as an
   optimistic bubble with one of four states (`Sending`, `Queued`, `Delivered`, `Failed`).

@@ -2,7 +2,6 @@ package de.hohlbein.agenteverywhere.shared
 
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,6 +32,22 @@ class FileChatListStore(private val file: Path) : ChatListStore {
                         item.optString("page").takeIf { it.isNotBlank() }
                     },
                     pages = parsePages(item.optJSONArray("pages")),
+                ).applyMeta(
+                    SessionMeta(
+                        parentId = if (item.isNull("parentId")) {
+                            null
+                        } else {
+                            item.optString("parentId").takeIf { it.isNotBlank() }
+                        },
+                        agent = if (item.isNull("agent")) {
+                            null
+                        } else {
+                            item.optString("agent").takeIf { it.isNotBlank() }
+                        },
+                        status = item.optString("status", ""),
+                        childrenRunning = item.optInt("childrenRunning", 0),
+                        childrenCount = item.optInt("childrenCount", 0),
+                    ),
                 )
             }
         }.getOrDefault(emptyList())
@@ -62,8 +77,6 @@ class FileChatListStore(private val file: Path) : ChatListStore {
         }
 
     override fun save(entries: List<ChatListEntry>) {
-        val parent = file.toAbsolutePath().parent
-        Files.createDirectories(parent)
         val array = JSONArray()
         entries.forEach { entry ->
             val item = JSONObject()
@@ -73,6 +86,12 @@ class FileChatListStore(private val file: Path) : ChatListStore {
                 .put("time", entry.time)
                 .put("kind", entry.kind.wire)
             entry.page?.let { item.put("page", it) }
+            val meta = entry.meta()
+            meta.parentId?.let { item.put("parentId", it) }
+            meta.agent?.let { item.put("agent", it) }
+            if (meta.status.isNotBlank()) item.put("status", meta.status)
+            if (meta.childrenRunning != 0) item.put("childrenRunning", meta.childrenRunning)
+            if (meta.childrenCount != 0) item.put("childrenCount", meta.childrenCount)
             if (entry.pages.isNotEmpty()) {
                 val pages = JSONArray()
                 entry.pages.forEach { page ->
@@ -88,21 +107,6 @@ class FileChatListStore(private val file: Path) : ChatListStore {
             array.put(item)
         }
         val body = JSONObject().put("entries", array).toString()
-        val temp = Files.createTempFile(parent, file.fileName.toString(), ".tmp")
-        try {
-            Files.write(temp, body.toByteArray(Charsets.UTF_8))
-            runCatching {
-                Files.move(
-                    temp,
-                    file,
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            }.getOrElse {
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            runCatching { Files.deleteIfExists(temp) }
-        }
+        writeJsonAtomically(file, body)
     }
 }

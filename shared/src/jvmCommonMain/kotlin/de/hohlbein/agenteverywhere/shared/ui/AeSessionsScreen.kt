@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.hohlbein.agenteverywhere.shared.AppVersionInfo
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
@@ -60,6 +61,7 @@ import kotlinx.coroutines.launch
 fun AeSessionsScreen(
     state: PhoneSessionsState,
     client: BridgeClient,
+    versionInfo: AppVersionInfo,
     vpnConnected: Boolean,
     onRetryLoad: () -> Unit,
     onCreate: () -> Unit,
@@ -72,12 +74,19 @@ fun AeSessionsScreen(
     headerActions: @Composable RowScope.() -> Unit = {},
 ) {
     var addExistingOpen by remember { mutableStateOf(false) }
+    var aboutOpen by remember { mutableStateOf(false) }
     val pendingDelete = state.find(state.pendingDeleteId)
     if (pendingDelete != null) {
         AeDeleteSessionDialog(
             sessionTitle = pendingDelete.title,
             onCancel = onCancelDelete,
             onConfirm = onConfirmDelete,
+        )
+    }
+    if (aboutOpen) {
+        AeAboutDialog(
+            versionInfo = versionInfo,
+            onDismiss = { aboutOpen = false },
         )
     }
     if (addExistingOpen) {
@@ -212,6 +221,25 @@ fun AeSessionsScreen(
                                         onClick = { onOpen(session) },
                                         onDelete = { onRequestDelete(session) },
                                     )
+                                }
+                                item(key = "about") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sessions_about_row"),
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        TextButton(
+                                            onClick = { aboutOpen = true },
+                                            modifier = Modifier.testTag("sessions_about"),
+                                        ) {
+                                            Text(
+                                                "About",
+                                                style = AeTheme.type.label,
+                                                color = AeTheme.colors.inkMuted,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -368,12 +396,30 @@ private fun AeSessionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
         ) {
-            Icon(
-                imageVector = AeIcons.session(session.kind),
-                contentDescription = session.kind.wire,
-                modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
-                tint = AeTheme.colors.inkMuted,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+            ) {
+                Icon(
+                    imageVector = AeIcons.session(session.kind),
+                    contentDescription = session.kind.wire,
+                    modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                    tint = AeTheme.colors.inkMuted,
+                )
+                if (session.childrenRunning > 0) {
+                    Text(
+                        session.childrenRunning.toString(),
+                        modifier = Modifier
+                            .testTag("session_children_running_${session.id}")
+                            // Own semantics node: the row's clickable surface merges its
+                            // descendants, which would hide this count from the merged tree.
+                            .semantics(mergeDescendants = true) {},
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
