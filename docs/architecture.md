@@ -166,6 +166,10 @@ boundaries are dropped. `next` and `has_more` are null/false at the start of the
 `?after=<hash>` tail, `/history/hash`, and plain `GET /sessions/<id>/history` routes keep
 their old response shapes.
 
+## Chat behaviour
+
+Chat behaviour for a session lives in `ChatController` (`shared/src/commonMain/kotlin/.../ChatController.kt`), free of Compose. It composes `ChatState` for messages, pending turns, cache and errors with `ModelPickerFlow` for the session model, and owns loading, sending, pending refresh, control-event prompts, older pages, model choice and the reconnect retry. State changes are forwarded to its change listeners instead of a revision counter. `AeChatScreen` only renders that state and keeps layout, focus, links and gestures.
+
 ## Building blocks
 
 | Block | Where | Language |

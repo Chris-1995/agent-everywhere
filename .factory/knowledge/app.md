@@ -1162,3 +1162,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Chat controller (#213, 2026-12-27)
+
+- `commonMain/ChatController.kt` composes `ChatState` with `ModelPickerFlow` for one
+  session and stays Compose-free. It exposes the chat `state`, `modelState`, change
+  listeners (forwarding both composed states, no revision counter) and the actions
+  `load`, `loadOlder`, `send`, `refreshPending`, `handleControlEvent` (host handler
+  first, otherwise a button prompt through `markdownControlPrompt`), `loadModels`,
+  `selectModel` and `onVpnChanged` (reconnect retry through
+  `shouldReloadOnVpnReconnect` plus model reload). `onAssistantAnswer` fires only for a
+  successful send; a failed send leaves the error on `ChatState`. Unit tests live in
+  `commonTest/ChatControllerTest.kt`; `AeChatScreen` is not rewired yet (part 2).
