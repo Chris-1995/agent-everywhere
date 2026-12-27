@@ -187,7 +187,7 @@ class SessionsScreen(
                 result.onSuccess { session ->
                     state = state.created(session)
                     invalidate()
-                    screenManager.push(ChatScreen(carContext, session))
+                    screenManager.push(ChatScreen(carContext, session, client))
                 }.onFailure {
                     val unreachable = it.isBridgeUnreachable()
                     state = state.createFailed(it.message ?: CREATE_ERROR, unreachable)
@@ -201,10 +201,10 @@ class SessionsScreen(
         Log.d(CAR_E2E_LOG_TAG, "openSession=${session.id} kind=${session.kind.wire}")
         if (session.kind == SessionKind.DECISION) {
             screenManager.push(
-                DecisionScreen(carContext, session, onClosed = ::reload),
+                DecisionScreen(carContext, session, client, onClosed = ::reload),
             )
         } else {
-            screenManager.push(ChatScreen(carContext, session))
+            screenManager.push(ChatScreen(carContext, session, client))
         }
     }
 

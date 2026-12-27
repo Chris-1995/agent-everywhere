@@ -867,9 +867,14 @@ def return_to_session_list(dhu: Dhu) -> str:
 
 
 def tap_picker_result(dhu: Dhu, session_id: str, baseline_open: int, baseline_picked: int) -> str:
-    """Tap the single filtered Add Existing result row and wait for the pick log."""
+    """Tap the single filtered Add Existing result row and wait for the pick log.
+
+    The scan starts below the search field at the top of the SearchTemplate and walks
+    down the result column, so it hits the first result row without tapping the search
+    field first (which would open the host input UI over the rows).
+    """
     log(f"tapping filtered Add Existing result {session_id}")
-    for y in range(110, 460, 16):
+    for y in range(140, 480, 12):
         if not dhu.send(f"tap 640 {y}"):
             raise RuntimeError("DHU stopped while picking an Add Existing result")
         time.sleep(0.5)
@@ -904,15 +909,21 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
             time.sleep(0.12)
         dhu.send("dpad click")
         time.sleep(1.2)
-        marker = wait_new_app_log("sessionsPage=2", baseline, timeout=0.5)
+        marker = wait_new_app_log("sessionsPage=2", baseline, timeout=2.0)
         if marker:
             log(f"car session list advanced to the next page: {marker}")
             return
         new_text = request_log_since(requests_log, before)
         if new_text.strip():
-            time.sleep(1.2)
-            dhu.send("keycode back")
-            wait_new_app_log("sessionsList page=1", before_list, timeout=15)
+            # A wrong click may open a chat or the picker (back pops it) or a decision
+            # session that closes itself with a 404 card and returns to the list on its
+            # own; sending back in the latter case would close the whole car app.
+            returned = wait_new_app_log("sessionsList page=1", before_list, timeout=2)
+            if returned is None:
+                dhu.send("keycode back")
+                returned = wait_new_app_log("sessionsList page=1", before_list, timeout=15)
+            if returned is None:
+                raise RuntimeError("car session list did not reload after a wrong paging click")
             time.sleep(0.8)
     raise RuntimeError("More row did not advance the car session list")
 

@@ -264,19 +264,37 @@ class SessionListTemplateTest {
     }
 
     @Test
-    fun hostListLimitControlsThePageCapacity() {
-        assertEquals(10, sessionListRowLimit(10))
+    fun hostListLimitSmallerThanSixShrinksThePageCapacity() {
+        assertEquals(4, sessionListRowLimit(4))
         assertEquals(SESSION_LIST_MAX_ITEMS, sessionListRowLimit(0))
-        assertEquals(SESSION_LIST_LIBRARY_MAX_ITEMS, sessionListRowLimit(500))
+        assertEquals(SESSION_LIST_MAX_ITEMS, sessionListRowLimit(500))
+        assertEquals(SESSION_LIST_MAX_ITEMS, sessionListRowLimit(1000))
 
         val template = buildSessionListTemplate(
             sessions = (1..7).map { Session("ses_$it", "Session $it") },
-            listLimit = 8,
+            listLimit = 4,
         )
         val items = template.singleList!!.items
-        assertEquals(8, items.size)
+        assertEquals(4, items.size)
         assertEquals(
-            listOf("ses_1", "ses_2", "ses_3", "ses_4", "ses_5"),
+            listOf("ses_1"),
+            items.filterIsInstance<ConversationItem>().map { it.id },
+        )
+        assertEquals(SESSION_LIST_MORE, (items.last() as Row).title.toString())
+    }
+
+    @Test
+    fun largeHostContentLimitStillPagesAtSixRows() {
+        // The Android Auto DHU reports a 1000-item list limit; paging must still work.
+        val template = buildSessionListTemplate(
+            sessions = (1..20).map { Session("ses_$it", "Session $it") },
+            listLimit = 1000,
+        )
+        val items = template.singleList!!.items
+
+        assertEquals(SESSION_LIST_MAX_ITEMS, items.size)
+        assertEquals(
+            listOf("ses_1", "ses_2", "ses_3"),
             items.filterIsInstance<ConversationItem>().map { it.id },
         )
         assertEquals(SESSION_LIST_MORE, (items.last() as Row).title.toString())

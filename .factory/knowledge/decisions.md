@@ -523,8 +523,10 @@ recognition, no cached answers.
   `ConversationItem` cards and `New session`/`Add Existing` rows; remaining local
   sessions are reached through a clickable `More sessions` row bounded to
   `SESSION_LIST_MAX_PAGES = 3` (host five-template task quota), with page capacity
-  derived from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` (fallback 6,
-  cap 100). When sessions remain past the bound (for example offline coverage with two
+  derived from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` and bounded
+  to `SESSION_LIST_MAX_ITEMS = 6` (fallback 6; the Android Auto DHU reports 1000, which
+  would otherwise show every session on one page and skip paging). When sessions remain
+  past the bound (for example offline coverage with two
   status rows) the last bounded page ends with a clickable `N more sessions — search` row
   that opens a local `SearchTemplate` over all stored sessions, so no local entry is
   unreachable. Add Existing result rows show title, kind, time and preview, still open

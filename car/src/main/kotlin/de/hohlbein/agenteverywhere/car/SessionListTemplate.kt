@@ -18,10 +18,11 @@ private const val SESSIONS_TITLE = "Sessions"
 private const val NEW_SESSION_TITLE = "New session"
 internal const val ADD_EXISTING_TITLE = "Add Existing"
 private const val REMOVE_TITLE = "Remove from list?"
-// Fallback for ConstraintManager.CONTENT_LIMIT_TYPE_LIST; the host drops items past its limit.
+// Fallback and upper bound for ConstraintManager.CONTENT_LIMIT_TYPE_LIST. The car list is
+// designed for about six rows per page; a smaller host limit shrinks the page, while a
+// larger reported limit (the Android Auto DHU reports 1000) must not put every local
+// session on one page and make paging unreachable.
 internal const val SESSION_LIST_MAX_ITEMS = 6
-// ListTemplate.Builder keeps only the first 100 items.
-internal const val SESSION_LIST_LIBRARY_MAX_ITEMS = 100
 // The host allows five template steps per task; two More taps stay well inside that.
 internal const val SESSION_LIST_MAX_PAGES = 3
 internal const val SESSION_LIST_MORE = "More sessions"
@@ -56,7 +57,7 @@ internal fun sessionListRowLimit(listLimit: Int): Int =
     if (listLimit <= 0) {
         SESSION_LIST_MAX_ITEMS
     } else {
-        listLimit.coerceAtMost(SESSION_LIST_LIBRARY_MAX_ITEMS)
+        listLimit.coerceAtMost(SESSION_LIST_MAX_ITEMS)
     }
 
 // Pages local sessions: earlier pages keep one slot for the More row, the last page

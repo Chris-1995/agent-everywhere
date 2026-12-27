@@ -130,9 +130,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Session list: `ListTemplate` with `ConversationItem`s for the sessions in the device-local
   chat list (`filesDir/local-chats.json` via `FileChatListStore`), preceded by selectable
   `New session` and `Add Existing` `Row`s. The page size comes from
-  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` (fallback
-  `SESSION_LIST_MAX_ITEMS = 6`, library cap 100) minus the rows above it and the `More
-  sessions` row; `sessionListPage` slices up to `SESSION_LIST_MAX_PAGES = 3` pages with
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` minus the rows above it
+  and the `More sessions` row, bounded to `SESSION_LIST_MAX_ITEMS = 6` (fallback 6 and
+  upper bound: the Android Auto DHU reports 1000, which would otherwise put every local
+  session on one page and skip paging); `sessionListPage` slices up to
+  `SESSION_LIST_MAX_PAGES = 3` pages with
   `More` advancing to the next page (bound stays inside the host's five template steps
   per task). When sessions remain past that bound the last page keeps its trailing slot
   for a `N more sessions — search` row that opens `LocalSessionsScreen`, a voice-friendly
@@ -1162,9 +1164,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
 ## Car session list paging (#168, 2026-12-26)
 
 - `SessionsScreen` queries `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`
-  once (`contentLimit`, fallback 6, clamped to the 100-item library cap), logs
-  `getContentLimit=<host value>` under tag `CarE2E`, and passes `page`/`listLimit` to
-  `buildSessionListTemplate`. Reloading resets the page to 0; `nextPage()` is bounded by
+  once (`contentLimit`, fallback 6, bounded to `SESSION_LIST_MAX_ITEMS = 6` because the
+  DHU reports 1000), logs `getContentLimit=<host value>` under tag `CarE2E`, and passes
+  `page`/`listLimit` to `buildSessionListTemplate`. Reloading resets the page to 0;
+  `nextPage()` is bounded by
   `SESSION_LIST_MAX_PAGES = 3` (the official paged-list sample uses 2; the bound stays
   inside the host's five template steps per task).
 - `sessionListPage(sessions, capacity, page, maxPages)` is pure and tested: earlier pages
@@ -1193,7 +1196,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the picker query for the E2E.
 - Session list template logs `sessionsList page=X/Y cards=N more=... hidden=N first=<id>`
   under tag `CarE2E`; `SessionsScreen` logs `openSession=<id> kind=...` and
-  `addExistingPicked=<id>`.
+  `addExistingPicked=<id>`. `SessionsScreen` passes its debug-configured `BridgeClient`
+  into `ChatScreen` and `DecisionScreen` (create, open and Add Existing), so debug builds
+  open chats and decisions against the same bridge as the list; earlier the screens
+  fell back to `HttpBridgeClient()` and ignored `ae_debug_bridge_url`.
 - E2E: `.github/scripts/car-fake-bridge.py` serves eight sessions (newest first, with
   `updated` timestamps, sliced `limit`, and records `DELETE` without allowing it).
   `android_auto_e2e.py` seeds 20 local chat entries via `adb shell run-as` into
