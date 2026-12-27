@@ -21,6 +21,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -45,6 +47,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -53,7 +56,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
 import de.hohlbein.agenteverywhere.shared.DesignTokens
+import de.hohlbein.agenteverywhere.shared.FileChatListStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
+import de.hohlbein.agenteverywhere.shared.toChatListEntry
+import de.hohlbein.agenteverywhere.shared.withSession
 import de.hohlbein.agenteverywhere.shared.ui.AeDeleteDialogStyle
 import de.hohlbein.agenteverywhere.shared.ui.aeShapes
 import java.io.File
@@ -104,6 +110,26 @@ class PhoneE2ETest {
     private fun clearChatCache() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         runCatching { File(context.filesDir, "chat-cache").deleteRecursively() }
+        runCatching { localChatListFile(context).delete() }
+    }
+
+    private fun localChatListFile(context: Context): File =
+        File(context.filesDir, "local-chats.json")
+
+    private fun seedLocalListFromServer() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val entries = server.localSessions().map {
+            it.copy(messages = emptyList()).toChatListEntry()
+        }
+        FileChatListStore(localChatListFile(context).toPath()).save(entries)
+    }
+
+    private fun addLocalSession(sessionId: String) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val session = server.localSessions().first { it.id == sessionId }
+            .copy(messages = emptyList())
+        val store = FileChatListStore(localChatListFile(context).toPath())
+        store.save(store.load().withSession(session))
     }
 
     @Test
@@ -153,6 +179,7 @@ class PhoneE2ETest {
         screenshot("02-chat")
 
         onNodeWithTag("chat_input").performTextInput("Hello bridge")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").assertIsEnabled().performClick()
         waitForText("Answer from bridge")
         onNodeWithText("Hello bridge").assertIsDisplayed()
@@ -386,14 +413,17 @@ class PhoneE2ETest {
         waitForTag("chat_input")
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What happened last night?")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
-        waitForText("Waiting for the answer")
+        waitForText("Denkt nach…")
         screenshot("04-chat-waiting")
         server.sayGate?.countDown()
         waitForText("Answer from bridge")
+        assertFalse(hasText("Denkt nach…"))
 
         server.sayFailureStatus = 503
         onNodeWithTag("chat_input").performTextInput("Please retry this")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
         waitForText("Send failed")
         waitForInputText("Please retry this")
@@ -415,8 +445,9 @@ class PhoneE2ETest {
         waitForTag("chat_input")
         waitForText("No messages yet")
         onNodeWithTag("chat_input").performTextInput("What changed last night?")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
-        waitForText("Waiting for the answer")
+        waitForText("Denkt nach…")
 
         server.partialAnswer = partialOne
         waitForText(partialOne)
@@ -435,6 +466,7 @@ class PhoneE2ETest {
         waitForText("What changed last night?")
         assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
         assertFalse(hasText(partialTwo))
+        assertFalse(hasText("Denkt nach…"))
         onNodeWithText("What changed last night?").assertIsDisplayed()
         screenshot("07-chat-streamed-answer")
     }
@@ -508,7 +540,29 @@ class PhoneE2ETest {
     }
 
     @Test
-    fun delete_asksFirst_andRemovesOnlyConfirmedSession() {
+    fun aboutDialog_showsVersionAndCopiesTheLine() {
+        server.addSession(FakeSession(id = "about-1", title = "About session"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_about-1")
+        onNodeWithTag("sessions_list").performScrollToNode(hasTestTag("sessions_about"))
+        onNodeWithTag("sessions_about").performClick()
+        waitForTag("about_dialog")
+
+        val expectedLine = "${BuildConfig.VERSION_CODE} · built ${BuildConfig.BUILD_DATE}"
+        onNodeWithTag("about_version").assertTextContains(expectedLine)
+        onNodeWithText("Version name ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        onNodeWithTag("about_version").performClick()
+        waitForText("Copied")
+        val clipboard = ApplicationProvider.getApplicationContext<Context>()
+            .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(expectedLine, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        screenshot("09-about-dialog")
+        onNodeWithTag("about_close").performClick()
+        waitUntil { !hasTag("about_dialog") }
+    }
+
+    @Test
+    fun removeFromList_asksFirst_andRemovesOnlyLocalEntry() {
         assertDeleteDialogStyleUsesDesignTokens()
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
         server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
@@ -517,96 +571,72 @@ class PhoneE2ETest {
         waitForTag("session_row_keep-me")
 
         onNodeWithTag("session_menu_delete-me").performClick()
-        waitForTag("session_delete_delete-me")
+        waitForTag("session_remove_delete-me")
+        onNodeWithText("Remove from list").assertIsDisplayed()
         screenshot("09-session-menu")
-        onNodeWithTag("session_delete_delete-me").performClick()
+        onNodeWithTag("session_remove_delete-me").performClick()
         waitForTag("delete_dialog")
-        waitForText("Delete session?")
-        onNodeWithText("Delete session?").assertIsDisplayed()
-        onNodeWithText("\"Temporary session\" and its history will be deleted.")
-            .assertIsDisplayed()
+        waitForText("Remove from list?")
+        onNodeWithText("Remove from list?").assertIsDisplayed()
+        onNodeWithText(
+            "\"Temporary session\" will be removed from this device's list. The session stays on the server.",
+        ).assertIsDisplayed()
         assertDeleteDialogLayout(
-            title = "Delete session?",
-            body = "\"Temporary session\" and its history will be deleted.",
+            title = "Remove from list?",
+            body = "\"Temporary session\" will be removed from this device's list. The session stays on the server.",
         )
         onNodeWithTag("delete_cancel").assertIsDisplayed().assertIsEnabled()
         onNodeWithTag("delete_confirm").assertIsDisplayed().assertIsEnabled()
-        screenshot("09-delete-dialog")
+        screenshot("09-remove-dialog")
         onNodeWithTag("delete_cancel").performClick()
-        waitUntil { !hasText("Delete session?") }
+        waitUntil { !hasText("Remove from list?") }
         assertTrue(server.hasSession("delete-me"))
         assertFalse(server.requests.any { it.method == "DELETE" })
 
         onNodeWithTag("session_menu_delete-me").performClick()
-        waitForTag("session_delete_delete-me")
-        onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("session_remove_delete-me")
+        onNodeWithTag("session_remove_delete-me").performClick()
         waitForTag("delete_confirm")
         onNodeWithTag("delete_confirm").performClick()
-        waitUntil { !server.hasSession("delete-me") }
         waitUntil { !hasTag("session_row_delete-me") }
         onNodeWithTag("session_row_keep-me").assertIsDisplayed()
-        assertTrue(
-            server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" },
-        )
-        screenshot("10-deleted-session")
+        assertTrue(server.hasSession("delete-me"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
+        screenshot("10-removed-session")
     }
 
     @Test
-    fun delete_showsDeletingRow_andReloadUsesTheContentRow() {
+    fun removedSessionStaysGoneAfterReload_andServerKeepsIt() {
         server.addSession(FakeSession(id = "delete-me", title = "Temporary session"))
         server.addSession(FakeSession(id = "keep-me", title = "Keep session"))
         launchActivity()
         waitForTag("session_row_delete-me")
         waitForTag("session_row_keep-me")
-        assertFalse(hasTag("sessions_reloading"))
 
         onNodeWithTag("session_menu_delete-me").performClick()
-        waitForTag("session_delete_delete-me")
-        onNodeWithTag("session_delete_delete-me").performClick()
+        waitForTag("session_remove_delete-me")
+        onNodeWithTag("session_remove_delete-me").performClick()
         waitForTag("delete_confirm")
-        server.deleteGate = CountDownLatch(1)
-        server.sessionListGate = CountDownLatch(1)
         onNodeWithTag("delete_confirm").performClick()
-
-        compose.waitUntil(timeoutMillis = 15_000) { hasText("Deleting…") }
-        onNodeWithText("Deleting…").assertIsDisplayed()
-        assertFalse(hasTag("sessions_reloading"))
-        screenshot("17-delete-in-progress")
-
-        server.deleteGate?.countDown()
-        waitUntil {
-            server.requests.any { it.method == "DELETE" && it.path == "/sessions/delete-me" } &&
-                server.requests.count { it.method == "GET" && it.path == "/sessions" } >= 2
-        }
-        waitForTag("sessions_reloading")
-        compose.waitUntil(timeoutMillis = 15_000) { !hasText("Deleting…") }
-        screenshot("18-delete-reload")
-
-        server.addSession(FakeSession(id = "reloaded-1", title = "Reloaded session"))
-        server.sessionListGate?.countDown()
-        waitForTag("session_row_reloaded-1")
-        waitUntil { !hasTag("sessions_reloading") }
-        onNodeWithTag("session_row_keep-me").assertIsDisplayed()
-        assertFalse(hasTag("session_row_delete-me"))
-        screenshot("19-deleted-without-pull-refresh")
+        waitUntil { !hasTag("session_row_delete-me") }
+        assertTrue(server.hasSession("delete-me"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
 
         val getsBeforeReturn = server.requests.count {
             it.method == "GET" && it.path == "/sessions"
         }
         onNodeWithTag("session_row_keep-me").performClick()
         waitForTag("chat_input")
-        server.sessionListGate = CountDownLatch(1)
         onNodeWithTag("chat_back").performClick()
         waitUntil {
             server.requests.count {
                 it.method == "GET" && it.path == "/sessions"
             } > getsBeforeReturn
         }
-        waitForTag("sessions_reloading")
-        server.addSession(FakeSession(id = "returned-1", title = "Returned session"))
-        server.sessionListGate?.countDown()
-        waitForTag("session_row_returned-1")
+        waitForTag("session_row_keep-me")
         waitUntil { !hasTag("sessions_reloading") }
+        assertFalse(hasTag("session_row_delete-me"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
     }
 
     @Test
@@ -622,6 +652,7 @@ class PhoneE2ETest {
         screenshot("20-pull-refresh")
 
         server.addSession(FakeSession(id = "pulled-1", title = "Pulled session"))
+        addLocalSession("pulled-1")
         server.sessionListGate?.countDown()
         waitForTag("session_row_pulled-1")
         waitUntil { !hasTag("sessions_reloading") }
@@ -651,22 +682,23 @@ class PhoneE2ETest {
             waitForFontScale(1.5f)
             waitForTag("session_row_large-font")
             onNodeWithTag("session_menu_large-font").performClick()
-            waitForTag("session_delete_large-font")
-            onNodeWithTag("session_delete_large-font").performClick()
+            waitForTag("session_remove_large-font")
+            onNodeWithTag("session_remove_large-font").performClick()
             waitForTag("delete_dialog")
-            waitForText("Delete session?")
-            onNodeWithText("Delete session?").assertIsDisplayed()
-            onNodeWithText("\"Large font session\" and its history will be deleted.")
-                .assertIsDisplayed()
+            waitForText("Remove from list?")
+            onNodeWithText("Remove from list?").assertIsDisplayed()
+            onNodeWithText(
+                "\"Large font session\" will be removed from this device's list. The session stays on the server.",
+            ).assertIsDisplayed()
             assertDeleteDialogLayout(
-                title = "Delete session?",
-                body = "\"Large font session\" and its history will be deleted.",
+                title = "Remove from list?",
+                body = "\"Large font session\" will be removed from this device's list. The session stays on the server.",
             )
             onNodeWithTag("delete_cancel").assertIsDisplayed().assertIsEnabled()
             onNodeWithTag("delete_confirm").assertIsDisplayed().assertIsEnabled()
             screenshot("09-delete-dialog-large-font")
             onNodeWithTag("delete_cancel").performClick()
-            waitUntil { !hasText("Delete session?") }
+            waitUntil { !hasText("Remove from list?") }
         } catch (error: Throwable) {
             failure = error
         }
@@ -690,7 +722,13 @@ class PhoneE2ETest {
 
     @Test
     fun emptyList_createsPhoneSession_andOpensChat() {
-        launchActivity()
+        launchActivity(seedLocalList = false, vpnConnected = true)
+        waitForTag("new_session")
+        onNodeWithTag("new_session").assertIsDisplayed()
+        assertFalse(hasTag("chat_input"))
+        assertFalse(server.requests.any { it.method == "POST" && it.path == "/sessions" })
+        screenshot("11-fresh-install")
+        onNodeWithTag("new_session").performClick()
         waitForTag("chat_input")
         waitForText("No messages yet")
         assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
@@ -704,6 +742,7 @@ class PhoneE2ETest {
         assertFalse(body.has("device"))
 
         onNodeWithTag("chat_input").performTextInput("Plan the garden")
+        waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
         waitForText("Answer from bridge")
         onNodeWithTag("chat_back").performClick()
@@ -846,13 +885,138 @@ class PhoneE2ETest {
     fun bridgeOffline_showsOfflinePillWithoutReloadIndicator() {
         server.addSession(FakeSession(id = "offline-1", title = "Offline session"))
         server.stop()
-        launchActivity(vpnConnected = true)
+        launchActivity(vpnConnected = true, seedLocalList = false)
         waitForText("Bridge offline")
         onNodeWithText("Bridge offline").assertIsDisplayed()
         assertStatusIconsVisible()
         assertFalse(hasTag("sessions_reloading"))
         onNodeWithText("Retry").assertIsDisplayed()
+        waitForTag("new_session")
+        onNodeWithTag("new_session").assertIsNotEnabled()
+        onNodeWithTag("add_existing").assertIsNotEnabled()
         screenshot("19-bridge-offline")
+    }
+
+    @Test
+    fun addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator() {
+        server.addSession(
+            FakeSession(
+                id = "old-1",
+                title = "Garden plan",
+                kind = "work",
+                updated = 100,
+                messages = mutableListOf(FakeMessage("assistant", "Old preview")),
+            ),
+        )
+        server.addSession(
+            FakeSession(
+                id = "new-1",
+                title = "Latest session",
+                updated = 300,
+                pages = listOf("https://opencode-server.tail310833.ts.net:4387/session/abc123"),
+                messages = mutableListOf(FakeMessage("assistant", "New preview")),
+            ),
+        )
+        server.addSession(FakeSession(id = "mid-1", title = "Middle chat", updated = 200))
+
+        launchActivity(vpnConnected = true, seedLocalList = false)
+        waitForTag("add_existing")
+        onNodeWithTag("add_existing").performClick()
+        waitForTag("add_existing_dialog")
+        waitForTag("add_existing_row_new-1")
+        waitForTag("add_existing_row_mid-1")
+        val newBounds = compose.onNodeWithTag("add_existing_row_new-1")
+            .fetchSemanticsNode().boundsInRoot
+        val midBounds = compose.onNodeWithTag("add_existing_row_mid-1")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("newest server session is listed first", newBounds.bottom <= midBounds.top)
+        onNodeWithText("New preview").assertIsDisplayed()
+        screenshot("24-add-existing")
+
+        onNodeWithTag("add_existing_search").performTextInput("garden")
+        waitUntil { !hasTag("add_existing_row_new-1") }
+        waitForTag("add_existing_row_old-1")
+        screenshot("25-add-existing-search")
+        onNodeWithTag("add_existing_row_old-1").performClick()
+
+        waitForTag("chat_input")
+        assertFalse(hasTag("add_existing_dialog"))
+        waitForText("Old preview")
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_old-1")
+
+        onNodeWithTag("add_existing").performClick()
+        waitForAddExistingRow("add_existing_row_new-1")
+        onNodeWithTag("add_existing_row_new-1").performClick()
+        waitForTag("chat_input")
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_new-1")
+        waitForTag("session_page_new-1")
+        screenshot("26-lavish-page-indicator")
+    }
+
+    @Test
+    fun lavishMessageButtons_openPopupAndDisableOffline() {
+        val one = "https://opencode-server.tail310833.ts.net:4387/session/abc123"
+        val two = "https://opencode-server.tail310833.ts.net:4387/session/def456"
+        server.addSession(
+            FakeSession(
+                id = "lavish-chat",
+                title = "Lavish chat",
+                pages = listOf(one, two),
+                messages = mutableListOf(
+                    FakeMessage("user", "Show the reviews", 100),
+                    FakeMessage("assistant", "Pages: $one and $two", 200),
+                ),
+            ),
+        )
+
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_lavish-chat")
+        onNodeWithTag("session_row_lavish-chat").performClick()
+        waitForTag("chat_input")
+        waitForTag("message_page_$one")
+        waitForTag("message_page_$two")
+        val firstBounds = onNodeWithTag("message_page_$one")
+            .fetchSemanticsNode().boundsInRoot
+        val secondBounds = onNodeWithTag("message_page_$two")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("multiple page buttons stack", secondBounds.top >= firstBounds.bottom)
+        screenshot("27-lavish-buttons")
+
+        onNodeWithTag("message_page_$one").performClick()
+        waitForTag("page_overlay")
+        waitForTag("page_close")
+        screenshot("28-lavish-popup")
+        onNodeWithTag("page_close").performClick()
+        waitUntil { !hasTag("page_overlay") }
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_lavish-chat")
+
+        launchActivity(vpnConnected = false)
+        waitForTag("session_row_lavish-chat")
+        onNodeWithTag("session_row_lavish-chat").performClick()
+        waitForTag("chat_input")
+        waitForTag("message_page_$one")
+        onNodeWithTag("message_page_$one").assertIsNotEnabled()
+        screenshot("29-lavish-buttons-offline")
+    }
+
+    @Test
+    fun swipeRevealsDelete_andConfirmsOnlyLocalRemoval() {
+        server.addSession(FakeSession(id = "swipe-1", title = "Swipe session"))
+        launchActivity(vpnConnected = true)
+        waitForTag("session_row_swipe-1")
+        assertFalse(hasTag("session_swipe_delete_swipe-1"))
+        onNodeWithTag("session_row_swipe-1").performTouchInput { swipeLeft() }
+        waitForTag("session_swipe_delete_swipe-1")
+        onNodeWithTag("session_swipe_delete_swipe-1").performClick()
+        waitForTag("delete_dialog")
+        onNodeWithText("Remove from list?").assertIsDisplayed()
+        onNodeWithTag("delete_confirm").performClick()
+        waitUntil { !hasTag("session_row_swipe-1") }
+        assertTrue(server.hasSession("swipe-1"))
+        assertFalse(server.requests.any { it.method == "DELETE" })
     }
 
     @Test
@@ -1144,6 +1308,102 @@ class PhoneE2ETest {
         onNodeWithText("Loaded later").assertIsDisplayed()
     }
 
+    @Test
+    fun factoryRunTree_showsChildrenShellCall_andOpensChat() {
+        val childUpdated = 1_700_000_200_000L
+        server.addSession(
+            FakeSession(
+                id = "run-parent",
+                title = "Nightly factory run",
+                kind = "factory",
+                agent = "general",
+                status = "done",
+                updated = 1_700_000_300_000L,
+            ),
+        )
+        server.addSession(
+            FakeSession(
+                id = "run-child",
+                title = "Build the app",
+                kind = "factory",
+                agent = "builder",
+                parentId = "run-parent",
+                status = "running",
+                updated = childUpdated,
+                messages = mutableListOf(FakeMessage("assistant", "Child answer")),
+            ),
+        )
+        server.setToolCalls(
+            "run-child",
+            listOf(
+                FakeToolCall(
+                    id = "call_1",
+                    command = "pytest -q",
+                    status = "completed",
+                    output = "12 passed",
+                    time = childUpdated,
+                ),
+            ),
+        )
+
+        launchActivity()
+        waitForTag("session_row_run-parent")
+        waitForTag("session_row_run-child")
+        waitForTag("session_children_running_run-parent")
+        onNodeWithTag("session_children_running_run-parent").assertIsDisplayed()
+        assertEquals(
+            1,
+            compose.onAllNodesWithText("Nightly factory run").fetchSemanticsNodes().size,
+        )
+        screenshot("30-run-overview")
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_list")
+        waitForTag("tree_session_run-parent")
+        waitForTag("tree_session_run-child")
+        waitForTag("tree_depth_limit")
+        onNodeWithText("Depth limit: 1 level").assertIsDisplayed()
+        val parentLeft = onNodeWithTag("tree_session_run-parent")
+            .fetchSemanticsNode().boundsInRoot.left
+        val childLeft = onNodeWithTag("tree_session_run-child")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("child row is indented under its parent", childLeft > parentLeft)
+        val childMeta = compose.onNodeWithTag(
+            "tree_session_run-child_meta", useUnmergedTree = true,
+        ).fetchSemanticsNode().config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
+        assertTrue(childMeta.contains("builder"))
+        assertTrue(childMeta.contains("factory"))
+        assertTrue(childMeta.contains("running"))
+        assertTrue(Regex("\\d{2}:\\d{2}").containsMatchIn(childMeta))
+        waitForTag("tree_tool_call_1")
+        onNodeWithTag("tree_tool_call_1").assertIsDisplayed()
+        val toolLeft = onNodeWithTag("tree_tool_call_1")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue("shell call sits indented below the child", toolLeft >= childLeft)
+        screenshot("31-run-tree")
+
+        onNodeWithTag("tree_tool_call_1").performClick()
+        waitForTag("tool_output")
+        onNodeWithText("pytest -q").assertIsDisplayed()
+        onNodeWithText("12 passed").assertIsDisplayed()
+        screenshot("32-tool-output")
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("tree_list")
+        waitUntil { !hasTag("tool_output") }
+        scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitForTag("session_row_run-parent")
+        waitUntil { !hasTag("tree_list") }
+
+        onNodeWithTag("session_row_run-parent").performClick()
+        waitForTag("tree_session_run-child")
+        onNodeWithTag("tree_session_run-child").performClick()
+        waitForTag("chat_input")
+        waitForText("Child answer")
+        assertFalse(hasTag("tree_list"))
+        screenshot("33-child-chat")
+    }
+
     private fun launchActivity(
         sessionId: String? = null,
         title: String? = null,
@@ -1151,8 +1411,10 @@ class PhoneE2ETest {
         reuseTask: Boolean = false,
         withBridgeUrl: Boolean = true,
         vpnConnected: Boolean? = null,
+        seedLocalList: Boolean = true,
     ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        if (!reuseTask && seedLocalList) seedLocalListFromServer()
         val intent = Intent(context, MainActivity::class.java).apply {
             if (withBridgeUrl) putExtra(MainActivity.EXTRA_BRIDGE_URL, server.baseUrl)
             if (vpnConnected != null) putExtra(MainActivity.EXTRA_VPN_CONNECTED, vpnConnected)
@@ -1378,6 +1640,63 @@ class PhoneE2ETest {
 
     private fun waitForTag(tag: String) {
         compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
+    }
+
+    // The Add Existing list loads from the bridge on every open, and the emulator can
+    // stop delivering frames for many seconds while the dialog opens (run 51347602803:
+    // no app frame for 15 s, the IME inset animations were force-finished 8-10 s after
+    // the open). One bounded wait, one reopen and a second bounded wait ride out such a
+    // stall; a rendered dialog without the row is a real failure and is not retried.
+    private fun waitForAddExistingRow(tag: String) {
+        if (waitForAddExistingRowOnce(tag)) return
+        Log.i("E2E", "Add Existing did not show $tag, reopening once: ${addExistingState()}")
+        runCatching {
+            onNodeWithTag("add_existing_close").performClick()
+            waitUntil { !hasTag("add_existing_dialog") }
+        }
+        onNodeWithTag("add_existing").performClick()
+        if (waitForAddExistingRowOnce(tag)) return
+        val state = addExistingState()
+        Log.i("E2E", "wait for $tag failed after reopening Add Existing: $state")
+        throw AssertionError("Add Existing did not show $tag after a reopen: $state")
+    }
+
+    // True when the row showed. False only when the dialog rendered no load state at
+    // all, which a reopen can recover; a dialog that rendered without the row throws.
+    private fun waitForAddExistingRowOnce(tag: String): Boolean {
+        val rendered = try {
+            compose.waitUntil(timeoutMillis = 15_000) {
+                hasTag(tag) || hasTag("add_existing_error") || hasTag("add_existing_empty") ||
+                    (hasTag("add_existing_list") && !hasTag("add_existing_loading"))
+            }
+            true
+        } catch (_: ComposeTimeoutException) {
+            false
+        }
+        if (hasTag(tag)) return true
+        if (rendered) {
+            val state = addExistingState()
+            Log.i("E2E", "Add Existing rendered without $tag: $state")
+            throw AssertionError("Add Existing did not show $tag: $state")
+        }
+        return false
+    }
+
+    private fun addExistingState(): String {
+        val search = runCatching {
+            compose.onAllNodesWithTag("add_existing_search").fetchSemanticsNodes()
+                .firstOrNull()?.config
+        }.getOrNull()
+        val query = if (search != null && SemanticsProperties.EditableText in search) {
+            search[SemanticsProperties.EditableText].text
+        } else {
+            null
+        }
+        return "dialog=${hasTag("add_existing_dialog")} " +
+            "loading=${hasTag("add_existing_loading")} " +
+            "list=${hasTag("add_existing_list")} " +
+            "empty=${hasTag("add_existing_empty")} " +
+            "error=${hasTag("add_existing_error")} search='$query'"
     }
 
     private fun waitForText(text: String) {

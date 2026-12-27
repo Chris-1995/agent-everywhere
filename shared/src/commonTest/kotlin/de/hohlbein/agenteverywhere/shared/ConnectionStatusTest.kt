@@ -52,6 +52,14 @@ class ConnectionStatusTest {
     }
 
     @Test
+    fun offlineIsTrueForBridgeOrVpnAndFalseWhileChecking() {
+        assertTrue(ConnectionStatus.of(BridgeStatus.OFFLINE, vpnConnected = true).offline)
+        assertTrue(ConnectionStatus.of(BridgeStatus.CONNECTED, vpnConnected = false).offline)
+        assertFalse(ConnectionStatus.of(BridgeStatus.CONNECTED, vpnConnected = true).offline)
+        assertFalse(ConnectionStatus.of(BridgeStatus.CHECKING, vpnConnected = true).offline)
+    }
+
+    @Test
     fun statusToneUsesSuccessWarningAndDanger() {
         val connected = ConnectionStatus.of(BridgeStatus.CONNECTED, vpnConnected = true)
         val checking = ConnectionStatus.of(BridgeStatus.CHECKING, vpnConnected = true)

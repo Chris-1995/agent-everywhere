@@ -61,8 +61,10 @@ recognition, no cached answers.
   `app` and `car`.
 - Car chat uses `ConversationItem` in a `ListTemplate` (not `MessageTemplate`, which is a
   single message); category `androidx.car.app.category.MESSAGING`, `minCarApiLevel` 7.
-  Waiting: `setLoading(true)`, then `invalidate()` when the answer arrives; `onGetTemplate`
-  builds from cached state only, network runs in coroutines.
+  Waiting: session and decision lists use `setLoading(true)`; since #139 a running chat
+  turn keeps the loaded template and shows the one-line activity row, then `invalidate()`
+  when the answer or activity arrives; `onGetTemplate` builds from cached state only,
+  network runs in coroutines.
 - Voice: the host's reply affordance calls `ConversationCallback.onTextReply(text)`;
   `MessagingStyle` notifications with reply `Action` and `RemoteInput` are required by the
   category. Both call one shared send, text unchanged, no second confirmation.
@@ -109,13 +111,14 @@ recognition, no cached answers.
   `unreachable`/`loaded` flags and `shouldReloadOnVpnReconnect` live in shared code; shared
   tests cover both state classes and the reconnect rule.
 
-- Car new session (#50, 2026-12-19): the car session list shows a selectable `New session`
-  row at the top; a successful empty load creates directly once like the phone. Creation
-  goes through the shared `createSession(title = "", channel = "car", device = "android-auto",
-  agent = "general")`; the blank title lets opencode name the session from the context, and
-  the new chat opens immediately while the session is added to the list. Creation errors
-  appear as a row and keep the list and retry row usable; the existing loading, error and
-  connection-status rows stay. Pure `CarSessionsState` plus template tests cover the flow.
+- Car new session (#50, 2026-12-19; local-list switch #113/#116): the car session list
+  shows a selectable `New session` row at the top and no longer creates automatically on
+  an empty list. Creation goes through the shared `createSession(title = "", channel =
+  "car", device = "android-auto", agent = "general")`; the blank title lets opencode name
+  the session from the context, and the new chat opens immediately while the session is
+  added to the device-local list. Creation errors appear as a row and keep the list and
+  retry row usable; the existing loading, error and connection-status rows stay. Pure
+  `CarSessionsState` plus template tests cover the flow.
 
 - Phone connection status (#48, 2026-12-19): `VpnWatcher` and the `ic_status_*`
   drawables moved into `shared/androidMain` (`StatusIcons.kt`, `statusTone` in
@@ -128,22 +131,26 @@ recognition, no cached answers.
   flags without replaying a failed send or decision; a retry shows checking while the
   load runs, and a decision card reload keeps the user's pending selections.
 
-- Session delete (#51, 2026-12-19): phone row delete and car `ConversationItem` action both
-  ask for confirmation first, including for sessions with an open decision card; the client
-  maps 404 to `false` (already gone) and other non-2xx to `BridgeResponseException`. After a
-  successful delete the list reloads and the existing empty-list rule creates a new session
-  when none is left. A reload requested during an in-flight load is queued, discards the
-  stale response and fetches again, so a deleted row cannot reappear; load start and list
-  completion clear any stale `deleteError`. No bulk delete, no undo.
+- Session delete (#51, 2026-12-19; superseded by local list #113/#116): phone row removal
+  and car `ConversationItem` action both ask for confirmation first, including for sessions
+  with an open decision card. Removal is local only: only the device-local list entry and
+  its chat cache are removed, the server session is never deleted from the app (no DELETE
+  call), and no new session is created automatically when the list becomes empty. A reload
+  requested during an in-flight load is queued and the stale response is discarded, and
+  local list mutations are serialised with a generation bump so a removed row cannot
+  reappear. The low-level `BridgeClient.deleteSession` mapping (2xx/404/error) remains
+  unused by app flows. No bulk delete, no undo.
 
-- Phone session list (#49, 2026-12-19): the phone list mirrors the car load
-  (`sessionsWithMessages(limit = 10, historyLimit = 5)`), keeps the bridge's newest-first
-  order, shows the shared kind icon and a latest-message preview per row, reloads on
-  return and by pull-to-refresh, and routes a decision-kind session to the existing
-  decision page (with back to the list) while other sessions open the chat; the
-  `session_id` intent extra still opens the decision page directly. An empty list still
-  goes straight to the create flow, and an unreachable bridge stays a `Bridge offline`
-  status without an error row.
+- Phone session list (#49, 2026-12-19; local-list switch #113/#116): the phone list loads
+  the device-local session ids and refreshes their metadata from the server (list first,
+  then aggregate previews `sessionsWithMessages(limit = 10, historyLimit = 5)`), shows the
+  shared kind icon and a latest-message preview per row, reloads on return and by
+  pull-to-refresh, and routes a decision-kind session to the decision page (with back to
+  the list) while other sessions open the chat; a `session_id` intent extra routes through
+  `PhoneApp` as a decision session and adds it to the local list. A fresh install starts
+  with an empty local list and shows the `+ New Session` row without auto-creating; an
+  unreachable bridge keeps the known local list (even empty, with `+ New Session`) and the
+  `Bridge offline` status with a Retry action, without an error row.
 
 - Phone initial load (#81, 2026-12-19): the initial load shows only the centered content
   spinner (`sessions_loading`) while the header and connection status stay visible. The
@@ -218,12 +225,11 @@ recognition, no cached answers.
   projects remain listable and openable. Covered by Python tests for the create payload,
   the environment override, cross-project listing and the service unit config.
 
-- Phone delete feedback (#83, 2026-12-20): the pull-to-refresh overlay indicator is
-  disabled (#71) and reloads show the content `Reloading sessions` row, so an automatic
-  post-delete reload cannot show a pull-to-refresh spinner. Confirming delete shows
-  `Deleting…` on the affected row while the delete runs and hides its overflow menu;
-  other rows' menus stay disabled. Kept separate from #71 (indicator placement and status
-  pill separation).
+- Phone local removal feedback (#83, 2026-12-20; #113/#116): the pull-to-refresh overlay
+  indicator is disabled (#71) and reloads show the content `Reloading sessions` row. The
+  row overflow opens `Remove from list`; confirming removes only the local entry and its
+  chat cache, with no server DELETE and no deleting-row state. Kept separate from #71
+  (indicator placement and status pill separation).
 
 - Phone session titles (#75, 2026-12-20): phone session rows and the chat header show no
   title at all while the title is blank, and shared dialogs/notifications never substitute
@@ -300,11 +306,13 @@ recognition, no cached answers.
   through a `say` callback, clears it on a transport retry, and `ChatState.partialAnswer`
   holds it outside `messages`; the final reply replaces the preview with the complete
   answer and timestamp, and failure clears it. The car templates keep the waiting template
-  (phone-only preview).
+  (phone-only preview). Superseded by #139: a running car turn keeps the loaded chat
+  template with the one-line activity row instead of the waiting template.
 - Phone chat history window (#105, 2026-12-20): opening a chat loads the last ten visible
   user/assistant messages (`CHAT_TURNS = 10`), not the last ten raw opencode entries. The
   bridge's `/history?limit=N` asks opencode for a bounded overfetched raw window
-  (`max(4*N, 20)`, doubling up to 1000 only when fewer than N visible messages result) and
+  (`max(4*N, 20)`, doubling up to `HISTORY_RAW_MAX = 200` only when fewer than N
+  visible messages result) and
   drops a leading mid-answer assistant fragment, so ten visible messages arrive without
   fetching the whole session history. Consecutive assistant steps of one turn are joined
   into one complete answer message; blank tool/reasoning-only assistant steps neither
@@ -345,9 +353,9 @@ recognition, no cached answers.
   `LazyListState` and scrolls to the newest item when the chat loads and when messages are
   appended. The bridge hash is a double polynomial rolling hash over per-message SHA-256
   digests of the canonical full message JSON (id, full time including completed/streamed
-  and content) on a fixed 1000-message window, so in-place assistant text/time updates
+  and content) on a fixed 100-message window, so in-place assistant text/time updates
   change the hash; prefix hashes make each window boundary check O(1), so
-  `/history?after=<hash>` can fetch up to 2000 raw messages and match the cached hash
+  `/history?after=<hash>` can fetch up to 200 raw messages and match the cached hash
   against canonical windows ending at each newer boundary quickly. Long sessions whose
   window slid still get only the new tail, and the whole matched tail is returned rather
   than cut to `limit`; it follows the #105 visible rules (joined assistant turns, leading
@@ -355,6 +363,22 @@ recognition, no cached answers.
   mid-answer, empty messages for `limit=0`). Phone E2E clears `filesDir/chat-cache`
   around each test and covers reopen-from-cache plus a new-tail refresh without duplicates
   and a long cached chat reopening scrolled to its newest message.
+- Older messages in the chat UI (#141, decisions #112/#114/#115, 2026-12-22):
+  pulling at the very top of the shared chat loads the next older page (requested
+  `limit=20`) with the classic pull-to-refresh loading indicator and prepends the
+  returned visible messages oldest-first. `ChatState` walks the bridge `before` cursor
+  from newest when no cursor is known yet, deduplicates the overlapping page
+  boundary by role and time (assistant text may update, user text must match) via
+  `mergeOlderMessages`, keeps the existing history hash, saves all loaded pages and the
+  cursor/exhausted state to the same cache, and exposes `hasMoreOlder`/`loadingOlder`;
+  the `Start of session` hint shows once no older page remains. The car chat gets a
+  `Load older messages` row (a disabled loading row while fetching) and a separate
+  pushed `ChatHistoryScreen` with a read-only ListTemplate-of-Rows window over the loaded
+  pages (paged with Earlier/Newer rows within the 100-item limit; `Start of session` only
+  when all loaded messages fit) so host back returns to the chat; the ConversationItem
+  keeps the newest ten messages that ListTemplate can render. Shared pager and client call
+  live in `shared`; phone and desktop share the Compose pull gesture, mounted only while
+  an older page exists.
 - Shared Markdown renderer (#127, #129, #135, 2026-12-21): chat uses a custom Compose
   renderer on `org.jetbrains:markdown:0.7.18` (`GFMFlavourDescriptor`) in `shared`, with a
   pure block/inline model (`MarkdownModel.kt` in commonMain) and token-styled Compose
@@ -365,6 +389,133 @@ recognition, no cached answers.
   answers render through the same path. Link taps open the shared chooser ("Open in
   browser" / "Open in app"); phone opens in-app web links in its WebView overlay and other
   links with `Intent.ACTION_VIEW`. Session previews format inline Markdown on one line
-  (Q15 B); notifications stay plain via `markdownToPlainText`. Images/SVGs/interactive
-  controls are out of scope; desktop app view is out of scope while shared code stays
-  platform-neutral.
+  (Q15 B); notifications stay plain via `markdownToPlainText`. Desktop app view is out of
+  scope while shared code stays platform-neutral.
+- Markdown images, SVGs and interactive elements (#137, 2026-12-22): `MarkdownInline.Image`
+  keeps URL and alt text, rendered by `AeMarkdownImage` (network/data URIs, PNG/JPEG decoded
+  through per-platform `decodeImageBytes`, `.svg` and `data:image/svg+xml` parsed with
+  `parseSvg`). Inline/block SVG (`<svg>…</svg>`, including single-line HTML_TAG paragraphs)
+  parses in commonMain (`MarkdownSvg.kt`: viewBox, rect/circle/ellipse/line/polyline/polygon/
+  path/text, fill/stroke/opacity, simple translate/scale/rotate transforms, `currentColor`)
+  and draws natively on a token-styled Compose canvas (`AeMarkdownSvg.kt`), no WebView or SVG
+  dependency. HTML fragments with `<input type=radio|text>`, `<textarea>` and `<button>`
+  become `MarkdownBlock.Interactive` items via `parseMarkdownInteractive`; `AeInteractiveBlock`
+  renders Material3 controls with `AeTheme`/`DesignTokens`, and `MarkdownControlState` in
+  commonMain tracks radio selection, text values and the last pressed button (`apply` of
+  `MarkdownControlEvent`); `AeMarkdown` updates local state and optionally forwards events via
+  `onControlEvent` (also on `AeChatScreen`). `commonTest/MarkdownExtrasTest.kt` covers image/SVG/
+  control parsing and interaction state. Only markup outside code spans is promoted: SVG
+  fragments split a paragraph into text/SVG blocks preserving prose and multiple SVGs;
+  controls require the paragraph to start with markup; repeated interactive keys/groups per
+  message are namespaced. `AeChatScreen` hoists per-message control state across LazyColumn
+  disposal and button presses send their label through the normal chat send path unless a
+  caller supplies `onControlEvent`; with the form state the sent prompt includes selected
+  radio labels and text box values (`markdownControlPrompt`). Round 3 also keeps affine
+  SVG transform matrices in source order, resolves common CSS named colours, defaults SVG
+  fill to `currentColor`, clips the SVG canvas, caches loaded images per URL at screen
+  level and decodes data URIs off the main thread with a size cap.
+
+- Round 4 (#137, 2026-12-22): SVG text is measured in SVG user units (`Density(1f)`) so
+  the canvas scale applies once at every screen density; numeric `font-weight` is clamped
+  to 1..1000 (non-numeric keeps the inherited weight); unsupported paints such as
+  `url(#grad)` fall back to `currentColor`. Supported SVG styling is presentation and
+  inline `style` attributes plus inheritance; `<style>` blocks and CSS class selectors are
+  not resolved (recorded in `docs/decisions.md` E14). The tag-end scanner and attribute
+  parser live once in `MarkdownSvg.kt` (`findTagEnd`, `parseAttributes`) and are used by
+  the Markdown, interactive and SVG parsers. `parseMarkdownInteractive` emits label text
+  before a text field/textarea/button inside `<label>`, remembers a `label for="id"`
+  until its matching radio or text input arrives (radio label, text placeholder), and
+  `AeMarkdownImage` always stores the loaded state locally so eviction from the 32-entry
+  cache cannot leave "Loading image" behind. `desktopTest/AeChatControlTest.kt` covers
+  `messageControlStateKey`, the event-to-button-prompt path and the image cache cap.
+
+- Device-local chat list (#113, #116, 2026-12-21): the main session list is a
+  device-local list of session ids in app storage (survives restarts, not synced; fresh
+  install starts empty, no auto-create). Opening, creating or picking a session via Add
+  Existing adds it automatically; Add Existing adds and opens in one step. Metadata
+  (title, preview, time) is cached for offline display while the server session remains
+  the conversation source of truth. All app deletion is local only (`Remove from list`
+  in the overflow, swipe/confirm delete removes only the local entry); server sessions
+  are never deleted from the app. Add Existing lists all server sessions newest first
+  with title search, title/kind/preview/time rows and 20-per-page loading.
+
+- Phone model picker (#138, 2026-12-22): the chat shows a compact chip above the composer
+  with the current model name; tapping opens an overlay with a search field, up to five
+  recently used models at the top and the remaining enabled models grouped by provider.
+  Model and variant are selectable (default variant when none chosen), the current model
+  and variant are marked, and selecting switches only the current session through the
+  bridge; new sessions keep the server default. Loading and error states are shown, and
+  the chip is disabled while bridge or VPN is unavailable. Phone and desktop share the
+  Compose UI; Android Auto is a separate issue.
+
+- Background activity box (#139, 2026-12-22): while a turn runs the chat shows a light
+  grey box under the newest message with the latest tool's readable label and short
+  input (up to 3 lines, no reasoning or tool output); without a tool it shows a spinner
+  and `Denkt nach…`, and outside a turn (also after the final answer or a failure) it is
+  hidden. Activity comes from the pending turn response and the pending-turn endpoint;
+  history messages keep the latest activity but a pending turn without a tool shows
+  `Denkt nach…` rather than an older tool. Phone and desktop share the Compose box,
+  Android Auto shows a one-line activity row. The bridge `pendingTurn(sessionId)` reads
+  `GET /sessions/<id>/turn` and returns a `PendingTurn(activity)` only while the turn is
+  pending, so a chat opened during a turn started elsewhere shows the box. While a turn
+  runs elsewhere the chat polls `pendingTurn` each second and reloads history when it
+  ends, including a reachable HTTP error such as the bridge's 502 for a failed turn;
+  only transport failures are retried. A rejected HTTP send (409) re-queries
+  `pendingTurn` so the box stays visible. A
+  car conversation reply while a turn runs is rejected by `ChatState.send` and posts a
+  `postReplyFailureNotification` instead of dropping the text.
+
+- Phone session list UI (#140, 2026-12-22): `+ New Session` and `Add Existing` sit side
+  by side as equal-width actions (New Session `primarySoft`/`primary`, Add Existing
+  `secondarySoft`/`secondary`); both disable and gray out when bridge or VPN is offline
+  (`ConnectionStatus.offline`). Add Existing is a paged popup over server sessions newest
+  first (20 per page, prefetch near the end, `HttpBridgeClient`/`Session` carry `updated`
+  and `pages`), with title search, title/kind icon/preview/time rows, loading, empty and
+  error/retry states; picking a row adds it to the local list, closes the popup and opens
+  the chat through `SessionsFlow.addExisting`. Rows support swipe right-to-left to reveal
+  a red `Delete` action that opens the same local-removal confirmation dialog; the
+  overflow `Remove from list` stays for accessibility, and no server DELETE is sent. A
+  session with a Lavish page (non-empty `pages` or cached `page`) shows a page indicator
+  in the list.
+
+- Car Lavish pages (#143, 2026-12-23): the bridge converts Lavish HTML on demand to a
+  conservative six-row `CarPage` model instead of trying to render arbitrary
+  HTML/JS/SVG. Supported blocks are rendered with List/SectionedItem/Pane/Message/
+  Search templates; unsupported blocks produce a short summary plus the phone hint.
+  Car interactions are validate-and-forwarded as Lavish prompts to the agent, and the
+  car refreshes the model after the input screen returns. Text boxes use the host
+  speech-to-text in `SearchTemplate` with the keyboard off by default, reached from a
+  microphone entry row at the bottom of the page.
+
+- Car model picker (#144, 2026-12-23): Android Auto gets the model picker as a
+  `SearchTemplate` list reached from a `Model` row in the chat. The list shows recently
+  used models on top, provider groups below, marks the current model and variant, lists
+  variants as selectable rows (the model row picks the default variant), and uses the
+  host search field for voice filtering; a search submit with exactly one matching
+  model selects it unless it is already current. Switching goes through the shared
+  `ModelPickerFlow` for the current session only and keeps recents in the car's
+  `model-recents.json`, matching the phone picker; no global default change.
+
+- Car Add Existing (#145, 2026-12-23): the Android Auto session list gets an `Add Existing`
+  row (disabled while offline) that opens a `SearchTemplate` over server sessions newest
+  first, using the shared `AddExistingFlow` paging/search. Picking a row adds the session
+  to the same device-local list store as the phone, closes the picker and opens the chat
+  or decision screen; local removal still never deletes server sessions. Rows stay within
+  the host's six-item and text limits, with a search-to-narrow hint when the list is
+  truncated.
+
+- Car read-only chat history (#164, 2026-12-23): the car chat stays a selectable
+  `ConversationItem` list for replying, but tapping the conversation or the `History`
+  row opens a separate read-only `ChatHistoryScreen`/`buildChatHistoryTemplate`
+  list of plain-text Rows (newest messages first, sender via `messageSenderLabel`;
+  Markdown stripped via `markdownToPlainText`). The window size comes from
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` with fallback 6 (cap 100),
+  and never sends more rows than the limit. A top `Load older` row (stable title and row
+  count while loading, disabled during fetch) calls `ChatState.loadOlder()` through the
+  bridge `?before=` cursor and replaces the window with the previous page without
+  duplicates; `Start of session` replaces it when no older page remains, and errors ride
+  as secondary text to keep refresh/template quota stable. `ChatScreen` lifts the car
+  ten-message fetch cap to `CHAT_HISTORY_LIMIT` and uses `FileChatCacheStore`. Back
+  returns history -> chat -> session overview; every template shows `Action.BACK` and
+  the root session list closes the car app via its `OnBackPressedCallback` (PR #154
+  behavior).

@@ -3,12 +3,15 @@ package de.hohlbein.agenteverywhere.shared
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 private const val TURN_POLL_MS = 1_000L
 private const val TURN_POLL_RETRIES = 10
+// The bridge transcribes up to 16 MiB before responding: 9 chunks * 120 s plus the turn.
+private const val AUDIO_READ_TIMEOUT_MS = 19 * 60 * 1_000
 
 class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
@@ -39,17 +42,63 @@ class HttpBridgeClient(
     private fun parseSessions(array: JSONArray): List<Session> =
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
-            val id = item.optString("id")
-            if (id.isEmpty()) {
-                null
-            } else {
-                Session(
-                    id = id,
-                    title = item.optString("title", ""),
-                    messages = parseMessages(item.optJSONArray("messages")),
-                    kind = SessionKind.fromWire(optionalString(item, "kind")),
-                    page = optionalString(item, "page"),
+            if (item.optString("id").isEmpty()) null else parseSession(item, "")
+        }
+
+    private fun parseSession(item: JSONObject, fallbackId: String): Session {
+        val pages = parseSessionPages(item.optJSONArray("pages"))
+        return Session(
+            id = optionalString(item, "id") ?: fallbackId,
+            title = item.optString("title", ""),
+            messages = parseMessages(item.optJSONArray("messages")),
+            kind = SessionKind.fromWire(optionalString(item, "kind")),
+            page = optionalString(item, "page") ?: pages.lastOrNull()?.url,
+            updated = item.optLong("updated", 0L),
+            pages = pages,
+        ).applyMeta(
+            SessionMeta(
+                parentId = optionalString(item, "parent_id"),
+                agent = optionalString(item, "agent"),
+                status = item.optString("status", ""),
+                childrenRunning = item.optInt("children_running", 0),
+                childrenCount = item.optInt("children_count", 0),
+            ),
+        )
+    }
+
+    private fun parseToolCalls(array: JSONArray?): List<SessionToolCall> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                SessionToolCall(
+                    id = item.optString("id", ""),
+                    tool = item.optString("tool", ""),
+                    command = item.optString("command", ""),
+                    status = item.optString("status", ""),
+                    output = item.optString("output", ""),
+                    time = item.optLong("time", 0L),
                 )
+            }
+        }
+
+    private fun parseSessionPages(array: JSONArray?): List<SessionPage> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val url = optionalString(item, "url")
+                if (url.isNullOrBlank()) {
+                    null
+                } else {
+                    SessionPage(
+                        url = url,
+                        title = optionalString(item, "title") ?: "",
+                        updated = item.optLong("updated", 0L),
+                    )
+                }
             }
         }
 
@@ -64,6 +113,8 @@ class HttpBridgeClient(
                     text = item.optString("text"),
                     time = item.optLong("time", 0L),
                     agent = optionalString(item, "agent"),
+                    activity = parseToolActivity(item.optJSONObject("activity")),
+                    page = optionalString(item, "page"),
                 )
             }
         }
@@ -111,14 +162,113 @@ class HttpBridgeClient(
         )
     }
 
+    override fun historyPage(sessionId: String, before: String?, limit: Int): HistoryPage? {
+        val cursor = before?.takeIf { it.isNotBlank() }
+            ?.let { URLEncoder.encode(it, "UTF-8") }
+            .orEmpty()
+        val raw = requestOrNull("GET", "/sessions/$sessionId/history?limit=$limit&before=$cursor")
+            ?: return null
+        val obj = parseObject(raw)
+        // An older bridge ignores `before` and returns only the legacy messages object.
+        if (!obj.has("next") || !obj.has("has_more")) return null
+        val next = optionalString(obj, "next")
+        return HistoryPage(
+            messages = parseMessages(obj.optJSONArray("messages")),
+            next = next,
+            hasMore = next != null && obj.optBoolean("has_more", false),
+        )
+    }
+
+    override fun sessionDetail(sessionId: String): SessionDetail? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId") ?: return null
+        val obj = parseObject(raw)
+        return SessionDetail(
+            session = parseSession(obj, sessionId),
+            toolCalls = parseToolCalls(obj.optJSONArray("tool_calls")),
+        )
+    }
+
+    override fun sessionToolCalls(sessionId: String): List<SessionToolCall>? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/tools") ?: return null
+        return parseToolCalls(parseObject(raw).optJSONArray("tool_calls"))
+    }
+
+    override fun sessionTree(sessionId: String): SessionTree? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/tree") ?: return null
+        val obj = parseObject(raw)
+        val session = obj.optJSONObject("session")?.let { parseSession(it, sessionId) }
+            ?: return null
+        val childrenArray = obj.optJSONArray("children") ?: JSONArray()
+        val children = (0 until childrenArray.length()).mapNotNull { index ->
+            childrenArray.optJSONObject(index)?.let { parseSession(it, "") }
+        }
+        val callsObj = obj.optJSONObject("tool_calls") ?: JSONObject()
+        val toolCalls = callsObj.keys().asSequence().associateWith { key ->
+            parseToolCalls(callsObj.optJSONArray(key))
+        }
+        return SessionTree(
+            session = session,
+            children = children,
+            toolCalls = toolCalls,
+            depthLimit = obj.optInt("depth_limit", 1),
+        )
+    }
+
+    override fun pendingTurn(sessionId: String): PendingTurn? {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/turn") ?: return null
+        val response = parseObject(raw)
+        if (!response.optBoolean("pending", false)) return null
+        return PendingTurn(parseToolActivity(response.optJSONObject("activity")))
+    }
+
     override fun say(sessionId: String, text: String): Reply =
         say(sessionId, text) {}
 
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply {
+    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
+        say(sessionId, text, onPartial) {}
+
+    override fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
         val body = JSONObject().put("text", text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
         val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
-        if (!response.optBoolean("pending", false)) return parseReply(response, text)
+        return finishTurn(sessionId, response, text, onPartial, onActivity)
+    }
+
+    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        sayAudio(sessionId, pcm16Mono16k, {}, {})
+
+    override fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
+        val response = parseObject(
+            requestBytes(
+                "POST",
+                "/sessions/$sessionId/audio",
+                pcm16Mono16k,
+                "audio/l16;rate=16000;channels=1",
+                AUDIO_READ_TIMEOUT_MS,
+            ),
+        )
+        return finishTurn(sessionId, response, "", onPartial, onActivity)
+    }
+
+    /** Same turn-polling contract as /say: 202 pending means poll /turn. */
+    private fun finishTurn(
+        sessionId: String,
+        response: JSONObject,
+        fallbackText: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
+        if (!response.optBoolean("pending", false)) return parseReply(response, fallbackText)
         val turn = response.optString("turn")
         val path = if (turn.isEmpty()) {
             "/sessions/$sessionId/turn"
@@ -126,24 +276,34 @@ class HttpBridgeClient(
             "/sessions/$sessionId/turn?turn=$turn"
         }
         var shown = ""
+        var shownActivity: ToolActivity? = null
         fun update(raw: JSONObject) {
             val partial = raw.optString("partial")
             if (partial != shown) {
                 shown = partial
                 onPartial(partial)
             }
+            val activity = parseToolActivity(raw.optJSONObject("activity"))
+            if (activity != null && activity != shownActivity) {
+                shownActivity = activity
+                onActivity(activity)
+            }
         }
         update(response)
         while (true) {
             Thread.sleep(TURN_POLL_MS)
             val polled = parseObject(pollTurn(path) {
-                // A dropped connection must not leave a stale preview on screen.
+                // A dropped connection must not leave a stale preview or activity on screen.
                 if (shown.isNotEmpty()) {
                     shown = ""
                     onPartial("")
                 }
+                if (shownActivity != null) {
+                    shownActivity = null
+                    onActivity(null)
+                }
             })
-            if (!polled.optBoolean("pending", false)) return parseReply(polled, text)
+            if (!polled.optBoolean("pending", false)) return parseReply(polled, fallbackText)
             update(polled)
         }
     }
@@ -171,10 +331,135 @@ class HttpBridgeClient(
                 role = "user",
                 text = user.optString("text", fallbackText),
                 time = user.optLong("time", 0L),
+                page = optionalString(user, "page"),
             ),
             time = response.optLong("time", 0L),
+            page = optionalString(response, "page"),
         )
     }
+
+    override fun carPage(sessionId: String, url: String?): CarPage? {
+        val query = url?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { "?url=" + URLEncoder.encode(it, "UTF-8") }
+            .orEmpty()
+        return requestOrNull("GET", "/sessions/$sessionId/car-page$query")
+            ?.let(::parseCarPage)
+    }
+
+    override fun interactCarPage(
+        sessionId: String,
+        elementId: String,
+        action: String,
+        value: String?,
+        url: String?,
+    ): CarPage? {
+        val body = JSONObject()
+            .put("element", elementId)
+            .put("action", action)
+        if (value != null) body.put("value", value)
+        if (!url.isNullOrBlank()) body.put("url", url.trim())
+        return requestOrNull("POST", "/sessions/$sessionId/page/interaction", body.toString())
+            ?.let(::parseCarPage)
+    }
+
+    private fun parseCarPage(raw: String): CarPage {
+        val obj = parseObject(raw)
+        val blocksJson = obj.optJSONArray("blocks") ?: JSONArray()
+        val blocks = (0 until blocksJson.length()).mapNotNull { index ->
+            val item = blocksJson.optJSONObject(index) ?: return@mapNotNull null
+            when (item.optString("type")) {
+                "text" -> CarPageBlock.Text(
+                    id = item.optString("id"),
+                    text = item.optString("text"),
+                    heading = item.optInt("heading", 0),
+                )
+                "rows" -> CarPageBlock.Rows(
+                    id = item.optString("id"),
+                    label = item.optString("label"),
+                    items = parseCarPageRows(item.optJSONArray("items")),
+                )
+                "radio" -> CarPageBlock.Radio(
+                    id = item.optString("id"),
+                    label = item.optString("label"),
+                    options = parseCarPageOptions(item.optJSONArray("options")),
+                )
+                "buttons" -> CarPageBlock.Buttons(
+                    id = item.optString("id"),
+                    items = parseCarPageButtons(item.optJSONArray("items")),
+                )
+                "input" -> CarPageBlock.Input(
+                    id = item.optString("id"),
+                    label = item.optString("label"),
+                    value = item.optString("value"),
+                    placeholder = item.optString("placeholder"),
+                    multiline = item.optBoolean("multiline", false),
+                )
+                "image" -> CarPageBlock.Image(
+                    id = item.optString("id"),
+                    url = item.optString("url"),
+                    alt = item.optString("alt"),
+                )
+                else -> null
+            }
+        }
+        return CarPage(
+            url = itemString(obj, "url"),
+            title = itemString(obj, "title"),
+            blocks = blocks,
+            fallback = itemString(obj, "fallback"),
+            phoneHint = itemString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
+        )
+    }
+
+    private fun parseCarPageRows(array: JSONArray?): List<CarPageRow> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                CarPageRow(
+                    id = item.optString("id"),
+                    title = item.optString("title"),
+                    text = item.optString("text"),
+                )
+            }
+        }
+
+    private fun parseCarPageOptions(array: JSONArray?): List<CarPageOption> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optString("id")
+                if (id.isBlank()) return@mapNotNull null
+                CarPageOption(
+                    id = id,
+                    label = item.optString("label"),
+                    text = item.optString("text"),
+                    selected = item.optBoolean("selected", false),
+                )
+            }
+        }
+
+    private fun parseCarPageButtons(array: JSONArray?): List<CarPageButton> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optString("id")
+                if (id.isBlank()) return@mapNotNull null
+                CarPageButton(
+                    id = id,
+                    label = item.optString("label"),
+                    enabled = item.optBoolean("enabled", true),
+                )
+            }
+        }
+
+    private fun itemString(obj: JSONObject, key: String): String =
+        if (obj.isNull(key)) "" else obj.optString(key)
 
     override fun card(sessionId: String): DecisionCard? =
         requestOrNull("GET", "/sessions/$sessionId/card")?.let(::parseCard)
@@ -199,6 +484,58 @@ class HttpBridgeClient(
     override fun setChannel(sessionId: String, channel: String) {
         val body = JSONObject().put("channel", channel).toString()
         request("POST", "/sessions/$sessionId/channel", body)
+    }
+
+    override fun models(): List<ModelInfo> {
+        val array = parseObject(request("GET", "/models")).optJSONArray("models") ?: JSONArray()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.optString("id").trim()
+            val provider = item.optString("providerID").trim()
+            if (id.isEmpty() || provider.isEmpty()) return@mapNotNull null
+            val variantsJson = item.optJSONArray("variants")
+            val variants = buildList {
+                if (variantsJson != null) {
+                    for (variantIndex in 0 until variantsJson.length()) {
+                        val variant = variantsJson.optString(variantIndex).trim()
+                        if (variant.isNotEmpty() && variant !in this) add(variant)
+                    }
+                }
+            }
+            ModelInfo(
+                id = id,
+                providerID = provider,
+                name = item.optString("name").trim().ifEmpty { id },
+                variants = variants,
+                enabled = item.optBoolean("enabled", true),
+            )
+        }
+    }
+
+    override fun sessionModel(sessionId: String): ModelRef? =
+        requestOrNull("GET", "/sessions/$sessionId/model")?.let { parseModelRef(parseObject(it)) }
+
+    override fun switchModel(sessionId: String, model: ModelRef): ModelRef {
+        val ref = JSONObject()
+            .put("id", model.id)
+            .put("providerID", model.providerID)
+        val variant = model.variant?.trim().orEmpty()
+        if (variant.isNotEmpty() && variant != "default") ref.put("variant", variant)
+        val body = JSONObject().put("model", ref).toString()
+        val response = parseObject(request("POST", "/sessions/$sessionId/model", body))
+        return parseModelRef(response)
+            ?: throw BridgeResponseException(200, "bridge response has no model")
+    }
+
+    private fun parseModelRef(obj: JSONObject): ModelRef? {
+        val id = obj.optString("id").trim()
+        val provider = obj.optString("providerID").trim()
+        if (id.isEmpty() || provider.isEmpty()) return null
+        return ModelRef(
+            id = id,
+            providerID = provider,
+            variant = optionalString(obj, "variant"),
+        )
     }
 
     private fun parseCard(raw: String): DecisionCard {
@@ -293,8 +630,55 @@ class HttpBridgeClient(
         }
     }
 
+    private fun requestBytes(
+        method: String,
+        path: String,
+        body: ByteArray,
+        contentType: String,
+        readTimeoutMs: Int = 30_000,
+    ): String {
+        val connection = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+        connection.requestMethod = method
+        connection.connectTimeout = 5_000
+        connection.readTimeout = readTimeoutMs
+        return try {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", contentType)
+            connection.outputStream.use { it.write(body) }
+            val status = connection.responseCode
+            when {
+                status !in 200..299 -> {
+                    val errorBody = runCatching {
+                        connection.errorStream?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull()
+                    throw BridgeResponseException(status, errorMessage(errorBody, status))
+                }
+                else -> connection.inputStream.bufferedReader().use { it.readText() }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     private fun errorMessage(body: String?, status: Int): String {
         val error = runCatching { JSONObject(body.orEmpty()).optString("error") }.getOrNull()
         return if (error.isNullOrEmpty()) "bridge returned HTTP $status" else error
     }
 }
+
+/** Parses only the bridge activity fields; reasoning and tool output are never included. */
+internal fun parseToolActivity(obj: JSONObject?): ToolActivity? {
+    if (obj == null) return null
+    val tool = jsonString(obj, "tool").trim()
+    if (tool.isEmpty()) return null
+    val label = jsonString(obj, "label").trim().ifEmpty { readableToolLabel(tool) }
+    return ToolActivity(
+        tool = tool,
+        label = label,
+        status = jsonString(obj, "status").trim(),
+        input = shortActivityInput(jsonString(obj, "input")),
+    )
+}
+
+internal fun jsonString(obj: JSONObject, key: String): String =
+    if (obj.isNull(key)) "" else obj.optString(key)

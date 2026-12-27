@@ -29,11 +29,15 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
                     text = text,
                     time = time,
                     agent = item.optString("agent").takeIf { it.isNotBlank() },
+                    activity = parseToolActivity(item.optJSONObject("activity")),
+                    page = item.optString("page").takeIf { it.isNotBlank() },
                 )
             }
             ChatCache(
                 hash = if (obj.isNull("hash")) null else obj.optString("hash").takeIf { it.isNotBlank() },
                 messages = messages,
+                olderNext = if (obj.isNull("olderNext")) null else obj.optString("olderNext").takeIf { it.isNotBlank() },
+                olderExhausted = obj.optBoolean("olderExhausted", false),
             )
         }.getOrNull()
     }
@@ -47,11 +51,24 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
                 .put("text", message.text)
                 .put("time", message.time)
             message.agent?.let { item.put("agent", it) }
+            message.page?.let { item.put("page", it) }
+            message.activity?.let { activity ->
+                item.put(
+                    "activity",
+                    JSONObject()
+                        .put("tool", activity.tool)
+                        .put("label", activity.label)
+                        .put("status", activity.status)
+                        .put("input", activity.input),
+                )
+            }
             messages.put(item)
         }
         val body = JSONObject()
             .put("hash", cache.hash ?: JSONObject.NULL)
             .put("messages", messages)
+            .put("olderNext", cache.olderNext ?: JSONObject.NULL)
+            .put("olderExhausted", cache.olderExhausted)
             .toString()
         val target = fileFor(sessionId)
         val temp = Files.createTempFile(directory, target.fileName.toString(), ".tmp")

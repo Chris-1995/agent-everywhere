@@ -25,8 +25,11 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlparse
@@ -69,9 +72,6 @@ _TITLE_STATE: dict[str, dict] = {}
 # preview after a say, decision or delete landed.
 _HISTORY_CACHE_GEN: dict[str, int] = {}
 _HISTORY_CACHE_LOCK = threading.Lock()
-# Bumped when a session's page file is deleted, so an in-flight history fetch
-# cannot write the file back after the delete.
-_PAGE_GEN: dict[str, int] = {}
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
@@ -335,11 +335,149 @@ def _needs_title(session: dict) -> bool:
     return not title or title.lower() in GENERIC_TITLES
 
 
-def list_sessions(limit: int = 20) -> list[dict]:
-    status, data = _api("GET", "/api/session")
-    if status != 200 or not isinstance(data, dict):
+def session_parent_id(session: dict) -> str | None:
+    parent = session.get("parentID") or session.get("parent_id")
+    if isinstance(parent, str) and parent.strip():
+        return parent.strip()
+    return None
+
+
+def session_status(session: dict) -> str:
+    """Failed from the idle outcome; running from time.busy/idle; else done.
+
+    `opencode run --standalone` starts its own server process, so its sessions never
+    appear in the background service's active map. `time.busy` is the last run start
+    and `time.idle` the last idle; busy without a newer idle marks a live run, so the
+    list needs no active-map call.
+    """
+    outcome = session.get("outcome")
+    if isinstance(outcome, str):
+        outcome = outcome.strip().lower()
+        if outcome in ("failed", "interrupted", "error"):
+            return "failed"
+    ts = session.get("time") or {}
+    busy = ts.get("busy")
+    idle = ts.get("idle")
+    if isinstance(busy, (int, float)) and not isinstance(busy, bool) and busy > 0:
+        if (
+            not isinstance(idle, (int, float))
+            or isinstance(idle, bool)
+            or busy > idle
+        ):
+            return "running"
+    return "done"
+
+
+# opencode returns only the newest 50 sessions by default; fetch all pages so
+# children of older runs are still counted and listed in the tree.
+SESSION_FETCH_LIMIT = 2000
+# The phone lists rows, then asks for the same list with previews. Reuse the
+# snapshot from that first request briefly so one refresh pays one list call.
+SESSION_SNAPSHOT_TTL = 3.0
+_SESSION_SNAPSHOT: tuple[float, list[dict]] | None = None
+_SESSION_SNAPSHOT_LOCK = threading.Lock()
+
+
+def _session_snapshot_get() -> list[dict] | None:
+    with _SESSION_SNAPSHOT_LOCK:
+        if _SESSION_SNAPSHOT is None:
+            return None
+        stamped, raw = _SESSION_SNAPSHOT
+        if time.monotonic() - stamped > SESSION_SNAPSHOT_TTL:
+            return None
+        return raw
+
+
+def _session_snapshot_set(raw: list[dict]) -> None:
+    global _SESSION_SNAPSHOT
+    with _SESSION_SNAPSHOT_LOCK:
+        _SESSION_SNAPSHOT = (time.monotonic(), raw)
+
+
+def _session_snapshot_clear() -> None:
+    global _SESSION_SNAPSHOT
+    with _SESSION_SNAPSHOT_LOCK:
+        _SESSION_SNAPSHOT = None
+
+
+def fetch_all_sessions() -> list[dict]:
+    """All opencode sessions, following `cursor.next` when the first page is full."""
+    raw: list[dict] = []
+    seen: set[str] = set()
+    cursor = None
+    for _ in range(50):
+        path = f"/api/session?limit={SESSION_FETCH_LIMIT}"
+        if cursor:
+            path += f"&cursor={quote(str(cursor), safe='')}"
+        status, data = _api("GET", path)
+        if status != 200 or not isinstance(data, dict):
+            break
+        page = data.get("data") or []
+        if not isinstance(page, list):
+            break
+        for s in page:
+            if not isinstance(s, dict):
+                continue
+            sid = s.get("id")
+            if isinstance(sid, str):
+                if sid in seen:
+                    continue
+                seen.add(sid)
+            raw.append(s)
+        if len(page) < SESSION_FETCH_LIMIT:
+            break
+        cur = data.get("cursor")
+        nxt = cur.get("next") if isinstance(cur, dict) else None
+        if not nxt or nxt == cursor:
+            break
+        cursor = nxt
+    return raw
+
+
+def _children_by_parent(raw: list) -> dict[str, list[dict]]:
+    children: dict[str, list[dict]] = {}
+    for s in raw:
+        if not isinstance(s, dict):
+            continue
+        pid = session_parent_id(s)
+        if pid:
+            children.setdefault(pid, []).append(s)
+    return children
+
+
+def _session_item(
+    session: dict,
+    title: str,
+    children_by_parent: dict[str, list[dict]],
+) -> dict:
+    ts = session.get("time") or {}
+    sid = session.get("id") or ""
+    kids = children_by_parent.get(sid, []) if sid else []
+    return {
+        "id": session.get("id"),
+        "title": title,
+        "agent": session.get("agent"),
+        "kind": session_kind(sid, session),
+        "updated": ts.get("updated"),
+        "channel": get_channel(sid).get("channel"),
+        "parent_id": session_parent_id(session),
+        "status": session_status(session),
+        "children_running": sum(
+            1 for kid in kids if session_status(kid) == "running"
+        ),
+        "children_count": len(kids),
+    }
+
+
+def list_sessions(limit: int = 20, reuse_snapshot: bool = False) -> list[dict]:
+    raw = _session_snapshot_get() if reuse_snapshot else None
+    if raw is None:
+        raw = fetch_all_sessions()
+        if not reuse_snapshot:
+            _session_snapshot_set(raw)
+    if not raw:
         return []
-    raw = data.get("data") or []
+    by_parent = _children_by_parent(raw)
     _title_state_prune({
         s.get("id") for s in raw if isinstance(s, dict) and s.get("id")
     })
@@ -360,19 +498,63 @@ def list_sessions(limit: int = 20) -> list[dict]:
         titles = []
     result = []
     for s, title in zip(chosen, titles):
-        ts = s.get("time") or {}
         sid = s.get("id") or ""
         if sid and not _needs_title(s):
             _title_state_forget(sid)
-        result.append({
-            "id": s.get("id"),
-            "title": title,
-            "agent": s.get("agent"),
-            "kind": session_kind(sid, s),
-            "updated": ts.get("updated"),
-            "channel": get_channel(sid).get("channel"),
-        })
+        result.append(_session_item(s, title, by_parent))
     return result
+
+
+TREE_DEPTH_LIMIT = 1
+
+
+def _children_of(sid: str) -> list[dict]:
+    status, data = _api(
+        "GET", f"/api/session?parentID={quote(sid, safe='')}&limit=200")
+    if status != 200 or not isinstance(data, dict):
+        return []
+    items = data.get("data") or []
+    if not isinstance(items, list):
+        return []
+    children = [c for c in items if isinstance(c, dict)]
+    children.sort(
+        key=lambda s: (s.get("time") or {}).get("updated") or 0,
+        reverse=True,
+    )
+    return children
+
+
+def session_tree(parts: list[str]):
+    """Run tree rows: parent and direct children, without blocking on shell calls."""
+    sid = parts[0]
+    status, response = _api("GET", f"/api/session/{sid}")
+    if status != 200 or not isinstance(response, dict):
+        return status, response if isinstance(response, dict) else {
+            "error": "session not found"}
+    session = response.get("data") if isinstance(response.get("data"), dict) else response
+    if not isinstance(session, dict):
+        return 404, {"error": "session not found"}
+    sid = session.get("id") or sid
+    session = {**session, "id": sid}
+    children_raw = _children_of(sid) if TREE_DEPTH_LIMIT >= 1 else []
+    entries = [session] + children_raw
+    with ThreadPoolExecutor(max_workers=min(5, len(entries))) as pool:
+        futures = [
+            pool.submit(session_title, entry.get("id") or "", entry)
+            for entry in entries
+        ]
+        titles = [future.result() for future in futures]
+    parent_item = _session_item(
+        session, titles[0], {sid: children_raw})
+    children = [
+        _session_item(child, title, {})
+        for child, title in zip(children_raw, titles[1:])
+    ]
+    return 200, {
+        "session": parent_item,
+        "children": children,
+        "depth_limit": TREE_DEPTH_LIMIT,
+    }
 
 
 def _history_cache_get(
@@ -416,6 +598,7 @@ def _history_cache_invalidate(sid: str) -> None:
         _HISTORY_CACHE.pop(sid, None)
         _TITLE_CACHE.pop(sid, None)
         _HISTORY_CACHE_GEN[sid] = _HISTORY_CACHE_GEN.get(sid, 0) + 1
+    _session_snapshot_clear()
 
 
 def _history_cache_prune(ids: set[str]) -> None:
@@ -454,7 +637,7 @@ def session_messages(sid: str, updated, limit: int) -> list[dict]:
 
 def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
     """Sessions with derived titles, optionally latest messages, fetched concurrently."""
-    sessions = list_sessions(limit)
+    sessions = list_sessions(limit, reuse_snapshot=history_limit > 0)
     ids = {s["id"] for s in sessions if s.get("id")}
     _history_cache_prune(ids)
     if not sessions:
@@ -689,7 +872,7 @@ def _recent_turns(sid: str, limit: int = 50):
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
-    generation = _page_generation(sid)
+    page_scope = SESSION_PAGES.scope(sid)
     while True:
         status, response = session_history(sid, raw_limit, latest=True)
         if status != 200 or not isinstance(response, dict):
@@ -703,7 +886,7 @@ def _recent_turns(sid: str, limit: int = 50):
             while messages and messages[0].get("role") == "assistant":
                 messages.pop(0)
         if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
-            remember_page_entries(sid, pages_from_messages(messages), generation)
+            page_scope.remember(pages_from_messages(messages))
             return 200, response, messages, not truncated
         raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
 
@@ -742,7 +925,7 @@ def history_page(sid: str, limit: int = 50, before: str | None = None):
     """
     wanted = max(1, limit)
     raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
-    generation = _page_generation(sid)
+    page_scope = SESSION_PAGES.scope(sid)
     cursor = before or None
     raw: list = []
     seen_ids: set[str] = set()
@@ -777,7 +960,7 @@ def history_page(sid: str, limit: int = 50, before: str | None = None):
             cursor = next_cursor
             continue
         break
-    remember_page_entries(sid, pages_from_messages(turns), generation)
+    page_scope.remember(pages_from_messages(turns))
     return 200, {"messages": turns, "next": next_cursor,
                  "has_more": next_cursor is not None}
 
@@ -790,6 +973,8 @@ def _message_time(msg: dict):
     ts = msg.get("time")
     return ts.get("created") if isinstance(ts, dict) else ts
 
+
+# ------------------------------------------------------------ history window
 
 _HASH_MOD = (1 << 61) - 1
 _HASH_BASES = (911382323, 972663749)
@@ -806,12 +991,33 @@ def _history_digest(msg) -> int:
     return int.from_bytes(hashlib.sha256(fingerprint).digest(), "big") % _HASH_MOD
 
 
-class _HistoryHashIndex:
-    """Polynomial prefix hashes over per-message digests: any window is O(1)."""
+def _is_assistant(msg) -> bool:
+    return isinstance(msg, dict) and msg.get("type") == "assistant"
+
+
+def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dict]:
+    messages = chat_turns(raw)
+    # A window cut inside a multi-step answer starts with an incomplete assistant turn.
+    if truncated:
+        while messages and messages[0].get("role") == "assistant":
+            messages.pop(0)
+    if limit <= 0:
+        return []
+    return messages[-limit:]
+
+
+class HistoryWindow:
+    """Raw history window: rolling hash, sliding boundaries and after-hash tail.
+
+    `raw` is oldest first. The canonical window is the latest
+    HISTORY_HASH_LIMIT raw messages; `after` is the hash of an older cached
+    window, which may have slid at most HISTORY_HASH_LOOKBACK messages back.
+    """
 
     def __init__(self, raw: list):
-        self.length = len(raw)
-        digests = [_history_digest(msg) for msg in raw]
+        self.raw = raw if isinstance(raw, list) else []
+        self.length = len(self.raw)
+        digests = [_history_digest(msg) for msg in self.raw]
         self.prefixes = []
         self.powers = []
         for base in _HASH_BASES:
@@ -835,60 +1041,85 @@ class _HistoryHashIndex:
     def window_hash(self, limit: int = HISTORY_HASH_LIMIT) -> str:
         return self.range_hash(max(0, self.length - limit), self.length)
 
+    def find_end(self, after: str, truncated: bool = False) -> int | None:
+        """Index just past the cached window that matches `after`."""
+        max_back = min(self.length - 1, HISTORY_HASH_LOOKBACK)
+        for back in range(1, max_back + 1):
+            end = self.length - back
+            if truncated and end < HISTORY_HASH_LIMIT:
+                break
+            start = max(0, end - HISTORY_HASH_LIMIT)
+            if self.range_hash(start, end) == after:
+                return end
+        return None
 
-def history_hash(raw: list) -> str:
-    return _HistoryHashIndex(raw).range_hash(0, len(raw))
-
-
-def history_window_hash(raw: list) -> str:
-    """Hash of the canonical latest window, shared by /history/hash and ?after."""
-    return _HistoryHashIndex(raw).window_hash()
-
-
-def _find_history_end(raw: list, after: str, truncated: bool,
-                      index: _HistoryHashIndex | None = None) -> int | None:
-    """Index just past the cached history window that matches `after`.
-
-    The canonical window slides once a session has more than HISTORY_HASH_LIMIT
-    raw messages, so the cached hash is matched against windows ending at each
-    newer boundary instead of only as a prefix from the fetched window start.
-    """
-    index = index or _HistoryHashIndex(raw)
-    max_back = min(index.length - 1, HISTORY_HASH_LOOKBACK)
-    for back in range(1, max_back + 1):
-        end = index.length - back
-        if truncated and end < HISTORY_HASH_LIMIT:
-            break
-        start = max(0, end - HISTORY_HASH_LIMIT)
-        if index.range_hash(start, end) == after:
-            return end
-    return None
+    def delta(self, after: str, limit: int, truncated: bool = False) -> dict:
+        """Response document for `/history?after=<hash>`, reset or full tail."""
+        current = self.window_hash()
+        if after and after == current:
+            return {"changed": False, "hash": current, "messages": []}
+        end = self.find_end(after, truncated) if after else None
+        if end is not None:
+            start = end
+            # Keep a joined assistant answer whole when the cached hash ends mid-answer.
+            if (start < self.length and _is_assistant(self.raw[start])
+                    and _is_assistant(self.raw[end - 1])):
+                while start > 0 and _is_assistant(self.raw[start - 1]):
+                    start -= 1
+            # Return the whole tail: cutting it would skip messages between
+            # the cached prefix and the limit while advancing the hash.
+            tail = chat_turns(self.raw[start:]) if limit > 0 else []
+            return {"changed": True, "hash": current, "reset": False, "messages": tail}
+        window = _visible_history(self.raw, limit, truncated=truncated)
+        return {"changed": True, "hash": current, "reset": True, "messages": window}
 
 
 def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
-    generation = _page_generation(sid)
+    page_scope = SESSION_PAGES.scope(sid)
     status, response = session_history(sid, limit, latest=True)
     if status != 200:
         return status, response, None
     raw = response.get("data") if isinstance(response, dict) else []
     raw = raw if isinstance(raw, list) else []
-    remember_page_entries(sid, pages_from_messages(chat_turns(raw)), generation)
+    page_scope.remember(pages_from_messages(chat_turns(raw)))
     return 200, response, raw
 
 
-def _is_assistant(msg) -> bool:
-    return isinstance(msg, dict) and msg.get("type") == "assistant"
+def history_hash_document(sid: str) -> tuple[int, dict]:
+    status, response, raw = history_window(sid)
+    if status != 200:
+        return status, response
+    return 200, {"hash": HistoryWindow(raw).window_hash()}
 
 
-def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dict]:
-    messages = chat_turns(raw)
-    # A window cut inside a multi-step answer starts with an incomplete assistant turn.
-    if truncated:
-        while messages and messages[0].get("role") == "assistant":
-            messages.pop(0)
-    if limit <= 0:
-        return []
-    return messages[-limit:]
+def history_delta(sid: str, after: str, limit: int = 50) -> tuple[int, dict]:
+    fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
+    status, response, raw = history_window(sid, fetch_limit)
+    if status != 200:
+        return status, response
+    document = HistoryWindow(raw).delta(
+        after, limit, truncated=len(raw) >= fetch_limit)
+    return 200, document
+
+
+def _anchored_messages(raw: list, since: int | None = None,
+                       user_id: str | None = None) -> list[dict]:
+    messages = [msg for msg in raw if isinstance(msg, dict)]
+    start = None
+    if user_id:
+        for index, msg in enumerate(messages):
+            if msg.get("id") == user_id:
+                start = index
+                break
+    if start is not None:
+        return messages[start:]
+    if since is not None:
+        return [msg for msg in messages if (_message_time(msg) or 0) >= since]
+    last_user = None
+    for index, msg in enumerate(messages):
+        if msg.get("type") == "user":
+            last_user = index
+    return messages[last_user:] if last_user is not None else []
 
 
 def turn_answer(raw: list, since: int | None = None,
@@ -898,23 +1129,7 @@ def turn_answer(raw: list, since: int | None = None,
     Anchored on the returned user message id when present, otherwise on the start
     time, and never on the whole history.
     """
-    messages = [msg for msg in raw if isinstance(msg, dict)]
-    start = None
-    if user_id:
-        for index, msg in enumerate(messages):
-            if msg.get("id") == user_id:
-                start = index
-                break
-    if start is not None:
-        messages = messages[start:]
-    elif since is not None:
-        messages = [msg for msg in messages if (_message_time(msg) or 0) >= since]
-    else:
-        last_user = None
-        for index, msg in enumerate(messages):
-            if msg.get("type") == "user":
-                last_user = index
-        messages = messages[last_user:] if last_user is not None else []
+    messages = _anchored_messages(raw, since, user_id)
     for msg in messages:
         if msg.get("type") == "idle" and msg.get("outcome") not in (None, "succeeded"):
             err = msg.get("error")
@@ -952,6 +1167,241 @@ def _assistant_text(msg: dict) -> str:
     )
 
 
+_TOOL_LABELS = {
+    "shell": "Shell",
+    "bash": "Shell",
+    "execute": "Execute",
+    "read": "Read",
+    "edit": "Edit",
+    "write": "Write",
+    "patch": "Patch",
+    "apply_patch": "Patch",
+    "grep": "Search",
+    "glob": "Search",
+    "search": "Search",
+    "websearch": "Search",
+    "webfetch": "Fetch",
+    "list": "List",
+    "task": "Task",
+    "skill": "Skill",
+    "todowrite": "Todo",
+    "todoread": "Todo",
+}
+_TOOL_INPUT_KEYS = {
+    "shell": ("command",),
+    "bash": ("command",),
+    "execute": ("code",),
+    "read": ("path", "filePath", "file_path"),
+    "edit": ("path", "filePath", "file_path"),
+    "write": ("path", "filePath", "file_path"),
+    "patch": ("path", "filePath", "file_path"),
+    "apply_patch": ("path", "filePath", "file_path"),
+    "grep": ("query", "pattern"),
+    "glob": ("query", "pattern"),
+    "search": ("query", "pattern"),
+    "websearch": ("query",),
+    "webfetch": ("url",),
+    "list": ("path",),
+    "task": ("description", "prompt"),
+}
+_ACTIVITY_MAX_LINES = 3
+_ACTIVITY_MAX_LINE = 80
+# Fallback string fields that hold tool output or model text, never input.
+_ACTIVITY_OUTPUT_KEYS = {
+    "output", "content", "result", "error", "errors", "reasoning", "text",
+    "stdout", "stderr", "body", "response",
+}
+
+
+def _tool_label(name: str) -> str:
+    label = _TOOL_LABELS.get(name.lower())
+    if label:
+        return label
+    words = name.replace("_", " ").replace("-", " ").strip()
+    return words.title() if words else name
+
+
+def _short_activity_input(value) -> str:
+    if isinstance(value, str):
+        text = value
+    elif isinstance(value, dict):
+        text = ""
+        for key in ("command", "code", "path", "filePath", "file_path",
+                    "query", "pattern", "url", "description", "prompt"):
+            found = value.get(key)
+            if isinstance(found, str) and found.strip():
+                text = found
+                break
+        if not text:
+            for key, found in value.items():
+                if (isinstance(key, str)
+                        and key.lower() not in _ACTIVITY_OUTPUT_KEYS
+                        and isinstance(found, str) and found.strip()):
+                    text = found
+                    break
+    else:
+        return ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    raw_lines = text.split("\n")
+    lines = []
+    for line in raw_lines[:_ACTIVITY_MAX_LINES]:
+        line = line.rstrip()
+        if len(line) > _ACTIVITY_MAX_LINE:
+            line = line[:_ACTIVITY_MAX_LINE - 1].rstrip() + "…"
+        lines.append(line)
+    if len(raw_lines) > _ACTIVITY_MAX_LINES and lines:
+        last = lines[-1]
+        lines[-1] = (last[:_ACTIVITY_MAX_LINE - 1].rstrip() + "…"
+                     if len(last) >= _ACTIVITY_MAX_LINE else last + "…")
+    return "\n".join(lines)
+
+
+def _activity_from_part(part) -> dict | None:
+    if not isinstance(part, dict) or part.get("type") != "tool":
+        return None
+    name = part.get("name")
+    state = part.get("state")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    if not isinstance(state, dict):
+        return None
+    status = state.get("status")
+    if not isinstance(status, str) or not status.strip():
+        return None
+    name = name.strip()
+    value = state.get("input")
+    keys = _TOOL_INPUT_KEYS.get(name.lower(), ())
+    if isinstance(value, dict) and keys:
+        choice = None
+        for key in keys:
+            found = value.get(key)
+            if isinstance(found, str) and found.strip():
+                choice = found
+                break
+        if choice is not None:
+            value = choice
+    return {
+        "tool": name,
+        "label": _tool_label(name),
+        "status": status.strip(),
+        "input": _short_activity_input(value),
+    }
+
+
+def _last_activity(content) -> dict | None:
+    activity = None
+    if isinstance(content, list):
+        for part in content:
+            found = _activity_from_part(part)
+            if found is not None:
+                activity = found
+    return activity
+
+
+def turn_activity(raw: list, since: int | None = None,
+                  user_id: str | None = None) -> dict | None:
+    activity = None
+    for msg in _anchored_messages(raw, since, user_id):
+        if msg.get("type") != "assistant":
+            continue
+        found = _last_activity(msg.get("content"))
+        if found is not None:
+            activity = found
+    return activity
+
+
+SHELL_LONG_RUNNING_MS = 5_000
+
+
+def _tool_call_output(state: dict) -> str:
+    for key in ("output", "stdout"):
+        value = state.get(key)
+        if isinstance(value, str) and value:
+            return value
+    content = state.get("content")
+    if isinstance(content, list):
+        texts = [
+            item.get("text") for item in content
+            if isinstance(item, dict) and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
+        ]
+        if texts:
+            return "\n".join(texts)
+    error = state.get("error")
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        return error["message"]
+    if isinstance(error, str):
+        return error
+    return ""
+
+
+def session_tool_calls(sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
+    """Long-running or still running shell calls from the history, oldest first."""
+    status, response = session_history(sid, limit=limit, latest=True)
+    if status != 200 or not isinstance(response, dict):
+        return []
+    raw = response.get("data")
+    raw = raw if isinstance(raw, list) else []
+    calls: list[dict] = []
+    for msg in raw:
+        if not isinstance(msg, dict) or msg.get("type") != "assistant":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        turn_time = _message_time(msg)
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "tool":
+                continue
+            name = part.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if name.strip().lower() not in ("shell", "bash"):
+                continue
+            state = part.get("state")
+            if not isinstance(state, dict):
+                continue
+            status_name = state.get("status")
+            if not isinstance(status_name, str) or not status_name.strip():
+                continue
+            status_name = status_name.strip()
+            part_time = part.get("time") if isinstance(part.get("time"), dict) else {}
+            ran = part_time.get("ran")
+            completed = part_time.get("completed")
+            active = status_name.lower() in ("running", "streaming")
+            long_running = (
+                isinstance(ran, (int, float)) and isinstance(completed, (int, float))
+                and completed - ran >= SHELL_LONG_RUNNING_MS
+            )
+            if not active and not long_running:
+                continue
+            inp = state.get("input")
+            command = ""
+            if isinstance(inp, dict):
+                raw_cmd = inp.get("command")
+                if isinstance(raw_cmd, str):
+                    command = raw_cmd
+            elif isinstance(inp, str):
+                command = inp
+            call_id = part.get("id")
+            if not isinstance(call_id, str) or not call_id.strip():
+                call_id = part.get("callID")
+            if not isinstance(call_id, str):
+                call_id = ""
+            created = part_time.get("created")
+            calls.append({
+                "id": call_id,
+                "tool": name.strip().lower(),
+                "command": command,
+                "status": status_name,
+                "output": _tool_call_output(state),
+                "time": created if isinstance(created, (int, float)) else turn_time,
+            })
+    return calls
+
+
 def chat_turns(raw: list) -> list[dict]:
     """User and assistant turns oldest first: role, text, time, assistant agent.
 
@@ -960,12 +1410,14 @@ def chat_turns(raw: list) -> list[dict]:
     """
     turns = []
     previous_assistant = False
+    pending_activity = None
     for msg in raw:
         if not isinstance(msg, dict):
             continue
         kind = msg.get("type")
         if kind == "user":
             previous_assistant = False
+            pending_activity = None
             text = msg.get("text")
             if text is None:
                 text = (msg.get("payload") or {}).get("text") or ""
@@ -980,6 +1432,9 @@ def chat_turns(raw: list) -> list[dict]:
                 turn["page"] = page
             turns.append(turn)
         elif kind == "assistant":
+            activity = _last_activity(msg.get("content"))
+            if activity is not None:
+                pending_activity = activity
             text = _assistant_text(msg)
             turn_time = _message_time(msg)
             agent = msg.get("agent")
@@ -991,6 +1446,8 @@ def chat_turns(raw: list) -> list[dict]:
                     turns[-1]["time"] = turn_time
                 if agent:
                     turns[-1]["agent"] = agent
+                if pending_activity is not None:
+                    turns[-1]["activity"] = pending_activity
                 page = message_page(turns[-1]["text"])
                 if page:
                     turns[-1]["page"] = page
@@ -998,6 +1455,8 @@ def chat_turns(raw: list) -> list[dict]:
                 turn = {"role": "assistant", "text": text, "time": turn_time}
                 if agent:
                     turn["agent"] = agent
+                if pending_activity is not None:
+                    turn["activity"] = pending_activity
                 page = message_page(text)
                 if page:
                     turn["page"] = page
@@ -1005,6 +1464,7 @@ def chat_turns(raw: list) -> list[dict]:
             previous_assistant = True
         else:
             previous_assistant = False
+            pending_activity = None
     return turns
 
 
@@ -1053,19 +1513,6 @@ def _page_path(sid: str) -> Path:
     return PAGES / f"{_safe_sid(sid)}.json"
 
 
-def get_pages(sid: str) -> list[dict]:
-    path = _page_path(sid)
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(data, list):
-        return []
-    return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
-
-
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -1110,58 +1557,115 @@ def _merge_pages(stored, entries) -> list[dict]:
     ]
 
 
-def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
-    url = url.strip()
-    with _session_lock(sid, "page"):
-        pages = get_pages(sid)
-        existing = next((p for p in pages if p.get("url") == url), None)
-        if title is None:
-            title = existing.get("title", "") if existing else ""
-        pages = [p for p in pages if p.get("url") != url]
-        entry = {"url": url, "title": title, "updated": _now_ms()}
-        pages.append(entry)
-        _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
-    return entry, pages
+class _PageScope:
+    def __init__(self, pages: "SessionPages", sid: str, generation: int):
+        self._pages = pages
+        self._sid = sid
+        self._generation = generation
+
+    def remember(self, entries) -> None:
+        self._pages._remember(self._sid, entries, self._generation)
+
+    def remember_urls(self, urls: list[str], timestamp=None) -> None:
+        if not urls:
+            return
+        updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
+        self.remember([{"url": url, "updated": updated} for url in urls])
 
 
-def _page_generation(sid: str) -> int:
-    with _HISTORY_CACHE_LOCK:
-        return _PAGE_GEN.get(sid, 0)
+class SessionPages:
+    """Owns page files, the delete generation and the page lock.
 
+    Callers capture a scope before a long operation and remember through it;
+    a delete invalidates scopes so an in-flight operation cannot recreate the
+    file after the session is gone.
+    """
 
-def _delete_pages(sid: str) -> None:
-    """Remove a session's page file and invalidate in-flight history writes."""
-    with _session_lock(sid, "page"):
-        with _HISTORY_CACHE_LOCK:
-            _PAGE_GEN[sid] = _PAGE_GEN.get(sid, 0) + 1
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._generations: dict[str, int] = {}
+
+    def _generation(self, sid: str) -> int:
+        with self._lock:
+            return self._generations.get(sid, 0)
+
+    def scope(self, sid: str) -> _PageScope:
+        return _PageScope(self, sid, self._generation(sid))
+
+    def pages(self, sid: str) -> list[dict]:
+        with _session_lock(sid, "page"):
+            return self._read(sid)
+
+    def _read(self, sid: str) -> list[dict]:
+        path = _page_path(sid)
+        if not path.exists():
+            return []
         try:
-            _page_path(sid).unlink(missing_ok=True)
-        except OSError:
-            pass
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
 
-
-def remember_page_entries(sid: str, entries, generation: int | None = None) -> None:
-    """Keep Lavish URLs found in messages without overwriting stored titles."""
-    if not entries:
-        return
-    with _session_lock(sid, "page"):
-        if generation is not None:
-            with _HISTORY_CACHE_LOCK:
-                if _PAGE_GEN.get(sid, 0) != generation:
-                    return
-        stored = get_pages(sid)
-        pages = _merge_pages(stored, entries)
-        if pages != stored:
+    def add(self, sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
+        url = url.strip()
+        with _session_lock(sid, "page"):
+            pages = self._read(sid)
+            existing = next((p for p in pages if p.get("url") == url), None)
+            if title is None:
+                title = existing.get("title", "") if existing else ""
+            pages = [p for p in pages if p.get("url") != url]
+            entry = {"url": url, "title": title, "updated": _now_ms()}
+            pages.append(entry)
             _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+        return entry, pages
+
+    def remember(self, sid: str, entries) -> None:
+        """Remember entries now; in-flight callers should capture scope() first."""
+        self.scope(sid).remember(entries)
+
+    def delete(self, sid: str) -> None:
+        """Remove a session's page file and invalidate in-flight scopes."""
+        with _session_lock(sid, "page"):
+            with self._lock:
+                self._generations[sid] = self._generations.get(sid, 0) + 1
+            try:
+                _page_path(sid).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _remember(self, sid: str, entries, generation: int) -> None:
+        if not entries:
+            return
+        with _session_lock(sid, "page"):
+            with self._lock:
+                if self._generations.get(sid, 0) != generation:
+                    return
+            stored = self._read(sid)
+            pages = _merge_pages(stored, entries)
+            if pages != stored:
+                _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
 
 
-def remember_pages(sid: str, urls: list[str], timestamp=None,
-                   generation: int | None = None) -> None:
-    if not urls:
-        return
-    updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
-    remember_page_entries(sid, [{"url": url, "updated": updated} for url in urls],
-                          generation)
+SESSION_PAGES = SessionPages()
+
+
+def get_pages(sid: str) -> list[dict]:
+    return SESSION_PAGES.pages(sid)
+
+
+def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
+    return SESSION_PAGES.add(sid, url, title)
+
+
+def remember_page_entries(sid: str, entries) -> None:
+    """Keep Lavish URLs found in messages without overwriting stored titles."""
+    SESSION_PAGES.scope(sid).remember(entries)
+
+
+def remember_pages(sid: str, urls: list[str], timestamp=None) -> None:
+    SESSION_PAGES.scope(sid).remember_urls(urls, timestamp)
 
 
 def pages_from_messages(messages) -> list[dict]:
@@ -1195,6 +1699,965 @@ def _cached_session_messages(sid: str, updated=None):
         return None
     return cached[1]
 
+
+# ------------------------------------------------------------ car pages
+
+# Limits mirror the Android Auto templates: ListTemplate defaults to six rows
+# on the host, so a page keeps at most five rows and short row texts while
+# driving. Supported blocks stay conservative; everything else is summarized
+# with a phone hint instead of trying to render arbitrary HTML/CSS/JS.
+CAR_PAGE_MAX_ROWS = 5
+CAR_PAGE_MAX_OPTIONS = 4
+CAR_PAGE_TITLE_MAX = 64
+CAR_PAGE_TEXT_MAX = 240
+CAR_PAGE_ROW_TITLE_MAX = 80
+CAR_PAGE_ROW_TEXT_MAX = 120
+CAR_PAGE_BUTTON_MAX = 40
+CAR_PAGE_PHONE_HINT = "Full page on the phone"
+CAR_PAGE_HTML_LIMIT = 1_000_000
+LAVISH_HTTP_TIMEOUT = 4.0
+
+_HTML_VOID = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+    "meta", "param", "source", "track", "wbr",
+}
+_HTML_SKIP = {"head", "script", "style", "noscript", "template"}
+_HTML_UNSUPPORTED = {
+    "table", "svg", "canvas", "video", "audio", "iframe", "object", "embed",
+    "select", "dialog", "pre",
+}
+_HTML_CONTROL = {"input", "textarea", "button", "select"}
+_HTML_HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
+_HTML_BLOCK = {
+    "address", "article", "aside", "body", "dd", "details", "div", "dl", "dt",
+    "fieldset", "figcaption", "figure", "footer", "form", "header", "hgroup",
+    "html", "li", "main", "nav", "ol", "p", "section", "summary", "ul",
+}
+_HTML_INPUT_TYPES = {
+    "text", "search", "email", "tel", "url", "number", "password", "textarea",
+}
+_HTML_PAGE_TAGS = {
+    "a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "data", "del", "dfn",
+    "em", "i", "ins", "kbd", "mark", "q", "s", "samp", "small", "span",
+    "strong", "sub", "sup", "time", "u", "var", "wbr",
+}
+
+
+class _HtmlNode:
+    __slots__ = ("tag", "attrs", "children", "parent")
+
+    def __init__(self, tag: str, attrs=None, parent=None):
+        self.tag = tag
+        self.attrs = attrs or {}
+        self.children: list = []
+        self.parent = parent
+
+
+class _HtmlTree(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = _HtmlNode("document")
+        self.stack = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        attr_map = {}
+        for name, value in attrs:
+            name = (name or "").lower()
+            if name and name not in attr_map:
+                attr_map[name] = value if value is not None else ""
+        node = _HtmlNode(tag, attr_map, self.stack[-1])
+        self.stack[-1].children.append(node)
+        if tag not in _HTML_VOID:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        tag = tag.lower()
+        attr_map = {}
+        for name, value in attrs:
+            name = (name or "").lower()
+            if name and name not in attr_map:
+                attr_map[name] = value if value is not None else ""
+        node = _HtmlNode(tag, attr_map, self.stack[-1])
+        self.stack[-1].children.append(node)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                return
+
+    def handle_data(self, data):
+        if data:
+            self.stack[-1].children.append(data)
+
+
+def _clean_text(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _short_text(value, limit: int) -> str:
+    text = _clean_text(value)
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _iter_nodes(node):
+    for child in node.children:
+        if isinstance(child, _HtmlNode):
+            yield child
+            yield from _iter_nodes(child)
+
+
+def _raw_text(node) -> str:
+    parts: list[str] = []
+
+    def walk(current):
+        if isinstance(current, str):
+            parts.append(current)
+            return
+        if current.tag in _HTML_SKIP:
+            return
+        for child in current.children:
+            walk(child)
+
+    walk(node)
+    return _clean_text(" ".join(parts))
+
+
+def _label_text(node) -> str:
+    parts: list[str] = []
+
+    def walk(current, root=False):
+        if isinstance(current, str):
+            parts.append(current)
+            return
+        if not root and (current.tag in _HTML_SKIP or current.tag in _HTML_CONTROL):
+            return
+        for child in current.children:
+            walk(child)
+
+    walk(node, root=True)
+    return _clean_text(" ".join(parts))
+
+
+def _contains_control(node) -> bool:
+    if not isinstance(node, _HtmlNode):
+        return False
+    if node.tag in ("input", "textarea", "button", "select"):
+        return True
+    return any(_contains_control(child) for child in node.children
+               if isinstance(child, _HtmlNode))
+
+
+def _find_ancestor(node, tag: str):
+    current = node.parent
+    while current is not None:
+        if current.tag == tag:
+            return current
+        current = current.parent
+    return None
+
+
+def _label_for_node(node, label_for: dict[str, str]) -> str:
+    ancestor = _find_ancestor(node, "label")
+    if ancestor is not None:
+        text = _label_text(ancestor)
+        if text:
+            return text
+    node_id = _clean_text(node.attrs.get("id", ""))
+    if node_id and node_id in label_for:
+        return label_for[node_id]
+    for key in ("aria-label", "title", "placeholder"):
+        text = _clean_text(node.attrs.get(key, ""))
+        if text:
+            return text
+    return ""
+
+
+def _legend_for(node) -> str:
+    ancestor = _find_ancestor(node, "fieldset")
+    if ancestor is None:
+        return ""
+    for child in ancestor.children:
+        if isinstance(child, _HtmlNode) and child.tag == "legend":
+            return _short_text(_label_text(child), CAR_PAGE_TITLE_MAX)
+    return ""
+
+
+def _first_heading(node) -> str:
+    if not isinstance(node, _HtmlNode):
+        return ""
+    if node.tag in _HTML_HEADINGS:
+        text = _short_text(_raw_text(node), CAR_PAGE_TITLE_MAX)
+        if text:
+            return text
+    for child in node.children:
+        if isinstance(child, _HtmlNode):
+            text = _first_heading(child)
+            if text:
+                return text
+    return ""
+
+
+def _last_heading(node) -> str:
+    if not isinstance(node, _HtmlNode):
+        return ""
+    for child in reversed(node.children):
+        if isinstance(child, _HtmlNode):
+            text = _last_heading(child)
+            if text:
+                return text
+    if node.tag in _HTML_HEADINGS:
+        return _short_text(_raw_text(node), CAR_PAGE_TITLE_MAX)
+    return ""
+
+
+def _preceding_heading(node) -> str:
+    current = node
+    while isinstance(current, _HtmlNode) and current.parent is not None:
+        parent = current.parent
+        try:
+            index = parent.children.index(current)
+        except ValueError:
+            index = 0
+        for sibling in reversed(parent.children[:index]):
+            if isinstance(sibling, _HtmlNode):
+                text = _last_heading(sibling)
+                if text:
+                    return text
+        current = parent
+    return ""
+
+
+def _control_context(node) -> str:
+    """Question/fieldset context for a repeated control such as a note field."""
+    form = _find_ancestor(node, "form")
+    legend = _legend_for(node)
+    heading = ""
+    if form is not None:
+        heading = _first_heading(form)
+        if not heading:
+            heading = _short_text(
+                form.attrs.get("aria-label", "") or form.attrs.get("title", ""),
+                CAR_PAGE_TITLE_MAX,
+            )
+    if not heading and not legend:
+        heading = _preceding_heading(form if form is not None else node)
+    if not heading and not legend and form is not None:
+        heading = _short_text(
+            form.attrs.get("data-lavish-question", ""), CAR_PAGE_TITLE_MAX)
+    parts: list[str] = []
+    for part in (heading, legend):
+        if part and part not in parts:
+            parts.append(part)
+    return _short_text(" · ".join(parts), CAR_PAGE_TITLE_MAX)
+
+
+def _css_attr(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _css_id(value: str) -> str:
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", value):
+        return f"#{value}"
+    return f'[id="{_css_attr(value)}"]'
+
+
+def _attr_selector(node) -> str:
+    parts = [node.tag]
+    for key in ("name", "type", "value"):
+        value = node.attrs.get(key, "")
+        value = value.strip() if isinstance(value, str) else ""
+        if value:
+            parts.append(f'[{key}="{_css_attr(value)}"]')
+    return "".join(parts)
+
+
+def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
+    """Conservative Lavish HTML -> CarPage model for Android Auto templates."""
+    raw_html = html if isinstance(html, str) else ""
+    parser = _HtmlTree()
+    try:
+        parser.feed(raw_html[: CAR_PAGE_HTML_LIMIT + 1])
+        parser.close()
+    except Exception:
+        # A malformed Lavish artifact still yields whatever parsed before the error.
+        pass
+    root = parser.root
+
+    document_title = ""
+    for node in _iter_nodes(root):
+        if node.tag == "title":
+            document_title = _short_text(_raw_text(node), CAR_PAGE_TITLE_MAX)
+            break
+
+    id_counts: dict[str, int] = {}
+    question_counts: dict[str, int] = {}
+    for node in _iter_nodes(root):
+        node_id = node.attrs.get("id", "").strip()
+        if node_id:
+            id_counts[node_id] = id_counts.get(node_id, 0) + 1
+        if node.tag == "form":
+            question = node.attrs.get("data-lavish-question", "").strip()
+            if question:
+                question_counts[question] = question_counts.get(question, 0) + 1
+
+    def selector_for(node) -> str:
+        """A CSS selector only when it identifies this one element in the artifact."""
+        node_id = node.attrs.get("id", "").strip()
+        if node_id and id_counts.get(node_id) == 1:
+            return _css_id(node_id)
+        form = _find_ancestor(node, "form")
+        prefix = ""
+        scope = root
+        if form is not None:
+            form_id = form.attrs.get("id", "").strip()
+            question = form.attrs.get("data-lavish-question", "").strip()
+            if form_id and id_counts.get(form_id) == 1:
+                prefix = f"form{_css_id(form_id)}"
+                scope = form
+            elif question and question_counts.get(question) == 1:
+                prefix = f'form[data-lavish-question="{_css_attr(question)}"]'
+                scope = form
+        keys = []
+        for key in ("name", "type", "value"):
+            value = node.attrs.get(key, "")
+            value = value.strip() if isinstance(value, str) else ""
+            if value:
+                keys.append((key, value))
+        matches = 0
+        for candidate in _iter_nodes(scope):
+            if candidate.tag != node.tag:
+                continue
+            if all(candidate.attrs.get(key, "").strip() == value
+                   for key, value in keys):
+                matches += 1
+        if matches != 1:
+            return ""
+        child = _attr_selector(node)
+        return f"{prefix} {child}" if prefix else child
+
+    label_for: dict[str, str] = {}
+    for node in _iter_nodes(root):
+        if node.tag != "label":
+            continue
+        target = _clean_text(node.attrs.get("for", ""))
+        if target and target not in label_for:
+            label_for[target] = _label_text(node)
+
+    first_heading = ""
+    for node in _iter_nodes(root):
+        if node.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            first_heading = _short_text(_raw_text(node), CAR_PAGE_TITLE_MAX)
+            if first_heading:
+                break
+
+    blocks: list[dict] = []
+    unsupported: list[str] = []
+    radio_blocks: dict[str, dict] = {}
+    counters = {"text": 0, "rows": 0, "radio": 0, "buttons": 0, "input": 0, "image": 0}
+    text_buffer: list[str] = []
+    used_ids: set[str] = set()
+
+    def unique_id(preferred: str, prefix: str) -> str:
+        base = re.sub(r"[^A-Za-z0-9_-]+", "-", preferred.strip()).strip("-")
+        if not base:
+            counters[prefix] = counters.get(prefix, 0) + 1
+            base = f"{prefix}-{counters[prefix]}"
+        candidate = base
+        suffix = 2
+        while candidate in used_ids:
+            candidate = f"{base}-{suffix}"
+            suffix += 1
+        used_ids.add(candidate)
+        return candidate
+
+    def note_unsupported(tag: str):
+        if tag not in unsupported:
+            unsupported.append(tag)
+
+    def flush_text():
+        if not text_buffer:
+            return
+        raw = _clean_text(" ".join(text_buffer))
+        text_buffer.clear()
+        if not raw:
+            return
+        if len(raw) > CAR_PAGE_TEXT_MAX:
+            note_unsupported("more text")
+        blocks.append({
+            "type": "text",
+            "id": unique_id("", "text"),
+            "text": _short_text(raw, CAR_PAGE_TEXT_MAX),
+        })
+
+    def add_buttons(label: str, element_id: str, enabled: bool = True,
+                    context: str = "", selector: str = ""):
+        label = _short_text(label, CAR_PAGE_BUTTON_MAX) or "Button"
+        button = {"id": element_id, "label": label, "enabled": bool(enabled)}
+        if context:
+            button["context"] = context
+        if selector:
+            button["selector"] = selector
+        if blocks and blocks[-1].get("type") == "buttons":
+            buttons = blocks[-1]["items"]
+            if len(buttons) < CAR_PAGE_MAX_OPTIONS:
+                buttons.append(button)
+            else:
+                note_unsupported("more buttons")
+            return
+        blocks.append({"type": "buttons", "items": [button]})
+
+    group_ids: dict[str, str] = {}
+
+    def add_radio(node):
+        name = _clean_text(node.attrs.get("name", "")) or "choice"
+        value = _clean_text(node.attrs.get("value", "")) or name
+        if name not in group_ids:
+            group_ids[name] = unique_id(name, "radio")
+        group_id = group_ids[name]
+        context = _control_context(node)
+        legend = _legend_for(node)
+        label = _label_for_node(node, label_for) or legend or value
+        if group_id not in radio_blocks:
+            group = {
+                "type": "radio",
+                "id": group_id,
+                "label": _short_text(legend or context or name, CAR_PAGE_TITLE_MAX),
+                "options": [],
+            }
+            if context:
+                group["context"] = context
+            radio_blocks[group_id] = group
+            blocks.append(group)
+        options = radio_blocks[group_id]["options"]
+        option_id = value
+        if any(option["id"] == option_id for option in options):
+            option_id = unique_id(f"{group_id}-{value}", "option")
+        if len(options) < CAR_PAGE_MAX_OPTIONS:
+            option = {
+                "id": option_id,
+                "label": _short_text(label, CAR_PAGE_TITLE_MAX),
+                "selected": "checked" in node.attrs,
+            }
+            selector = selector_for(node)
+            if selector:
+                option["selector"] = selector
+            options.append(option)
+        else:
+            note_unsupported("more radio options")
+
+    def add_text_input(node):
+        tag = node.tag
+        kind = "textarea" if tag == "textarea" else _clean_text(
+            node.attrs.get("type", "text") or "text").lower()
+        if tag == "input" and kind not in _HTML_INPUT_TYPES:
+            if kind not in ("checkbox", "radio", "submit", "button", "reset", "image"):
+                unsupported.append(f"input:{kind}")
+            return
+        preferred = _clean_text(node.attrs.get("id", "")) or _clean_text(
+            node.attrs.get("name", ""))
+        element_id = unique_id(preferred, "input")
+        label = _label_for_node(node, label_for) or preferred or element_id
+        if tag == "textarea":
+            value = _raw_text(node)
+        else:
+            value = _clean_text(node.attrs.get("value", ""))
+        context = _control_context(node)
+        selector = selector_for(node)
+        counters["input"] += 1
+        block = {
+            "type": "input",
+            "id": element_id,
+            "label": _short_text(label, CAR_PAGE_TITLE_MAX),
+            "value": value,
+            "placeholder": _short_text(node.attrs.get("placeholder", ""), CAR_PAGE_TITLE_MAX),
+            "multiline": tag == "textarea",
+        }
+        if context:
+            block["context"] = context
+        if selector:
+            block["selector"] = selector
+        blocks.append(block)
+
+    def add_button(node):
+        tag = node.tag
+        if tag == "input":
+            button_type = _clean_text(node.attrs.get("type", "")).lower()
+            if button_type not in ("submit", "button", "reset", "image"):
+                return
+            label = (_clean_text(node.attrs.get("value", ""))
+                     or _clean_text(node.attrs.get("aria-label", ""))
+                     or _clean_text(node.attrs.get("title", ""))
+                     or "Button")
+        else:
+            label = (_label_text(node)
+                     or _clean_text(node.attrs.get("aria-label", ""))
+                     or _clean_text(node.attrs.get("title", ""))
+                     or "Button")
+        preferred = _clean_text(node.attrs.get("id", ""))
+        element_id = unique_id(preferred, "button")
+        add_buttons(label, element_id, "disabled" not in node.attrs,
+                    _control_context(node), selector_for(node))
+
+    def walk(node):
+        if isinstance(node, str):
+            text_buffer.append(node)
+            return
+        tag = node.tag
+        if tag in ("document", "html", "body", "main"):
+            for child in node.children:
+                walk(child)
+            return
+        if tag in _HTML_SKIP:
+            return
+        if tag in _HTML_HEADINGS:
+            flush_text()
+            raw = _raw_text(node)
+            short = _short_text(raw, CAR_PAGE_TEXT_MAX)
+            if short:
+                if len(raw) > CAR_PAGE_TEXT_MAX:
+                    note_unsupported("more text")
+                blocks.append({
+                    "type": "text",
+                    "id": unique_id("", "text"),
+                    "text": short,
+                    "heading": _HTML_HEADINGS[tag],
+                })
+            return
+        if tag == "label" and _contains_control(node):
+            controls = [child for child in node.children
+                        if isinstance(child, _HtmlNode) and child.tag in _HTML_CONTROL]
+            if not controls:
+                controls = list(_iter_nodes(node))
+                controls = [child for child in controls if child.tag in _HTML_CONTROL]
+            for child in controls:
+                handle_control(child, label_override=_label_text(node))
+            return
+        if tag == "label" and _clean_text(node.attrs.get("for", "")):
+            # A label for a separate input only names that input; its text is
+            # not a paragraph of its own.
+            return
+        if tag in _HTML_CONTROL:
+            handle_control(node)
+            return
+        if tag in ("ul", "ol"):
+            flush_text()
+            items = []
+            for child in node.children:
+                if not isinstance(child, _HtmlNode) or child.tag != "li":
+                    continue
+                text = _short_text(_label_text(child), CAR_PAGE_ROW_TEXT_MAX)
+                if not text:
+                    text = _short_text(_clean_text(child.attrs.get("value", "")),
+                                       CAR_PAGE_ROW_TEXT_MAX)
+                if text:
+                    counters["rows"] += 1
+                    items.append({
+                        "id": unique_id(_clean_text(child.attrs.get("id", "")), "row"),
+                        "title": _short_text(text, CAR_PAGE_ROW_TITLE_MAX),
+                    })
+                # Nested interactive content still becomes supported blocks.
+                for nested in _iter_nodes(child):
+                    if nested.tag in _HTML_CONTROL or nested.tag in _HTML_UNSUPPORTED:
+                        walk(nested)
+            if items:
+                counters["rows"] += 1
+                if len(items) > CAR_PAGE_MAX_ROWS:
+                    note_unsupported("more list items")
+                blocks.append({
+                    "type": "rows",
+                    "id": f"rows-{counters['rows']}",
+                    "label": "",
+                    "items": items[:CAR_PAGE_MAX_ROWS],
+                })
+            return
+        if tag in _HTML_UNSUPPORTED:
+            flush_text()
+            note_unsupported(tag)
+            return
+        if tag == "img":
+            flush_text()
+            src = _clean_text(node.attrs.get("src", "") or node.attrs.get("data-src", ""))
+            alt = _short_text(node.attrs.get("alt", ""), CAR_PAGE_ROW_TITLE_MAX)
+            if src and (src.startswith("http://") or src.startswith("https://")):
+                counters["image"] += 1
+                blocks.append({
+                    "type": "image",
+                    "id": unique_id(_clean_text(node.attrs.get("id", "")), "image"),
+                    "url": src,
+                    "alt": alt or "Image",
+                })
+            else:
+                note_unsupported("img")
+            return
+        if tag in _HTML_BLOCK:
+            flush_text()
+            for child in node.children:
+                walk(child)
+            flush_text()
+            return
+        # Inline wrappers: buffer their text but still traverse nested controls.
+        for child in node.children:
+            walk(child)
+
+    def handle_control(node, label_override: str | None = None):
+        tag = node.tag
+        if tag == "input":
+            kind = _clean_text(node.attrs.get("type", "text") or "text").lower()
+            if kind == "radio":
+                flush_text()
+                add_radio(node)
+                return
+            if kind == "checkbox":
+                flush_text()
+                note_unsupported("checkbox")
+                return
+            if kind in ("submit", "button", "reset", "image"):
+                flush_text()
+                add_button(node)
+                return
+            if kind == "hidden":
+                return
+            flush_text()
+            if label_override:
+                # Pass the wrapping label through a temporary placeholder attribute.
+                node.attrs.setdefault("aria-label", label_override)
+            add_text_input(node)
+            return
+        if tag == "textarea":
+            flush_text()
+            if label_override:
+                node.attrs.setdefault("aria-label", label_override)
+            add_text_input(node)
+            return
+        if tag == "button":
+            flush_text()
+            add_button(node)
+            return
+        if tag == "select":
+            flush_text()
+            note_unsupported("select")
+            return
+
+    for child in root.children:
+        walk(child)
+    flush_text()
+
+    # Radios added into an existing block may sit non-consecutively in source;
+    # keep them at their first occurrence without duplicates.
+    seen_blocks: set[int] = set()
+    ordered_blocks: list[dict] = []
+    for block in blocks:
+        if id(block) in seen_blocks:
+            continue
+        seen_blocks.add(id(block))
+        ordered_blocks.append(block)
+
+    fallback = ""
+    if unsupported:
+        names = ", ".join(unsupported[:5])
+        if len(unsupported) > 5:
+            names += ", …"
+        fallback = _short_text(f"Not shown here: {names}.", CAR_PAGE_TEXT_MAX)
+
+    page_title = (_short_text(title, CAR_PAGE_TITLE_MAX)
+                  or document_title or first_heading or "Lavish page")
+    return {
+        "url": url,
+        "title": page_title,
+        "blocks": ordered_blocks,
+        "fallback": fallback,
+        "phone_hint": CAR_PAGE_PHONE_HINT,
+    }
+
+
+def _lavish_key(url: str) -> str:
+    path = urlparse(url).path.rstrip("/")
+    return path.rsplit("/", 1)[-1] if "/session/" in path + "/" else ""
+
+
+def _lavish_artifact_from_state(key: str, url: str) -> str | None:
+    state_file = Path(os.environ.get(
+        "LAVISH_STATE_FILE",
+        "/mnt/oc-storage/lavish/state/state.json",
+    ))
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    sessions = data.get("sessions") if isinstance(data, dict) else None
+    if not isinstance(sessions, dict):
+        return None
+    entry = sessions.get(key)
+    if not isinstance(entry, dict):
+        entry = next((
+            item for item in sessions.values()
+            if isinstance(item, dict)
+            and (item.get("key") == key or item.get("url") == url)
+        ), None)
+    if not isinstance(entry, dict):
+        return None
+    file_value = entry.get("file")
+    if not isinstance(file_value, str) or not file_value:
+        return None
+    try:
+        path = Path(file_value)
+        if not path.is_file() or path.stat().st_size > CAR_PAGE_HTML_LIMIT:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def fetch_lavish_html(url: str, timeout: float = LAVISH_HTTP_TIMEOUT) -> str:
+    """Read a Lavish artifact's HTML from local state or the Lavish server."""
+    if not is_lavish_url(url):
+        raise ValueError("not a Lavish review URL")
+    key = _lavish_key(url)
+    local = _lavish_artifact_from_state(key, url)
+    if local:
+        return local
+    request = urllib.request.Request(url, headers={"Accept": "text/html"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(CAR_PAGE_HTML_LIMIT + 1)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"Lavish page unreachable: {exc}") from exc
+    if len(raw) > CAR_PAGE_HTML_LIMIT:
+        raw = raw[:CAR_PAGE_HTML_LIMIT]
+    html = raw.decode("utf-8", errors="replace")
+    # The session URL wraps the artifact in Lavish chrome; the iframe names the
+    # artifact entry, whose load token is printed in the chrome script.
+    match = re.search(r'<iframe[^>]+data-artifact-src="([^"]+)"', html)
+    if match:
+        path = match.group(1)
+        token_match = re.search(r'"initialArtifactLoadToken"\s*:\s*"([^"]*)"', html)
+        revision_match = re.search(r'"initialArtifactRevision"\s*:\s*(\d+)', html)
+        query = ""
+        if token_match:
+            query = "?" + urlencode({
+                "artifact_load_token": token_match.group(1),
+                "artifact_revision": revision_match.group(1) if revision_match else "1",
+            })
+        artifact_url = urlparse(url)._replace(path=path, query=query.lstrip("?"), fragment="").geturl()
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(artifact_url, headers={"Accept": "text/html"}),
+                timeout=timeout,
+            ) as response:
+                artifact_raw = response.read(CAR_PAGE_HTML_LIMIT + 1)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"Lavish artifact fetch failed: {exc}") from exc
+        candidate = artifact_raw[:CAR_PAGE_HTML_LIMIT].decode("utf-8", errors="replace")
+        if "Artifact load expired" in candidate:
+            raise RuntimeError("Lavish artifact load expired")
+        if not candidate.strip():
+            raise RuntimeError("Lavish artifact was empty")
+        return candidate
+    return html
+
+
+def latest_page_url(sid: str, messages=None) -> str | None:
+    pages = session_pages(sid, messages)
+    return pages[-1]["url"] if pages else None
+
+
+def car_page_for_session(sid: str, url: str | None = None) -> dict:
+    """Fetch and convert the session's Lavish page; raises LookupError when absent."""
+    raw_url = url.strip() if isinstance(url, str) else ""
+    if raw_url and not is_lavish_url(raw_url):
+        raise ValueError("url must be an http(s) Lavish review URL on port 4387")
+    if not raw_url:
+        raw_url = latest_page_url(sid) or ""
+    if not raw_url:
+        raise LookupError("no Lavish page for session")
+    stored = {page["url"]: page for page in get_pages(sid)}
+    title = stored.get(raw_url, {}).get("title", "")
+    html = fetch_lavish_html(raw_url)
+    return lavish_html_to_car_page(html, raw_url, title)
+
+
+def post_lavish_prompt(url: str, text: str, element: str = "",
+                       label: str = "", timeout: float = LAVISH_HTTP_TIMEOUT,
+                       selector: str | None = None) -> dict:
+    """Queue a car interaction as a Lavish annotation prompt for the agent."""
+    key = _lavish_key(url)
+    if not key:
+        raise ValueError("not a Lavish review URL")
+    parsed = urlparse(url)
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    payload_prompt = {
+        "uid": uuid.uuid4().hex,
+        "prompt": text,
+        "tag": "car-interaction",
+        "text": _short_text(text, CAR_PAGE_TEXT_MAX),
+    }
+    if element:
+        target_selector = f"#{element}" if selector is None else selector.strip()
+        if target_selector:
+            payload_prompt["selector"] = target_selector
+        payload_prompt["target"] = {
+            "type": "element",
+            "label": _short_text(label or element, CAR_PAGE_ROW_TEXT_MAX),
+            "excerpt": _short_text(text, CAR_PAGE_TEXT_MAX),
+        }
+    body = json.dumps({"prompts": [payload_prompt]}).encode("utf-8")
+    request = urllib.request.Request(
+        f"{base}/api/{key}/prompts",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json", "Origin": base},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(100_000)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError(f"Lavish prompt failed: {exc}") from exc
+    try:
+        result = json.loads(raw.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        result = {}
+    return result if isinstance(result, dict) else {}
+
+
+def _with_context(context, label) -> str:
+    context = _clean_text(context)
+    label = _clean_text(label)
+    if not context:
+        return _short_text(label, CAR_PAGE_TEXT_MAX)
+    if not label:
+        return _short_text(context, CAR_PAGE_TEXT_MAX)
+    if context == label or context in label:
+        return _short_text(label, CAR_PAGE_TEXT_MAX)
+    if label in context:
+        return _short_text(context, CAR_PAGE_TEXT_MAX)
+    return _short_text(f"{context}: {label}", CAR_PAGE_TEXT_MAX)
+
+
+def _car_page_selector(page: dict, element: str, action: str,
+                       value: str = "") -> str:
+    """The real DOM selector stored for the interacted element, or empty."""
+    for block in page.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "radio" and block.get("id") == element:
+            option = next((item for item in block.get("options") or []
+                           if item.get("id") == value or item.get("label") == value),
+                          None)
+            if isinstance(option, dict):
+                return str(option.get("selector") or "")
+        if kind == "input" and block.get("id") == element:
+            return str(block.get("selector") or "")
+        if kind == "buttons":
+            button = next((item for item in block.get("items") or []
+                           if item.get("id") == element), None)
+            if isinstance(button, dict):
+                return str(button.get("selector") or "")
+        if kind == "rows":
+            row = next((item for item in block.get("items") or []
+                        if item.get("id") == element), None)
+            if isinstance(row, dict):
+                return str(row.get("selector") or "")
+        if kind == "image" and block.get("id") == element:
+            return str(block.get("selector") or "")
+    return ""
+
+
+def apply_car_page_interaction(page: dict, element: str, action: str,
+                               value: str = "") -> tuple[dict, str, str]:
+    """Validate one car interaction against the model and return (page, prompt, label)."""
+    element = _clean_text(element)
+    action = _clean_text(action).lower() or "tap"
+    if action not in ("tap", "button", "select", "input", "submit"):
+        raise ValueError("action must be tap, button, select or input")
+    if not element:
+        raise ValueError("element is missing")
+    value = value if isinstance(value, str) else ""
+    # Copy only what changes so callers can update their screen immediately.
+    updated = json.loads(json.dumps(page))
+    for block in updated.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        block_context = block.get("context", "")
+        if kind == "radio" and block.get("id") == element:
+            option = next((item for item in block.get("options") or []
+                           if item.get("id") == value or item.get("label") == value), None)
+            if option is None:
+                raise ValueError("unknown radio option")
+            for item in block.get("options") or []:
+                item["selected"] = item is option
+            label = _with_context(
+                block_context, _clean_text(block.get("label") or element))
+            choice = _clean_text(option.get("label") or option.get("id") or value)
+            return updated, f"Lavish page: {label} = {choice}", label
+        if kind == "input" and block.get("id") == element:
+            block["value"] = value
+            label = _with_context(
+                block_context, _clean_text(block.get("label") or element))
+            prompt = f"Lavish page: {label} = {value.strip()}"
+            return updated, prompt, label
+        if kind == "buttons":
+            button = next((item for item in block.get("items") or []
+                           if item.get("id") == element), None)
+            if button is not None:
+                if button.get("enabled") is False:
+                    raise ValueError("button is disabled")
+                base_label = _clean_text(button.get("label") or element)
+                context = _clean_text(button.get("context") or block_context)
+                label = _with_context(context, base_label)
+                if context and context not in base_label:
+                    prompt = f"Lavish page: {context}: pressed {base_label}"
+                else:
+                    prompt = f"Lavish page: pressed {base_label}"
+                return updated, prompt, label
+        if kind == "rows":
+            row = next((item for item in block.get("items") or []
+                        if item.get("id") == element), None)
+            if row is not None:
+                label = _with_context(
+                    block_context, _clean_text(row.get("title") or element))
+                return updated, f"Lavish page: selected {label}", label
+    raise ValueError("unknown element")
+
+
+def interact_with_car_page(sid: str, data: dict) -> dict:
+    """Apply a car interaction, queue it for the Lavish agent and return the page."""
+    url = data.get("url")
+    if url is not None and not isinstance(url, str):
+        raise ValueError("url must be a string")
+    raw_url = url.strip() if isinstance(url, str) else ""
+    if raw_url and not is_lavish_url(raw_url):
+        raise ValueError("url must be an http(s) Lavish review URL on port 4387")
+    if not raw_url:
+        raw_url = latest_page_url(sid) or ""
+    if not raw_url:
+        raise LookupError("no Lavish page for session")
+    element = data.get("element", data.get("element_id", data.get("elementId")))
+    action = data.get("action", "tap")
+    value = data.get("value", "")
+    if value is None:
+        value = ""
+    if not isinstance(element, str) or not isinstance(action, str) or not isinstance(value, str):
+        raise ValueError("element, action and value must be strings")
+    stored = {page["url"]: page for page in get_pages(sid)}
+    title = stored.get(raw_url, {}).get("title", "")
+    html = fetch_lavish_html(raw_url)
+    page = lavish_html_to_car_page(html, raw_url, title)
+    updated, prompt, label = apply_car_page_interaction(page, element, action, value)
+    selector = _car_page_selector(updated, _clean_text(element),
+                                  _clean_text(action).lower(), value)
+    post_lavish_prompt(raw_url, prompt, element, label, selector=selector)
+    # The agent updates the Lavish artifact asynchronously; the car keeps the
+    # immediate overlay state and refreshes the model on the next load.
+    return updated
 
 # ------------------------------------------------------------ channel profile
 
@@ -1370,11 +2833,11 @@ def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
 def _monitor_turn(sid: str, turn_id: str, user_time,
                   user_id: str | None = None,
                   done: threading.Event | None = None,
-                  generation: int | None = None) -> None:
+                  page_scope: _PageScope | None = None) -> None:
     """Wait for the turn in the background, polling its partial text meanwhile."""
     key = (sid, turn_id)
-    if generation is None:
-        generation = _page_generation(sid)
+    if page_scope is None:
+        page_scope = SESSION_PAGES.scope(sid)
     stop_partial = threading.Event()
 
     def poll_partial() -> None:
@@ -1386,10 +2849,16 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
             if status != 200 or not isinstance(response, dict):
                 continue
             raw = response.get("data")
-            partial, _, _ = turn_answer(
-                raw if isinstance(raw, list) else [], user_time, user_id)
+            raw = raw if isinstance(raw, list) else []
+            partial, _, _ = turn_answer(raw, user_time, user_id)
+            activity = turn_activity(raw, user_time, user_id)
+            fields = {}
             if partial and partial != turn.get("partial"):
-                _update_turn(sid, turn_id, only_state="pending", partial=partial)
+                fields["partial"] = partial
+            if activity is not None and activity != turn.get("activity"):
+                fields["activity"] = activity
+            if fields:
+                _update_turn(sid, turn_id, only_state="pending", **fields)
 
     poller = threading.Thread(target=poll_partial, daemon=True)
     poller.start()
@@ -1407,28 +2876,30 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
             stop_partial.set()
             _update_turn(sid, turn_id, state="failed",
                          error=_error_text(response, "turn timed out or failed"),
-                         partial="")
+                         partial="", activity=None)
             return
         stop_partial.set()
         status, response = session_history(sid)
         if status != 200:
             _update_turn(sid, turn_id, state="failed",
-                         error=_error_text(response, "history failed"), partial="")
+                         error=_error_text(response, "history failed"),
+                         partial="", activity=None)
             return
         raw = response.get("data") if isinstance(response, dict) else []
         answer, failure, answer_time = turn_answer(raw or [], user_time, user_id)
         if failure:
-            _update_turn(sid, turn_id, state="failed", error=failure, partial="")
+            _update_turn(sid, turn_id, state="failed", error=failure,
+                         partial="", activity=None)
             return
         if _update_turn(sid, turn_id, state="done", answer=answer,
-                        time=answer_time or 0, error=None, partial=""):
+                        time=answer_time or 0, error=None, partial="",
+                        activity=None):
             # Only record pages while the turn (and its session file) still exists.
-            remember_pages(sid, extract_lavish_urls(answer), answer_time,
-                           generation)
+            page_scope.remember_urls(extract_lavish_urls(answer), answer_time)
     except Exception as exc:
         stop_partial.set()
         _update_turn(sid, turn_id, state="failed",
-                     error=str(exc) or "turn failed", partial="")
+                     error=str(exc) or "turn failed", partial="", activity=None)
     finally:
         stop_partial.set()
         poller.join(timeout=1.0)
@@ -1440,19 +2911,19 @@ def _monitor_turn(sid: str, turn_id: str, user_time,
 
 def start_turn_monitor(sid: str, turn: dict,
                        done: threading.Event | None = None,
-                       generation: int | None = None) -> None:
+                       page_scope: _PageScope | None = None) -> None:
     key = (sid, turn["id"])
     with _ACTIVE_LOCK:
         if key in _ACTIVE_TURNS:
             return
         _ACTIVE_TURNS.add(key)
-    if generation is None:
-        generation = _page_generation(sid)
+    if page_scope is None:
+        page_scope = SESSION_PAGES.scope(sid)
     user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
     user_id = turn.get("user_id") if isinstance(turn.get("user_id"), str) else None
     thread = threading.Thread(
         target=_monitor_turn,
-        args=(sid, turn["id"], user.get("time"), user_id, done, generation),
+        args=(sid, turn["id"], user.get("time"), user_id, done, page_scope),
         daemon=True,
     )
     thread.start()
@@ -1523,6 +2994,9 @@ class Handler(BaseHTTPRequestHandler):
             "partial": partial,
             "user": user_body,
         }
+        activity = turn.get("activity")
+        if activity:
+            body["activity"] = activity
         page = message_page(partial)
         if page:
             body["page"] = page
@@ -1603,10 +3077,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_turn(turn)
 
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "history" and parts[3] == "hash":
-            status, response, raw = history_window(parts[1])
-            if status != 200:
-                return self._send(status, response)
-            return self._send(200, {"hash": history_window_hash(raw)})
+            status, response = history_hash_document(parts[1])
+            return self._send(status, response)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
             query = parse_qs(path.query, keep_blank_values=True)
@@ -1618,52 +3090,51 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 0
             if "after" in query:
                 after = (query.get("after") or [""])[0]
-                fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
-                status, response, raw = history_window(parts[1], fetch_limit)
-                if status != 200:
-                    return self._send(status, response)
-                index = _HistoryHashIndex(raw)
-                current = index.window_hash()
-                if after and after == current:
-                    return self._send(200, {
-                        "changed": False,
-                        "hash": current,
-                        "messages": [],
-                    })
-                end = None
-                if after:
-                    end = _find_history_end(
-                        raw, after, truncated=len(raw) >= fetch_limit, index=index)
-                if end is not None:
-                    start = end
-                    # Keep a joined assistant answer whole when the cached hash ends mid-answer.
-                    if (start < len(raw) and _is_assistant(raw[start])
-                            and _is_assistant(raw[end - 1])):
-                        while start > 0 and _is_assistant(raw[start - 1]):
-                            start -= 1
-                    # Return the whole tail: cutting it would skip messages between
-                    # the cached prefix and the limit while advancing the hash.
-                    tail = chat_turns(raw[start:]) if limit > 0 else []
-                    return self._send(200, {
-                        "changed": True,
-                        "hash": current,
-                        "reset": False,
-                        "messages": tail,
-                    })
-                window = _visible_history(
-                    raw, limit, truncated=len(raw) >= fetch_limit)
-                return self._send(200, {
-                    "changed": True,
-                    "hash": current,
-                    "reset": True,
-                    "messages": window,
-                })
+                status, response = history_delta(parts[1], after, limit)
+                return self._send(status, response)
             if "before" in query:
                 before = (query.get("before") or [""])[0] or None
                 status, response = history_page(parts[1], limit, before)
                 return self._send(status, response)
             status, response = recent_messages(parts[1], limit)
             return self._send(status, response)
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] in (
+                "car-page", "carpage", "car_page"):
+            query = parse_qs(path.query)
+            url = (query.get("url") or [""])[0] or None
+            try:
+                page = car_page_for_session(parts[1], url)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._send(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                return self._send(502, {"error": str(exc)})
+            return self._send(200, page)
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "tree":
+            status, payload = session_tree([parts[1]])
+            return self._send(status, payload)
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "tools":
+            return self._send(200, {"tool_calls": session_tool_calls(parts[1])})
+
+        if len(parts) == 2 and parts[0] == "sessions":
+            sid = parts[1]
+            status, response = _api("GET", f"/api/session/{sid}")
+            if status != 200 or not isinstance(response, dict):
+                return self._send(status, response)
+            session = response.get("data") if isinstance(response.get("data"), dict) else response
+            if not isinstance(session, dict):
+                return self._send(404, {"error": "session not found"})
+            sid = session.get("id") or sid
+            session = {**session, "id": sid}
+            children = _children_of(sid)
+            detail = _session_item(
+                session, session_title(sid, session), {sid: children})
+            detail["tool_calls"] = session_tool_calls(sid)
+            return self._send(200, detail)
 
         return self._send(404, {"error": "unknown path"})
 
@@ -1701,7 +3172,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "a turn is already running in this session",
                 })
             try:
-                page_generation = _page_generation(sid)
+                page_scope = SESSION_PAGES.scope(sid)
                 pending = get_turn(sid)
                 if pending and pending.get("state") == "pending":
                     return self._send(409, {
@@ -1733,8 +3204,7 @@ class Handler(BaseHTTPRequestHandler):
                 user_page = message_page(user_body["text"])
                 if user_page:
                     user_body["page"] = user_page
-                remember_pages(sid, extract_lavish_urls(user_body["text"]), user_time,
-                               page_generation)
+                page_scope.remember_urls(extract_lavish_urls(user_body["text"]), user_time)
                 turn = {
                     "id": uuid.uuid4().hex,
                     "state": "pending",
@@ -1744,7 +3214,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 set_turn(sid, turn)
                 done = threading.Event()
-                start_turn_monitor(sid, turn, done, page_generation)
+                start_turn_monitor(sid, turn, done, page_scope)
                 done.wait(TURN_GRACE)
                 current = get_turn(sid)
                 return self._send_turn(
@@ -1758,6 +3228,18 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "model":
             status, payload = switch_session_model(parts[1], data)
             return self._send(status, payload)
+
+        if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "page" \
+                and parts[3] in ("interaction", "interact"):
+            try:
+                page = interact_with_car_page(parts[1], data)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._send(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                return self._send(502, {"error": str(exc)})
+            return self._send(200, page)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "page":
             url = data.get("url")
@@ -1858,7 +3340,7 @@ class Handler(BaseHTTPRequestHandler):
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            _delete_pages(parts[1])
+            SESSION_PAGES.delete(parts[1])
             return self._send(200 if status < 400 else status, {"deleted": status < 400})
         return self._send(404, {"error": "unknown path"})
 

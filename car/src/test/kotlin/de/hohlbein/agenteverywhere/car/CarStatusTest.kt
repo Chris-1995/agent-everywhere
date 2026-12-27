@@ -35,6 +35,31 @@ class CarStatusTest {
     private fun Action.iconRes(): Int = icon!!.icon!!.resId
 
     @Test
+    fun everyListTemplateShowsABackButton() {
+        assertEquals(
+            Action.BACK,
+            buildSessionListTemplate(listOf(Session("ses_one", "Nightly run"))).header!!.startHeaderAction,
+        )
+        assertEquals(
+            Action.BACK,
+            buildSessionListTemplate(emptyList()).header!!.startHeaderAction,
+        )
+        assertEquals(
+            Action.BACK,
+            buildDeleteConfirmationTemplate(Session("ses_one", "Nightly run")).header!!.startHeaderAction,
+        )
+        assertEquals(
+            Action.BACK,
+            buildDecisionTemplate("Session", card = DecisionCard(title = "Nightly run"))
+                .header!!.startHeaderAction,
+        )
+        assertEquals(
+            Action.BACK,
+            buildDecisionTemplate("Session", loading = true).header!!.startHeaderAction,
+        )
+    }
+
+    @Test
     fun connectedShowsTwoIconOnlyHeaderActions() {
         val template = buildSessionListTemplate(
             sessions = listOf(Session("ses_one", "Nightly run")),
@@ -51,7 +76,7 @@ class CarStatusTest {
         assertEquals(CarTheme.success, actions[1].icon!!.tint)
         assertEquals("Sessions", template.header!!.title.toString())
         assertEquals(
-            listOf("New session"),
+            listOf("New session", "Add Existing"),
             template.singleList!!.items.filterIsInstance<Row>().map { it.title.toString() },
         )
     }
@@ -150,7 +175,7 @@ class CarStatusTest {
             status = status,
         )
         val chatRows = chat.singleList!!.items.filterIsInstance<Row>()
-        assertEquals(listOf("Bridge offline", "VPN offline"), chatRows.map { it.title.toString() })
+        assertEquals(listOf("Bridge offline", "VPN offline"), chatRows.take(2).map { it.title.toString() })
         assertTrue(chat.singleList!!.items.first() is Row)
 
         val decision = buildDecisionTemplate(

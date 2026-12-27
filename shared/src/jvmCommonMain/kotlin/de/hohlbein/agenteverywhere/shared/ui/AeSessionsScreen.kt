@@ -20,42 +20,61 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.hohlbein.agenteverywhere.shared.AppVersionInfo
+import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.NO_MESSAGES_PREVIEW
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
+import de.hohlbein.agenteverywhere.shared.hasLavishPage
 import de.hohlbein.agenteverywhere.shared.latestMessagePreviewInlines
+import kotlinx.coroutines.launch
 
 @Composable
 fun AeSessionsScreen(
     state: PhoneSessionsState,
+    client: BridgeClient,
+    versionInfo: AppVersionInfo,
     vpnConnected: Boolean,
     onRetryLoad: () -> Unit,
     onCreate: () -> Unit,
     onOpen: (Session) -> Unit,
+    onAddExisting: (Session) -> Unit,
     onRequestDelete: (Session) -> Unit,
     onConfirmDelete: () -> Unit,
     onCancelDelete: () -> Unit,
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
     headerActions: @Composable RowScope.() -> Unit = {},
 ) {
+    var addExistingOpen by remember { mutableStateOf(false) }
+    var aboutOpen by remember { mutableStateOf(false) }
     val pendingDelete = state.find(state.pendingDeleteId)
     if (pendingDelete != null) {
         AeDeleteSessionDialog(
@@ -64,10 +83,27 @@ fun AeSessionsScreen(
             onConfirm = onConfirmDelete,
         )
     }
+    if (aboutOpen) {
+        AeAboutDialog(
+            versionInfo = versionInfo,
+            onDismiss = { aboutOpen = false },
+        )
+    }
+    if (addExistingOpen) {
+        AeAddExistingDialog(
+            client = client,
+            onDismiss = { addExistingOpen = false },
+            onSelect = { session ->
+                addExistingOpen = false
+                onAddExisting(session)
+            },
+        )
+    }
     val status = ConnectionStatus.of(
         bridgeStatus(checking = state.loading, unreachable = state.unreachable),
         vpnConnected,
     )
+    val actionsEnabled = !status.offline
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = AeTheme.colors.surface,
@@ -126,44 +162,6 @@ fun AeSessionsScreen(
                         }
                     } else if (state.creating) {
                         AeCreatingMessage()
-                    } else if (sessions.isEmpty()) {
-                        if (loadError != null) {
-                            AeCenteredMessage {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                                ) {
-                                    Text(
-                                        loadError,
-                                        style = AeTheme.type.body,
-                                        color = AeTheme.colors.danger,
-                                    )
-                                    AePrimaryButton(label = "Retry", onClick = onRetryLoad)
-                                }
-                            }
-                        } else if (createError != null || state.unreachable) {
-                            AeCenteredMessage {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
-                                ) {
-                                    createError?.let { error ->
-                                        Text(
-                                            error,
-                                            style = AeTheme.type.body,
-                                            color = AeTheme.colors.danger,
-                                        )
-                                    }
-                                    AePrimaryButton(label = "Retry", onClick = onCreate)
-                                }
-                            }
-                        } else if (state.createDirectly) {
-                            AeCreatingMessage()
-                        } else {
-                            AeCenteredMessage {
-                                CircularProgressIndicator(modifier = Modifier.testTag("sessions_loading"))
-                            }
-                        }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxSize(),
@@ -175,15 +173,13 @@ fun AeSessionsScreen(
                             loadError?.let { error ->
                                 AeErrorRow(message = error, onAction = onRetryLoad)
                             }
+                            if (state.unreachable && loadError == null) {
+                                AeRetryActionRow(
+                                    onClick = if (state.createError != null) onCreate else onRetryLoad,
+                                )
+                            }
                             createError?.let { error ->
                                 AeErrorRow(message = error, onAction = onCreate)
-                            }
-                            state.deleteError?.let { error ->
-                                Text(
-                                    error,
-                                    style = AeTheme.type.body,
-                                    color = AeTheme.colors.danger,
-                                )
                             }
                             LazyColumn(
                                 modifier = Modifier
@@ -192,23 +188,76 @@ fun AeSessionsScreen(
                                     .testTag("sessions_list"),
                                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
                             ) {
-                                item {
-                                    AeNewSessionRow(onClick = onCreate)
+                                item(key = "actions") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(
+                                            DesignTokens.Spacing.Space2.dp,
+                                        ),
+                                    ) {
+                                        AeSessionActionButton(
+                                            label = "+ New Session",
+                                            tag = "new_session",
+                                            container = AeTheme.colors.primarySoft,
+                                            content = AeTheme.colors.primary,
+                                            enabled = actionsEnabled,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = onCreate,
+                                        )
+                                        AeSessionActionButton(
+                                            label = "Add Existing",
+                                            tag = "add_existing",
+                                            container = AeTheme.colors.secondarySoft,
+                                            content = AeTheme.colors.secondary,
+                                            enabled = actionsEnabled,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { addExistingOpen = true },
+                                        )
+                                    }
                                 }
                                 items(sessions, key = { it.id }) { session ->
                                     AeSessionRow(
                                         session = session,
-                                        deleting = state.deletingSessionId == session.id,
-                                        deleteEnabled = state.deletingSessionId == null,
                                         onClick = { onOpen(session) },
                                         onDelete = { onRequestDelete(session) },
                                     )
+                                }
+                                item(key = "about") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("sessions_about_row"),
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        TextButton(
+                                            onClick = { aboutOpen = true },
+                                            modifier = Modifier.testTag("sessions_about"),
+                                        ) {
+                                            Text(
+                                                "About",
+                                                style = AeTheme.type.label,
+                                                color = AeTheme.colors.inkMuted,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AeRetryActionRow(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        TextButton(onClick = onClick) {
+            Text("Retry", style = AeTheme.type.label)
         }
     }
 }
@@ -251,45 +300,94 @@ private fun AeCreatingMessage() {
 }
 
 @Composable
-private fun AeNewSessionRow(onClick: () -> Unit) {
+private fun AeSessionActionButton(
+    label: String,
+    tag: String,
+    container: Color,
+    content: Color,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("new_session")
-            .clickable(onClick = onClick),
+        modifier = modifier
+            .testTag(tag)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
-        color = AeTheme.colors.primarySoft,
-        contentColor = AeTheme.colors.primary,
+        color = if (enabled) container else AeTheme.colors.surfaceSunken,
+        contentColor = if (enabled) content else AeTheme.colors.inkMuted,
     ) {
         Text(
-            "+ New Session",
+            label,
             modifier = Modifier.padding(
                 horizontal = DesignTokens.Spacing.Space4.dp,
                 vertical = DesignTokens.Spacing.Space3.dp,
             ),
             style = AeTheme.type.label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AeSessionRow(
     session: Session,
-    deleting: Boolean,
-    deleteEnabled: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("session_row_${session.id}")
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
-        color = AeTheme.colors.surfaceRaised,
-        contentColor = AeTheme.colors.ink,
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value -> value != SwipeToDismissBoxValue.StartToEnd },
+    )
+    val scope = rememberCoroutineScope()
+    val deleteRevealed = dismissState.currentValue == SwipeToDismissBoxValue.EndToStart
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (deleteRevealed) {
+                            Modifier
+                                .testTag("session_swipe_delete_${session.id}")
+                                .clickable(role = Role.Button) {
+                                    scope.launch { dismissState.reset() }
+                                    onDelete()
+                                }
+                        } else {
+                            Modifier.clearAndSetSemantics {}
+                        },
+                    ),
+                shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+                color = AeTheme.colors.danger,
+                contentColor = AeTheme.colors.surface,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = DesignTokens.Spacing.Space4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text("Delete", style = AeTheme.type.label)
+                }
+            }
+        },
     ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("session_row_${session.id}")
+                .clickable(onClick = onClick),
+            shape = RoundedCornerShape(DesignTokens.Radius.Medium.dp),
+            color = AeTheme.colors.surfaceRaised,
+            contentColor = AeTheme.colors.ink,
+        ) {
         Row(
             modifier = Modifier.padding(
                 horizontal = DesignTokens.Spacing.Space4.dp,
@@ -298,12 +396,30 @@ private fun AeSessionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space3.dp),
         ) {
-            Icon(
-                imageVector = AeIcons.session(session.kind),
-                contentDescription = session.kind.wire,
-                modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
-                tint = AeTheme.colors.inkMuted,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+            ) {
+                Icon(
+                    imageVector = AeIcons.session(session.kind),
+                    contentDescription = session.kind.wire,
+                    modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                    tint = AeTheme.colors.inkMuted,
+                )
+                if (session.childrenRunning > 0) {
+                    Text(
+                        session.childrenRunning.toString(),
+                        modifier = Modifier
+                            .testTag("session_children_running_${session.id}")
+                            // Own semantics node: the row's clickable surface merges its
+                            // descendants, which would hide this count from the merged tree.
+                            .semantics(mergeDescendants = true) {},
+                        style = AeTheme.type.caption,
+                        color = AeTheme.colors.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
@@ -339,48 +455,52 @@ private fun AeSessionRow(
                     )
                 }
             }
-            if (deleting) {
-                Text(
-                    "Deleting…",
-                    modifier = Modifier.testTag("session_deleting_${session.id}"),
-                    style = AeTheme.type.label,
-                    color = AeTheme.colors.inkMuted,
+            if (session.hasLavishPage) {
+                Icon(
+                    imageVector = AeIcons.Page,
+                    contentDescription = "Lavish page",
+                    modifier = Modifier
+                        .size(DesignTokens.Spacing.Space4.dp)
+                        .testTag("session_page_${session.id}")
+                        // Own semantics node: the row's clickable surface merges its
+                        // descendants, which would hide this indicator from the merged tree.
+                        .semantics(mergeDescendants = true) {},
+                    tint = AeTheme.colors.primary,
                 )
-            } else {
-                Box {
-                    IconButton(
-                        onClick = { menuOpen = true },
-                        modifier = Modifier.testTag("session_menu_${session.id}"),
-                        enabled = deleteEnabled && !deleting,
-                    ) {
-                        Icon(
-                            imageVector = AeIcons.Overflow,
-                            contentDescription = "More actions",
-                            modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
-                            tint = AeTheme.colors.inkMuted,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Delete",
-                                    style = AeTheme.type.label,
-                                    color = AeTheme.colors.danger,
-                                )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                onDelete()
-                            },
-                            modifier = Modifier.testTag("session_delete_${session.id}"),
-                        )
-                    }
+            }
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.testTag("session_menu_${session.id}"),
+                ) {
+                    Icon(
+                        imageVector = AeIcons.Overflow,
+                        contentDescription = "More actions",
+                        modifier = Modifier.size(DesignTokens.Spacing.Space6.dp),
+                        tint = AeTheme.colors.inkMuted,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "Remove from list",
+                                style = AeTheme.type.label,
+                                color = AeTheme.colors.danger,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                        modifier = Modifier.testTag("session_remove_${session.id}"),
+                    )
                 }
             }
+        }
         }
     }
 }

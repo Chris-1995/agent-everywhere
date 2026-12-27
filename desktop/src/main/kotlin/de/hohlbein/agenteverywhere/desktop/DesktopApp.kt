@@ -13,11 +13,14 @@ import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.FileChatCacheStore
+import de.hohlbein.agenteverywhere.shared.FileChatListStore
+import de.hohlbein.agenteverywhere.shared.FileModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.SessionsFlow
+import de.hohlbein.agenteverywhere.shared.lavishPageUrl
 import de.hohlbein.agenteverywhere.shared.ui.AeSessionsScreen
 import de.hohlbein.agenteverywhere.shared.ui.AeTheme
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +77,9 @@ private fun DesktopScreens(
     var openSession by remember(client) { mutableStateOf<Session?>(null) }
     val scope = rememberCoroutineScope()
     val chatCache = remember { FileChatCacheStore(defaultDesktopChatCacheDir()) }
-    val flow = remember(client, chatCache, settings.channel) {
+    val chatList = remember { FileChatListStore(defaultDesktopChatListFile()) }
+    val modelRecents = remember { FileModelRecentsStore(defaultDesktopModelRecentsFile()) }
+    val flow = remember(client, chatCache, chatList, settings.channel) {
         SessionsFlow(
             client = client,
             channel = settings.channel,
@@ -83,6 +88,7 @@ private fun DesktopScreens(
             onState = { state = it },
             onOpen = { openSession = it },
             cache = chatCache,
+            localList = chatList,
         )
     }
 
@@ -90,11 +96,17 @@ private fun DesktopScreens(
         flow.load()
     }
 
-    LaunchedEffect(state.createDirectly, openSession == null) {
-        if (state.createDirectly && openSession == null) flow.create()
+    val active = openSession
+    val cached = active?.let { state.find(it.id) }
+    val session = if (active != null && cached != null) {
+        active.copy(
+            title = active.title.ifBlank { cached.title },
+            page = cached.lavishPageUrl() ?: active.lavishPageUrl(),
+            pages = cached.pages.ifEmpty { active.pages },
+        )
+    } else {
+        active
     }
-
-    val session = openSession
     if (session != null) {
         LaunchedEffect(session.id, settings.channel) {
             withContext(Dispatchers.IO) {
@@ -118,15 +130,19 @@ private fun DesktopScreens(
                 client = client,
                 onBack = backToList,
                 cache = chatCache,
+                modelRecents = modelRecents,
             )
         }
     } else {
         AeSessionsScreen(
             state = state,
+            client = client,
+            versionInfo = desktopVersionInfo,
             vpnConnected = true,
             onRetryLoad = { flow.load() },
             onCreate = { flow.create() },
-            onOpen = { openSession = it },
+            onOpen = { flow.open(it) },
+            onAddExisting = { flow.addExisting(it) },
             onRequestDelete = { flow.requestDelete(it.id) },
             onConfirmDelete = { flow.confirmDelete() },
             onCancelDelete = { flow.cancelDelete() },

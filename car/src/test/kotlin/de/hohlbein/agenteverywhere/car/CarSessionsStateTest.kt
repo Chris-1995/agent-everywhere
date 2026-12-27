@@ -5,6 +5,7 @@ import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.Reply
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -71,15 +72,13 @@ class CarSessionsStateTest {
     }
 
     @Test
-    fun emptySuccessfulLoadCreatesDirectlyOnce() {
+    fun emptySuccessfulLoadStartsWithoutCreating() {
         val state = CarSessionsState().loadStarted().loaded(emptyList())
 
-        assertTrue(state.createDirectly)
         assertFalse(state.loading)
         assertTrue(state.loaded)
 
         val creating = state.startCreate()
-        assertFalse(creating.createDirectly)
         assertTrue(creating.creating)
     }
 
@@ -87,7 +86,6 @@ class CarSessionsStateTest {
     fun existingListDoesNotCreateDirectly() {
         val state = CarSessionsState().loadStarted().loaded(listOf(existing))
 
-        assertFalse(state.createDirectly)
         assertEquals("Nightly run", state.sessions!!.single().title)
     }
 
@@ -98,7 +96,6 @@ class CarSessionsStateTest {
         assertTrue(state.unreachable)
         assertNull(state.error)
         assertEquals(emptyList<Session>(), state.sessions)
-        assertFalse(state.createDirectly)
     }
 
     @Test
@@ -120,7 +117,6 @@ class CarSessionsStateTest {
         assertFalse(state.unreachable)
         assertEquals("model unavailable", state.error)
         assertEquals(emptyList<Session>(), state.sessions)
-        assertFalse(state.createDirectly)
     }
 
     @Test
@@ -143,7 +139,6 @@ class CarSessionsStateTest {
         assertFalse(failed.creating)
         assertEquals("model unavailable", failed.createError)
         assertEquals(listOf("ses_one"), failed.sessions!!.map { it.id })
-        assertFalse(failed.createDirectly)
 
         val retried = failed.startCreate()
         assertTrue(retried.creating)
@@ -168,7 +163,6 @@ class CarSessionsStateTest {
         assertFalse(created.unreachable)
         assertFalse(created.creating)
         assertNull(created.createError)
-        assertFalse(created.createDirectly)
     }
 
     @Test
@@ -188,83 +182,75 @@ class CarSessionsStateTest {
             .created(Session("ses_new", ""))
 
         assertEquals(listOf("ses_new"), state.sessions!!.map { it.id })
-        assertFalse(state.createDirectly)
     }
 
     @Test
-    fun deleteNeedsConfirmationBeforeStarting() {
+    fun addExistingAddsThePickedSessionAndRefreshesAKnownOne() {
+        val loaded = CarSessionsState().loadStarted().loaded(listOf(existing))
+            .loadFailed("timeout", unreachable = true)
+            .loadStarted()
+            .loadFailed("timeout", unreachable = true)
+
+        val added = loaded.withSession(
+            Session(
+                id = "ses_two",
+                title = "Garden plan",
+                messages = listOf(Message("assistant", "Ready", 42)),
+                updated = 42,
+            ),
+        )
+
+        assertEquals(listOf("ses_one", "ses_two"), added.sessions!!.map { it.id })
+        assertFalse(added.unreachable)
+        assertTrue(added.loaded)
+        assertFalse(added.loading)
+        assertNull(added.error)
+
+        val refreshed = added.withSession(
+            Session(
+                id = "ses_one",
+                title = "Nightly run renamed",
+                kind = SessionKind.WORK,
+            ),
+        )
+
+        assertEquals(listOf("ses_one", "ses_two"), refreshed.sessions!!.map { it.id })
+        assertEquals("Nightly run renamed", refreshed.sessions!!.first().title)
+        assertEquals(SessionKind.WORK, refreshed.sessions!!.first().kind)
+    }
+
+    @Test
+    fun deleteNeedsConfirmationAndCanBeCancelled() {
         val loaded = CarSessionsState().loadStarted().loaded(listOf(existing))
 
         val requested = loaded.requestDelete(existing)
         assertEquals(existing, requested.pendingDelete)
-        assertFalse(requested.deleting)
         assertEquals(listOf("ses_one"), requested.sessions!!.map { it.id })
 
         val cancelled = requested.cancelDelete()
         assertNull(cancelled.pendingDelete)
-        assertNull(cancelled.deleteError)
-
-        val deleting = requested.startDelete()
-        assertTrue(deleting.deleting)
-        assertEquals(existing, deleting.pendingDelete)
-        assertFalse(deleting.unreachable)
     }
 
     @Test
     fun deletedSessionIsRemovedAndConfirmationClosed() {
         val state = CarSessionsState().loadStarted().loaded(listOf(existing))
             .requestDelete(existing)
-            .startDelete()
             .deleted(existing.id)
 
         assertEquals(emptyList<Session>(), state.sessions)
         assertNull(state.pendingDelete)
-        assertFalse(state.deleting)
-        assertNull(state.deleteError)
     }
 
     @Test
-    fun deleteFailureKeepsTheSessionAndShowsTheError() {
+    fun deletingTheOnlySessionLeavesAnEmptyLoadedList() {
         val state = CarSessionsState().loadStarted().loaded(listOf(existing))
             .requestDelete(existing)
-            .startDelete()
-            .deleteFailed("model unavailable")
-
-        assertEquals(listOf("ses_one"), state.sessions!!.map { it.id })
-        assertEquals(existing, state.pendingDelete)
-        assertFalse(state.deleting)
-        assertEquals("model unavailable", state.deleteError)
-        assertFalse(state.unreachable)
-
-        val unreachable = state.startDelete().deleteFailed("timeout", unreachable = true)
-        assertTrue(unreachable.unreachable)
-        assertNull(unreachable.deleteError)
-    }
-
-    @Test
-    fun deletingTheOnlySessionLetsAnEmptyReloadCreateAgain() {
-        val state = CarSessionsState().loadStarted().loaded(listOf(existing))
-            .requestDelete(existing)
-            .startDelete()
             .deleted(existing.id)
             .loadStarted()
             .loaded(emptyList())
 
-        assertTrue(state.createDirectly)
-    }
-
-    @Test
-    fun reloadClearsAStaleDeleteError() {
-        val failed = CarSessionsState().loadStarted().loaded(listOf(existing))
-            .requestDelete(existing)
-            .startDelete()
-            .deleteFailed("model unavailable")
-        assertEquals("model unavailable", failed.deleteError)
-
-        val reloading = failed.loadStarted()
-        assertNull(reloading.deleteError)
-
-        val reloaded = failed.loaded(listOf(existing))
-        assertNull(reloaded.deleteError)
+        assertEquals(emptyList<Session>(), state.sessions)
+        assertTrue(state.loaded)
+        assertFalse(state.loading)
     }
 }

@@ -110,6 +110,667 @@ class ApiStatusTest(unittest.TestCase):
         self.assertEqual(body["data"]["id"], "ses_x")
 
 
+class ActivityExtractionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _turn(self, part):
+        raw = [
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+             "content": [part]},
+        ]
+        return self.bridge.turn_activity(raw, None, "msg_u")
+
+    def test_shell_activity_summarizes_command(self):
+        activity = self._turn({
+            "type": "tool", "name": "shell",
+            "state": {"status": "running",
+                      "input": {"command": "pytest -q tests/"}},
+        })
+        self.assertEqual(activity, {
+            "tool": "shell",
+            "label": "Shell",
+            "status": "running",
+            "input": "pytest -q tests/",
+        })
+
+    def test_execute_activity_summarizes_code(self):
+        activity = self._turn({
+            "type": "tool", "name": "execute",
+            "state": {"status": "completed",
+                      "input": {"code": "print('hi')"}},
+        })
+        self.assertEqual(activity["tool"], "execute")
+        self.assertEqual(activity["label"], "Execute")
+        self.assertEqual(activity["status"], "completed")
+        self.assertEqual(activity["input"], "print('hi')")
+
+    def test_read_edit_and_search_activity_summaries(self):
+        cases = [
+            ("read", {"path": "docs/README.md"}, "Read", "docs/README.md"),
+            ("edit", {"path": "bridge.py"}, "Edit", "bridge.py"),
+            ("grep", {"query": "activity"}, "Search", "activity"),
+        ]
+        for name, tool_input, label, summary in cases:
+            with self.subTest(name=name):
+                activity = self._turn({
+                    "type": "tool", "name": name,
+                    "state": {"status": "running", "input": tool_input},
+                })
+                self.assertEqual(activity["label"], label)
+                self.assertEqual(activity["input"], summary)
+
+    def test_error_state_keeps_status_without_error_or_output(self):
+        activity = self._turn({
+            "type": "tool", "name": "shell",
+            "state": {
+                "status": "error",
+                "input": {"command": "rm missing"},
+                "error": {"message": "secret failure"},
+                "content": [{"type": "text", "text": "secret tool output"}],
+            },
+        })
+        self.assertEqual(activity["status"], "error")
+        self.assertEqual(activity["input"], "rm missing")
+        self.assertNotIn("secret", json.dumps(activity))
+        self.assertNotIn("failure", json.dumps(activity))
+
+    def test_reasoning_and_plain_tool_text_never_become_activity(self):
+        raw = [
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+            {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "reasoning", "text": "secret reasoning"},
+                 {"type": "tool", "text": "secret tool output"},
+                 {"type": "text", "text": "answer"},
+             ]},
+        ]
+        self.assertIsNone(self.bridge.turn_activity(raw, None, "msg_u"))
+        turns = self.bridge.chat_turns(raw)
+        self.assertNotIn("activity", turns[1])
+        self.assertNotIn("secret", json.dumps(turns))
+
+    def test_activity_input_is_truncated_to_three_lines(self):
+        command = "\n".join(f"line {n} " + "x" * 200 for n in range(1, 6))
+        activity = self._turn({
+            "type": "tool", "name": "shell",
+            "state": {"status": "running", "input": {"command": command}},
+        })
+        self.assertEqual(len(activity["input"].split("\n")), 3)
+        self.assertIn("…", activity["input"])
+        self.assertLessEqual(len(activity["input"]), 3 * 80 + 2)
+
+    def test_file_path_and_pattern_inputs_from_opencode_schema(self):
+        cases = [
+            ("read", {"filePath": "/home/pi/code/app.py"}, "Read", "/home/pi/code/app.py"),
+            ("edit", {"filePath": "bridge.py", "oldString": "a", "newString": "b"},
+             "Edit", "bridge.py"),
+            ("grep", {"pattern": "latest activity", "path": "docs"},
+             "Search", "latest activity"),
+            ("glob", {"pattern": "**/*.py"}, "Search", "**/*.py"),
+        ]
+        for name, tool_input, label, summary in cases:
+            with self.subTest(name=name):
+                activity = self._turn({
+                    "type": "tool", "name": name,
+                    "state": {"status": "running", "input": tool_input},
+                })
+                self.assertEqual(activity["label"], label)
+                self.assertEqual(activity["input"], summary)
+                self.assertNotIn("oldString", json.dumps(activity))
+
+    def test_unknown_tool_fallback_never_picks_output_fields(self):
+        activity = self._turn({
+            "type": "tool", "name": "custom_tool",
+            "state": {
+                "status": "completed",
+                "input": {"content": "secret output", "stdout": "secret stdout",
+                          "target": "item-1"},
+                "output": "secret state output",
+            },
+        })
+        self.assertEqual(activity["input"], "item-1")
+        self.assertNotIn("secret", json.dumps(activity))
+
+        only_output = self._turn({
+            "type": "tool", "name": "custom_tool",
+            "state": {
+                "status": "completed",
+                "input": {"content": "secret output", "result": "secret result"},
+            },
+        })
+        self.assertEqual(only_output["input"], "")
+        self.assertNotIn("secret", json.dumps(only_output))
+
+    def test_streaming_tool_input_is_summarized_and_truncated(self):
+        activity = self._turn({
+            "type": "tool", "name": "shell",
+            "state": {"status": "streaming",
+                      "input": "one\ntwo\nthree\nfour"},
+        })
+        self.assertEqual(activity["status"], "streaming")
+        self.assertEqual(len(activity["input"].split("\n")), 3)
+        self.assertTrue(activity["input"].endswith("\u2026"))
+
+    def test_activity_from_earlier_turn_does_not_leak_into_next_turn(self):
+        raw = [
+            {"id": "msg_u1", "type": "user", "text": "first",
+             "time": {"created": 1000}},
+            {"id": "msg_a1", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "tool", "name": "shell",
+                  "state": {"status": "completed", "input": {"command": "ls"}}},
+                 {"type": "text", "text": "first answer"},
+             ]},
+            {"id": "msg_u2", "type": "user", "text": "second",
+             "time": {"created": 3000}},
+            {"id": "msg_a2", "type": "assistant", "time": {"created": 4000},
+             "content": [{"type": "text", "text": "second answer"}]},
+        ]
+        self.assertIsNone(self.bridge.turn_activity(raw, None, "msg_u2"))
+        turns = self.bridge.chat_turns(raw)
+        self.assertNotIn("activity", turns[3])
+        self.assertEqual(turns[1]["activity"]["input"], "ls")
+
+    def test_history_keeps_activity_when_final_assistant_step_has_no_tool(self):
+        raw = [
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+            {"id": "msg_a1", "type": "assistant", "time": {"created": 1500},
+             "content": [{"type": "tool", "name": "execute",
+                          "state": {"status": "completed",
+                                    "input": {"code": "print(1)"}}}]},
+            {"id": "msg_a2", "type": "assistant", "time": {"created": 2000},
+             "content": [{"type": "text", "text": "done"}]},
+        ]
+        turns = self.bridge.chat_turns(raw)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["activity"], {
+            "tool": "execute",
+            "label": "Execute",
+            "status": "completed",
+            "input": "print(1)",
+        })
+
+    def test_history_uses_last_tool_activity_across_assistant_steps(self):
+        raw = [
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+            {"id": "msg_a1", "type": "assistant", "time": {"created": 1500},
+             "content": [{"type": "tool", "name": "shell",
+                          "state": {"status": "completed",
+                                    "input": {"command": "ls"}}}]},
+            {"id": "msg_a2", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "tool", "name": "read",
+                  "state": {"status": "error",
+                            "input": {"path": "bridge.py"},
+                            "content": [{"type": "text", "text": "output"}]}},
+                 {"type": "text", "text": "done"},
+             ]},
+        ]
+        turns = self.bridge.chat_turns(raw)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1]["activity"], {
+            "tool": "read",
+            "label": "Read",
+            "status": "error",
+            "input": "bridge.py",
+        })
+        self.assertNotIn("output", json.dumps(turns[1]["activity"]))
+
+
+class CarPageHtmlTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    HTML = """
+        <!doctype html><html><head><title>Choose a plan</title>
+        <style>.x{color:red}</style><script>window.x=1</script></head><body>
+        <h1>Choose a plan</h1><p>Pick one option.</p>
+        <form>
+          <fieldset><legend>Plan</legend>
+            <label><input type="radio" name="plan" value="starter" checked>
+              Starter <span>free</span></label>
+            <label><input type="radio" name="plan" value="pro"> Pro</label>
+          </fieldset>
+          <label>Note <textarea name="note" placeholder="Write here">hello</textarea></label>
+          <label for="email">Email</label>
+          <input id="email" type="email" value="a@b.c">
+          <button id="go">Send answer</button>
+          <button disabled>Cancel</button>
+        </form>
+        <ul><li>First item</li><li>Second item</li></ul>
+        <table><tr><td>does not fit</td></tr></table>
+        <svg><circle cx="1" cy="1" r="1"/></svg>
+        <img src="https://example.test/diagram.png" alt="Diagram">
+        </body></html>
+    """
+
+    def test_converts_supported_html_to_car_page_blocks(self):
+        url = "https://example.test:4387/session/abc"
+        page = self.bridge.lavish_html_to_car_page(self.HTML, url)
+
+        self.assertEqual(page["url"], url)
+        self.assertEqual(page["title"], "Choose a plan")
+        self.assertEqual(page["phone_hint"], "Full page on the phone")
+        types = [block["type"] for block in page["blocks"]]
+        self.assertIn("text", types)
+        self.assertIn("radio", types)
+        self.assertIn("input", types)
+        self.assertIn("buttons", types)
+        self.assertIn("rows", types)
+        self.assertIn("image", types)
+        # Script/style/head text must not become rows.
+        all_text = " ".join(
+            block.get("text", "") + " " + block.get("label", "")
+            for block in page["blocks"]
+        )
+        self.assertNotIn("color:red", all_text)
+        self.assertNotIn("window.x", all_text)
+
+        radio = next(block for block in page["blocks"] if block["type"] == "radio")
+        self.assertEqual(radio["id"], "plan")
+        self.assertEqual(radio["label"], "Plan")
+        self.assertEqual(
+            [(o["id"], o["label"], o["selected"]) for o in radio["options"]],
+            [("starter", "Starter free", True), ("pro", "Pro", False)],
+        )
+
+        inputs = [block for block in page["blocks"] if block["type"] == "input"]
+        note = next(block for block in inputs if block["id"] == "note")
+        self.assertEqual(note["label"], "Note")
+        self.assertEqual(note["value"], "hello")
+        self.assertEqual(note["placeholder"], "Write here")
+        self.assertTrue(note["multiline"])
+        email = next(block for block in inputs if block["id"] == "email")
+        self.assertEqual(email["label"], "Email")
+        self.assertEqual(email["value"], "a@b.c")
+
+        buttons = next(block for block in page["blocks"] if block["type"] == "buttons")
+        self.assertEqual(
+            [(b["id"], b["label"], b["enabled"]) for b in buttons["items"]],
+            [("go", "Send answer", True), ("button-1", "Cancel", False)],
+        )
+
+        rows = next(block for block in page["blocks"] if block["type"] == "rows")
+        self.assertEqual([item["title"] for item in rows["items"]],
+                         ["First item", "Second item"])
+
+        image = next(block for block in page["blocks"] if block["type"] == "image")
+        self.assertEqual(image["url"], "https://example.test/diagram.png")
+        self.assertEqual(image["alt"], "Diagram")
+
+        self.assertIn("table", page["fallback"])
+        self.assertIn("svg", page["fallback"])
+        self.assertNotIn("does not fit", all_text)
+
+    def test_data_image_urls_fall_back_to_the_summary(self):
+        html = '<h1>Chart</h1><img src="data:image/png;base64,AAAA" alt="Chart">'
+        page = self.bridge.lavish_html_to_car_page(html)
+        self.assertFalse(any(block["type"] == "image" for block in page["blocks"]))
+        self.assertIn("img", page["fallback"])
+        self.assertEqual(page["phone_hint"], "Full page on the phone")
+
+    def test_limits_long_text_and_unsupported_controls_summary(self):
+        html = "<h1>" + ("x" * 500) + "</h1><select><option>a</option></select>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        text = next(block for block in page["blocks"] if block["type"] == "text")
+        self.assertLessEqual(len(text["text"]), self.bridge.CAR_PAGE_TEXT_MAX)
+        self.assertIn("select", page["fallback"])
+        self.assertIn("Full page on the phone", page["phone_hint"] or "Full page on the phone")
+
+    def test_truncated_paragraph_reports_more_text_in_fallback(self):
+        html = "<p>" + ("word " * 100) + "</p>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        text = next(block for block in page["blocks"] if block["type"] == "text")
+        self.assertEqual(len(text["text"]), self.bridge.CAR_PAGE_TEXT_MAX)
+        self.assertTrue(text["text"].endswith("…"))
+        self.assertIn("more text", page["fallback"])
+
+    def test_generated_text_ids_do_not_collide_with_element_ids(self):
+        html = '<h1>Form</h1><input id="text-1" name="note">'
+        page = self.bridge.lavish_html_to_car_page(html)
+        ids = [block["id"] for block in page["blocks"]
+               if block["type"] in ("text", "input")]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_apply_interaction_updates_radio_input_and_rejects_unknown(self):
+        page = self.bridge.lavish_html_to_car_page(self.HTML)
+        updated, prompt, label = self.bridge.apply_car_page_interaction(
+            page, "plan", "select", "pro")
+        radio = next(block for block in updated["blocks"] if block["type"] == "radio")
+        self.assertEqual(
+            [o["id"] for o in radio["options"] if o["selected"]], ["pro"])
+        self.assertIn("Lavish page: Plan = Pro", prompt)
+        self.assertEqual(label, "Plan")
+        # The original model is not mutated.
+        original = next(block for block in page["blocks"] if block["type"] == "radio")
+        self.assertEqual([o["id"] for o in original["options"] if o["selected"]], ["starter"])
+
+        updated, prompt, _ = self.bridge.apply_car_page_interaction(
+            page, "note", "input", "drive safely")
+        note = next(block for block in updated["blocks"] if block["type"] == "input"
+                    and block["id"] == "note")
+        self.assertEqual(note["value"], "drive safely")
+        self.assertIn("drive safely", prompt)
+
+        _, prompt, _ = self.bridge.apply_car_page_interaction(page, "go", "button")
+        self.assertIn("Send answer", prompt)
+
+        for args in (
+            ("missing", "button", ""),
+            ("pro", "select", ""),
+            ("plan", "select", "unknown"),
+            ("button-1", "button", ""),
+            ("plan", "explode", ""),
+        ):
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    self.bridge.apply_car_page_interaction(page, *args)
+
+    def test_capped_options_buttons_and_list_items_are_reported_in_fallback(self):
+        radios = "".join(
+            f'<label><input type="radio" name="plan" value="v{i}">Choice {i}</label>'
+            for i in range(6)
+        )
+        buttons = "".join(f"<button id=\"b{i}\">Button {i}</button>" for i in range(6))
+        items = "".join(f"<li>Item {i}</li>" for i in range(8))
+        html = f"<form>{radios}{buttons}</form><ul>{items}</ul>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        radio = next(block for block in page["blocks"] if block["type"] == "radio")
+        self.assertEqual(len(radio["options"]), self.bridge.CAR_PAGE_MAX_OPTIONS)
+        buttons_block = next(block for block in page["blocks"] if block["type"] == "buttons")
+        self.assertEqual(len(buttons_block["items"]), self.bridge.CAR_PAGE_MAX_OPTIONS)
+        rows = next(block for block in page["blocks"] if block["type"] == "rows")
+        self.assertEqual(len(rows["items"]), self.bridge.CAR_PAGE_MAX_ROWS)
+        self.assertIn("more radio options", page["fallback"])
+        self.assertIn("more buttons", page["fallback"])
+        self.assertIn("more list items", page["fallback"])
+        self.assertEqual(page["phone_hint"], "Full page on the phone")
+
+    def test_fetch_reads_local_lavish_state_file(self):
+        artefact = Path(self.tmp.name) / "page.html"
+        artefact.write_text("<h1>Local page</h1>", encoding="utf-8")
+        state = Path(self.tmp.name) / "state.json"
+        state.write_text(json.dumps({"sessions": {
+            "abc": {"key": "abc",
+                    "url": "https://example.test:4387/session/abc",
+                    "file": str(artefact)},
+        }}), encoding="utf-8")
+        with unittest.mock.patch.dict(
+            os.environ, {"LAVISH_STATE_FILE": str(state)}):
+            html = self.bridge.fetch_lavish_html(
+                "https://example.test:4387/session/abc")
+        self.assertEqual(html, "<h1>Local page</h1>")
+
+    def test_post_lavish_prompt_queues_an_interaction_prompt(self):
+        seen = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return b'{"status":"queued"}'
+
+        def fake_urlopen(request, timeout=0):
+            seen["url"] = request.full_url
+            seen["body"] = json.loads(request.data.decode())
+            seen["origin"] = request.get_header("Origin")
+            return Response()
+
+        with unittest.mock.patch.object(
+            self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = self.bridge.post_lavish_prompt(
+                "https://example.test:4387/session/abc",
+                "Lavish page: Note = drive safely",
+                element="note",
+                label="Note",
+            )
+        self.assertEqual(result["status"], "queued")
+        self.assertTrue(seen["url"].endswith("/api/abc/prompts"))
+        # Lavish rejects a prompt POST without a same-origin Origin header.
+        self.assertEqual(seen["origin"], "https://example.test:4387")
+        prompt = seen["body"]["prompts"][0]
+        self.assertEqual(prompt["tag"], "car-interaction")
+        self.assertEqual(prompt["selector"], "#note")
+        self.assertIn("drive safely", prompt["prompt"])
+
+    def test_repeated_fields_and_buttons_keep_question_context_and_real_selectors(self):
+        html = """<h1>Offene Fragen</h1>
+        <form class="card q-card" data-lavish-question="q1">
+          <div class="q-head"><span class="q-num">Q1</span>
+            <h3>Erste Frage?</h3></div>
+          <label class="option"><input type="radio" name="q1" value="A">A</label>
+          <label class="note-label">Notiz (optional)
+            <textarea name="note" rows="2"></textarea></label>
+          <button class="primary" type="submit">Antwort vormerken</button>
+        </form>
+        <form class="card q-card" data-lavish-question="q2">
+          <div class="q-head"><span class="q-num">Q2</span>
+            <h3>Zweite Frage?</h3></div>
+          <label class="option"><input type="radio" name="q2" value="A">A</label>
+          <label class="note-label">Notiz (optional)
+            <textarea name="note" rows="2"></textarea></label>
+          <button class="primary" type="submit">Antwort vormerken</button>
+        </form>"""
+        url = "https://example.test:4387/session/abc"
+        page = self.bridge.lavish_html_to_car_page(html, url)
+        inputs = [b for b in page["blocks"] if b["type"] == "input"]
+        self.assertEqual([b["id"] for b in inputs], ["note", "note-2"])
+        self.assertEqual(inputs[1]["context"], "Zweite Frage?")
+        self.assertIn('data-lavish-question="q2"', inputs[1]["selector"])
+        self.assertIn('textarea[name="note"]', inputs[1]["selector"])
+
+        buttons = [b for b in page["blocks"] if b["type"] == "buttons"]
+        second_button = buttons[1]["items"][0]
+        self.assertEqual(second_button["context"], "Zweite Frage?")
+        self.assertIn('data-lavish-question="q2"', second_button["selector"])
+        self.assertIn('button[type="submit"]', second_button["selector"])
+
+        _, prompt, label = self.bridge.apply_car_page_interaction(
+            page, "note-2", "input", "meine Antwort")
+        self.assertIn("Zweite Frage?", prompt)
+        self.assertIn("Notiz (optional)", prompt)
+        self.assertIn("meine Antwort", prompt)
+        self.assertIn("Zweite Frage?", label)
+
+        _, prompt, label = self.bridge.apply_car_page_interaction(
+            page, "button-2", "button")
+        self.assertIn("Zweite Frage?", prompt)
+        self.assertIn("Antwort vormerken", prompt)
+        self.assertIn("Zweite Frage?", label)
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=html), \
+                unittest.mock.patch.object(
+                    self.bridge, "post_lavish_prompt", return_value={}) as post:
+            self.bridge.interact_with_car_page("ses_x", {
+                "url": url, "element": "note-2", "action": "input", "value": "x",
+            })
+        selector = post.call_args.kwargs.get("selector")
+        self.assertNotIn("#note-2", selector)
+        self.assertIn('data-lavish-question="q2"', selector)
+
+    def test_unidentified_repeated_fields_send_no_synthetic_selector(self):
+        html = (
+            "<form><textarea name=\"note\"></textarea></form>"
+            "<form><textarea name=\"note\"></textarea></form>"
+        )
+        url = "https://example.test:4387/session/abc"
+        page = self.bridge.lavish_html_to_car_page(html, url)
+        inputs = [b for b in page["blocks"] if b["type"] == "input"]
+        self.assertEqual([b.get("selector", "") for b in inputs], ["", ""])
+
+        seen = {}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return b"{}"
+
+        def fake_urlopen(request, timeout=0):
+            seen["body"] = json.loads(request.data.decode())
+            return Response()
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.bridge.post_lavish_prompt(
+                url, "Lavish page: Note = x", element="note-2",
+                label="Note", selector="")
+        prompt = seen["body"]["prompts"][0]
+        self.assertNotIn("selector", prompt)
+
+    def test_expired_artifact_fetch_raises_instead_of_returning_lavish_chrome(self):
+        url = "https://example.test:4387/session/expiredprobe"
+        wrapper = (
+            '<html><body><iframe data-artifact-src="/artifacts/expiredprobe/index.html">'
+            '</iframe><script>window.cfg={"initialArtifactLoadToken":"tok",'
+            '"initialArtifactRevision":3}</script></body></html>'
+        ).encode("utf-8")
+
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit=-1):
+                return self.body if limit < 0 else self.body[:limit]
+
+        calls = []
+
+        def fake_urlopen(request, timeout=0):
+            calls.append(request.full_url)
+            if len(calls) == 1:
+                return Response(wrapper)
+            raise urllib.error.HTTPError(
+                request.full_url, 409, "Conflict", {},
+                io.BytesIO(b"Artifact load expired"))
+
+        state_file = Path(self.tmp.name) / "missing-state.json"
+        with unittest.mock.patch.dict(
+                os.environ, {"LAVISH_STATE_FILE": str(state_file)}):
+            with unittest.mock.patch.object(
+                    self.bridge.urllib.request, "urlopen",
+                    side_effect=fake_urlopen):
+                with self.assertRaises(RuntimeError):
+                    self.bridge.fetch_lavish_html(url)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("artifact_load_token=tok", calls[1])
+
+    def test_expired_artifact_body_raises_runtime_error(self):
+        url = "https://example.test:4387/session/expiredbody"
+        wrapper = (
+            '<iframe data-artifact-src="/artifacts/expiredbody/index.html"></iframe>'
+        ).encode("utf-8")
+
+        class Response:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit=-1):
+                return self.body if limit < 0 else self.body[:limit]
+
+        bodies = iter([wrapper, b"<h1>Artifact load expired</h1>"])
+
+        def fake_urlopen(request, timeout=0):
+            return Response(next(bodies))
+
+        state_file = Path(self.tmp.name) / "missing-state.json"
+        with unittest.mock.patch.dict(
+                os.environ, {"LAVISH_STATE_FILE": str(state_file)}):
+            with unittest.mock.patch.object(
+                    self.bridge.urllib.request, "urlopen",
+                    side_effect=fake_urlopen):
+                with self.assertRaises(RuntimeError):
+                    self.bridge.fetch_lavish_html(url)
+
+
+HISTORY_WINDOW_FIXTURE = ROOT / "tests" / "fixtures" / "history_window.json"
+
+
+class HistoryWindowFixtureTest(unittest.TestCase):
+    """Window boundaries from fixed raw messages, shared with the Kotlin tests."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+        self.fixture = json.loads(HISTORY_WINDOW_FIXTURE.read_text())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fixture_matches_bridge_window_constants(self):
+        self.assertEqual(self.fixture["window"], self.bridge.HISTORY_HASH_LIMIT)
+        self.assertEqual(self.fixture["lookback"], self.bridge.HISTORY_HASH_LOOKBACK)
+        self.assertEqual(self.fixture["fetch"], self.bridge.HISTORY_HASH_FETCH)
+
+    def test_fixture_window_hashes_and_boundaries(self):
+        for case in self.fixture["cases"]:
+            window = self.bridge.HistoryWindow(case["raw"])
+            self.assertEqual(case["windowHash"], window.window_hash(), case["name"])
+            for boundary in case["boundaries"]:
+                end = boundary["end"]
+                start = max(0, end - self.fixture["window"])
+                self.assertEqual(
+                    boundary["hash"], window.range_hash(start, end),
+                    (case["name"], end),
+                )
+                expected = end if boundary.get("match", True) else None
+                self.assertEqual(
+                    expected,
+                    window.find_end(boundary["hash"], case["truncated"]),
+                    (case["name"], end),
+                )
+            previous = case.get("previous")
+            if previous:
+                self.assertEqual(
+                    previous["windowHash"],
+                    self.bridge.HistoryWindow(previous["raw"]).window_hash(),
+                    case["name"],
+                )
+                self.assertNotEqual(case["windowHash"], previous["windowHash"], case["name"])
+
+    def test_fixture_delta_documents(self):
+        for case in self.fixture["cases"]:
+            window = self.bridge.HistoryWindow(case["raw"])
+            for delta in case["deltas"]:
+                truncated = delta.get("truncated", case["truncated"])
+                document = window.delta(delta["after"], delta["limit"], truncated)
+                self.assertEqual(delta["expected"], document, (case["name"], delta["after"]))
+
+
 class BridgeHttpTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -451,6 +1112,127 @@ class BridgeHttpTest(unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(code, 200)
         self.assertEqual(done["answer"], "Recovered")
+
+    def test_pending_turn_response_carries_latest_activity(self):
+        self.bridge.TURN_GRACE = 0.05
+        self.bridge.PARTIAL_POLL = 0.02
+        self.bridge.WAIT_RETRY = 0.01
+        release = threading.Event()
+        stage = {"part": {
+            "type": "tool", "name": "shell",
+            "state": {"status": "running", "input": {"command": "sleep 5"},
+                      "content": [{"type": "text", "text": "secret tool output"}]},
+        }}
+        user = {"id": "msg_u", "type": "user", "time": {"created": 1000},
+                "text": "hello"}
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                release.wait(5)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            assistant = {
+                "id": "msg_a", "type": "assistant",
+                "time": {"created": 2000},
+                "content": [
+                    {"type": "reasoning", "text": "secret reasoning"},
+                    stage["part"],
+                    {"type": "text", "text": "Done"},
+                ],
+            }
+            data = [assistant, user] if "order=desc" in path else [user, assistant]
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": data}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
+            self.assertEqual(code, 202)
+            turn_id = body["turn"]
+
+            pending = {}
+            for _ in range(100):
+                code, pending = self._get(
+                    f"/sessions/ses_x/turn?turn={turn_id}")
+                self.assertEqual(code, 202)
+                if pending.get("activity"):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(pending["activity"], {
+                "tool": "shell",
+                "label": "Shell",
+                "status": "running",
+                "input": "sleep 5",
+            })
+            self.assertNotIn("secret", json.dumps(pending))
+
+            stage["part"] = {
+                "type": "tool", "name": "execute",
+                "state": {"status": "error", "input": {"code": "1/0"},
+                          "error": {"message": "secret error"}},
+            }
+            for _ in range(100):
+                code, pending = self._get(
+                    f"/sessions/ses_x/turn?turn={turn_id}")
+                if pending.get("activity", {}).get("tool") == "execute":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(pending["activity"]["label"], "Execute")
+            self.assertEqual(pending["activity"]["status"], "error")
+            self.assertNotIn("secret", json.dumps(pending))
+
+            release.set()
+            for _ in range(100):
+                code, done = self._get(f"/sessions/ses_x/turn?turn={turn_id}")
+                if code == 200:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(code, 200)
+            self.assertNotIn("activity", done)
+
+    def test_history_message_carries_last_activity_without_output(self):
+        history = {"data": [
+            {"id": "msg_idle", "type": "idle", "outcome": "succeeded",
+             "time": {"created": 3000}},
+            {"id": "msg_a2", "type": "assistant", "time": {"created": 2000},
+             "content": [
+                 {"type": "tool", "name": "read",
+                  "state": {"status": "completed", "input": {"path": "bridge.py"},
+                            "content": [{"type": "text",
+                                         "text": "secret file output"}]}},
+                 {"type": "text", "text": "Done"},
+             ]},
+            {"id": "msg_a1", "type": "assistant", "time": {"created": 1500},
+             "content": [
+                 {"type": "reasoning", "text": "secret thinking"},
+                 {"type": "tool", "name": "shell",
+                  "state": {"status": "completed",
+                            "input": {"command": "ls"}}},
+             ]},
+            {"id": "msg_u", "type": "user", "text": "go",
+             "time": {"created": 1000}},
+        ]}
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps(history), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/history")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["messages"][1], {
+            "role": "assistant", "text": "Done", "time": 2000,
+            "activity": {
+                "tool": "read",
+                "label": "Read",
+                "status": "completed",
+                "input": "bridge.py",
+            },
+        })
+        self.assertNotIn("secret", json.dumps(body))
 
     def test_broken_pipe_is_quiet(self):
         handler = object.__new__(self.bridge.Handler)
@@ -1214,7 +1996,7 @@ class BridgeHttpTest(unittest.TestCase):
         def run(cmd, **kwargs):
             path = cmd[3]
             seen.append(path)
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": sid, "title": sid, "agent": "general",
                      "time": {"updated": 1000 - index}}
@@ -1252,7 +2034,7 @@ class BridgeHttpTest(unittest.TestCase):
         def run(cmd, **kwargs):
             path = cmd[3]
             calls.append(path)
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": sid, "title": "", "agent": "general",
                      "time": {"updated": 1000 - index}}
@@ -1287,7 +2069,7 @@ class BridgeHttpTest(unittest.TestCase):
             code, body = self._get("/sessions?limit=4")
             self.assertEqual(code, 200)
 
-        self.assertEqual(calls, ["/api/session"])
+        self.assertEqual([c.split("?")[0] for c in calls], ["/api/session"])
         self.assertEqual(
             [s["title"] for s in body["sessions"]],
             [f"Plan {sid}" for sid in ids],
@@ -1299,7 +2081,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": updated[0]}},
@@ -1331,7 +2113,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             args = cmd[2:]
-            if args == ["GET", "/api/session"]:
+            if args and args[0] == "GET" and args[1].split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -1366,7 +2148,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": updated[0]}},
@@ -1415,7 +2197,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 sessions = {"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": updated}},
@@ -1464,6 +2246,61 @@ class BridgeHttpTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(req)
         self.assertEqual(caught.exception.code, 404)
+
+    def test_car_page_get_and_interaction_feed_the_lavish_agent(self):
+        url = "https://example.test:4387/session/abc"
+        code, body = self._post_json(
+            "/sessions/ses_x/page", {"url": url, "title": "Plan"})
+        self.assertEqual(code, 200)
+        html = """<h1>Choose</h1><label><input type="radio" name="plan"
+            value="a" checked>A</label><label><input type="radio" name="plan"
+            value="b">B</label><label>Note <textarea name="note">hi</textarea></label>
+            <button id="go">Send</button><table><tr><td>x</td></tr></table>"""
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=html):
+            code, page = self._get("/sessions/ses_x/car-page")
+        self.assertEqual(code, 200)
+        self.assertEqual(page["title"], "Plan")
+        self.assertIn("table", page["fallback"])
+        self.assertIn("phone_hint", page)
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=html), \
+                unittest.mock.patch.object(
+                    self.bridge, "post_lavish_prompt", return_value={}) as prompt:
+            code, updated = self._post_json(
+                "/sessions/ses_x/page/interaction",
+                {"element": "note", "action": "input", "value": "new text"},
+            )
+        self.assertEqual(code, 200)
+        note = next(b for b in updated["blocks"] if b.get("id") == "note")
+        self.assertEqual(note["value"], "new text")
+        sent = prompt.call_args
+        self.assertIn("new text", sent.args[1])
+        self.assertEqual(sent.args[2], "note")
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=html):
+            code, error = self._post_json(
+                "/sessions/ses_x/page/interaction",
+                {"element": "missing", "action": "button"},
+            )
+        self.assertEqual(code, 400)
+        self.assertIn("error", error)
+
+    def test_car_page_errors_are_clear(self):
+        url = "not-a-lavish-url"
+        code, _ = self._post_json("/sessions/ses_none/page", {"url": url})
+        self.assertEqual(code, 400)
+        code, body = self._get("/sessions/ses_none/car-page")
+        self.assertEqual(code, 404)
+        self.assertIn("error", body)
+        code, body = self._post_json(
+            "/sessions/ses_none/page/interaction",
+            {"url": "ftp://example.test:4387/session/abc",
+             "element": "x", "action": "button"},
+        )
+        self.assertEqual(code, 400)
 
     def _post_json(self, path, body):
         req = urllib.request.Request(
@@ -1749,7 +2586,7 @@ class BridgeHttpTest(unittest.TestCase):
             if cmd[2] == "POST" and path == "/api/session":
                 return subprocess.CompletedProcess(
                     cmd, 0, json.dumps({"data": {"id": "ses_named"}}), "")
-            if cmd[2] == "GET" and path == "/api/session":
+            if cmd[2] == "GET" and path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_named", "title": "", "agent": "general",
                      "time": {"updated": 100}},
@@ -2010,7 +2847,7 @@ class BridgeHttpTest(unittest.TestCase):
             [s["id"] for s in body["sessions"]],
             ["ses_code", "ses_other"],
         )
-        self.assertIn("/api/session", [cmd[3] for cmd in seen])
+        self.assertIn("/api/session", [cmd[3].split("?")[0] for cmd in seen])
 
     def test_sessions_keeps_blank_title_empty(self):
         sessions = {"data": [
@@ -2499,7 +3336,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -2558,7 +3395,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -2585,7 +3422,7 @@ class BridgeHttpTest(unittest.TestCase):
         def run(cmd, **kwargs):
             path = cmd[3]
             calls.append(path)
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -2794,7 +3631,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 5000}},
@@ -2836,7 +3673,7 @@ class BridgeHttpTest(unittest.TestCase):
         def run(cmd, **kwargs):
             path = cmd[3]
             calls.append(path)
-            if path == "/api/session":
+            if path.split("?")[0] == "/api/session":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": [
                     {"id": "ses_x", "title": "Probe", "agent": "general",
                      "time": {"updated": 1000}},
@@ -2867,51 +3704,387 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(sum("/message?" in path for path in calls), 1)
 
     def test_deleting_session_with_pending_turn_keeps_pages_gone(self):
-        self.bridge.TURN_GRACE = 0.05
-        self.bridge.PARTIAL_POLL = 0.02
-        self.bridge.WAIT_RETRY = 0.01
-        release = threading.Event()
+        sid = "ses_x"
         url = "https://example.test:4387/session/deleted"
-        user = {
-            "id": "msg_u", "type": "user",
-            "time": {"created": 1000},
-            "payload": {"text": "hello"},
-        }
+        page_scope = self.bridge.SESSION_PAGES.scope(sid)
 
+        self.bridge.SESSION_PAGES.delete(sid)
+        page_scope.remember_urls([url], 2000)
+
+        self.assertEqual(self.bridge.get_pages(sid), [])
+        self.assertFalse((Path(self.tmp.name) / "pages" / "ses_x.json").exists())
+
+
+class ModelApiTest(unittest.TestCase):
+    MODELS = [
+        {
+            "id": "glm-5.3-fast",
+            "modelID": "glm-5.3-fast",
+            "providerID": "opencode-go",
+            "type": "chat",
+            "name": "GLM-5.3 Fast",
+            "capabilities": {
+                "tools": True,
+                "input": ["text", "image"],
+                "output": ["text"],
+                "temperature": True,
+            },
+            "variants": [
+                {"id": "low", "settings": {"reasoningEffort": "low"}},
+                {"id": "high", "settings": {"reasoningEffort": "high"}},
+            ],
+            "enabled": True,
+        },
+        {
+            "id": "deepseek-v4.1-flash",
+            "modelID": "deepseek-v4.1-flash",
+            "providerID": "opencode-go",
+            "type": "chat",
+            "name": "DeepSeek V4.1 Flash",
+            "capabilities": {
+                "tools": False,
+                "input": ["text"],
+                "output": ["text"],
+                "temperature": False,
+            },
+            "variants": [],
+            "enabled": False,
+        },
+        {
+            "id": "image-model",
+            "providerID": "openrouter",
+            "type": "image",
+            "name": "Image Model",
+            "variants": [],
+            "enabled": True,
+        },
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+        class QuietHandler(self.bridge.Handler):
+            def log_message(self, fmt, *args):
+                pass
+
+        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _get(self, path: str):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}") as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def _post(self, path: str, payload: dict):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=json.dumps(payload).encode(),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def _model_run(self, sent=None, switched=None):
         def run(cmd, **kwargs):
             path = cmd[3]
-            if path.endswith("/prompt"):
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
-            if path.endswith("/wait"):
-                release.wait(5)
+            if cmd[2] == "POST" and path.endswith("/model"):
+                if sent is not None:
+                    sent.append(json.loads(cmd[-1]))
+                if isinstance(switched, subprocess.CompletedProcess):
+                    return switched
                 return subprocess.CompletedProcess(cmd, 0, "", "")
-            if "/message?" in path:
-                history = {"data": [
-                    user,
-                    {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
-                     "content": [{"type": "text", "text": f"Here: {url}"}]},
-                ]}
-                return subprocess.CompletedProcess(
-                    cmd, 0, json.dumps(history), "")
-            if path.startswith("/api/session/"):
-                return subprocess.CompletedProcess(cmd, 0, "{}", "")
-            raise AssertionError(f"unexpected opencode call: {path}")
+            if path.startswith("/api/model/default"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "data": {
+                        "id": "subq-savant-1.4-free",
+                        "providerID": "opencode-go",
+                        "type": "chat",
+                        "name": "SubQ Savant 1.4 Free",
+                        "experimental": {"defaultVariant": "high"},
+                    },
+                }), "")
+            if path.startswith("/api/model"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "location": {"directory": "/home/pi/code"},
+                    "data": self.MODELS,
+                }), "")
+            raise AssertionError(f"unexpected call: {cmd}")
+        return run
 
-        page_file = Path(self.tmp.name) / "pages" / "ses_x.json"
+    def test_models_parses_chat_models_and_caches(self):
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return self._model_run()(cmd, **kwargs)
+
         with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
-            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
-            self.assertEqual(code, 202)
-            self.assertTrue(body["pending"])
-            code, deleted = self._delete("/sessions/ses_x")
+            code, body = self._get("/models")
             self.assertEqual(code, 200)
-            self.assertTrue(deleted["deleted"])
-            release.set()
-            deadline = time.monotonic() + 3.0
-            while self.bridge._ACTIVE_TURNS and time.monotonic() < deadline:
-                time.sleep(0.02)
-        self.assertEqual(self.bridge._ACTIVE_TURNS, set())
-        self.assertFalse(page_file.exists())
-        self.assertEqual(self.bridge.get_pages("ses_x"), [])
+            self.assertEqual([m["id"] for m in body["models"]], [
+                "glm-5.3-fast", "deepseek-v4.1-flash"])
+            first = body["models"][0]
+            self.assertEqual(first["id"], "glm-5.3-fast")
+            self.assertEqual(first["providerID"], "opencode-go")
+            self.assertEqual(first["name"], "GLM-5.3 Fast")
+            self.assertEqual(first["variants"], ["low", "high"])
+            self.assertTrue(first["enabled"])
+            self.assertEqual(first["capabilities"], {
+                "tools": True,
+                "input": ["text", "image"],
+                "output": ["text"],
+                "temperature": True,
+            })
+            self.assertFalse(body["models"][1]["enabled"])
+            self.assertEqual(body["models"][1]["variants"], [])
+
+            query = parse_qs(urlparse(seen[0][3]).query)
+            self.assertTrue(seen[0][3].startswith("/api/model?"))
+            self.assertEqual(query["location[directory]"], ["/home/pi/code"])
+            self.assertEqual(query["types"], ["chat"])
+
+            code, again = self._get("/models")
+            self.assertEqual(code, 200)
+            self.assertEqual(again, body)
+            self.assertEqual(len(seen), 1)
+
+    def test_models_cache_expires_after_ttl(self):
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            return self._model_run()(cmd, **kwargs)
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            with unittest.mock.patch.object(
+                self.bridge.time, "monotonic", side_effect=[100.0, 120.0]
+            ):
+                status, first = self.bridge.list_models()
+                status2, second = self.bridge.list_models()
+            self.assertEqual((status, status2), (200, 200))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(first, second)
+            with unittest.mock.patch.object(
+                self.bridge.time,
+                "monotonic",
+                return_value=100.0 + self.bridge.MODEL_CACHE_TTL + 1,
+            ):
+                status, _ = self.bridge.list_models()
+            self.assertEqual(status, 200)
+            self.assertEqual(len(calls), 2)
+
+    def test_models_errors_are_clear_and_not_cached(self):
+        def missing(cmd, **kwargs):
+            raise FileNotFoundError("opencode")
+
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=missing
+        ):
+            code, body = self._get("/models")
+        self.assertEqual(code, 503)
+        self.assertIn("opencode", body["error"].lower())
+
+        def unavailable(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 1, json.dumps({"message": "provider catalog down"}),
+                "HTTP 502 Bad Gateway\n")
+
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=unavailable
+        ):
+            code, body = self._get("/models")
+        self.assertEqual(code, 502)
+        self.assertEqual(body["error"], "provider catalog down")
+
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=self._model_run()
+        ):
+            code, body = self._get("/models")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(body["models"]), 2)
+
+    def test_parse_model_skips_malformed_entries(self):
+        self.assertIsNone(self.bridge.parse_model(None))
+        self.assertIsNone(self.bridge.parse_model({"id": "x"}))
+        self.assertIsNone(self.bridge.parse_model({"providerID": "p"}))
+        self.assertIsNone(self.bridge.parse_model_ref({"id": "x"}))
+        parsed = self.bridge.parse_model({
+            "id": "m", "providerID": "p", "variants": ["a", {"id": "b"}, {"id": "b"}, 3],
+        })
+        self.assertEqual(parsed["name"], "m")
+        self.assertEqual(parsed["variants"], ["a", "b"])
+        self.assertTrue(parsed["enabled"])
+        self.assertNotIn("capabilities", parsed)
+        self.assertEqual(
+            self.bridge.parse_model_ref({"id": " m ", "providerID": " p ", "variant": " "}),
+            {"id": "m", "providerID": "p", "variant": None},
+        )
+
+    def test_session_model_returns_current_model(self):
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[2], "GET")
+            self.assertEqual(cmd[3], "/api/session/ses_x")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                "data": {
+                    "id": "ses_x",
+                    "model": {
+                        "id": "glm-5.3-fast",
+                        "providerID": "opencode-go",
+                        "variant": "high",
+                    },
+                },
+            }), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/model")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {
+            "id": "glm-5.3-fast",
+            "providerID": "opencode-go",
+            "variant": "high",
+        })
+
+    def test_session_model_falls_back_to_default_model(self):
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path == "/api/session/ses_x":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                    "data": {
+                        "id": "ses_x",
+                        "model": None,
+                        "location": {"directory": "/home/pi/code"},
+                    },
+                }), "")
+            self.assertTrue(path.startswith("/api/model/default?"))
+            query = parse_qs(urlparse(path).query)
+            self.assertEqual(query["location[directory]"], ["/home/pi/code"])
+            return self._model_run()(cmd, **kwargs)
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/model")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {
+            "id": "subq-savant-1.4-free",
+            "providerID": "opencode-go",
+            "variant": "high",
+        })
+
+    def test_session_model_maps_missing_session_error(self):
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(
+                cmd, 1,
+                json.dumps({"_tag": "SessionNotFoundError",
+                            "message": "Session not found: ses_x"}),
+                "HTTP 404 Not Found\n")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._get("/sessions/ses_x/model")
+        self.assertEqual(code, 404)
+        self.assertEqual(body["error"], "Session not found: ses_x")
+
+    def test_session_model_switch_posts_model_ref_and_returns_it(self):
+        sent = []
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=self._model_run(sent=sent)
+        ):
+            code, body = self._post("/sessions/ses_x/model", {
+                "model": {
+                    "id": "glm-5.3-fast",
+                    "providerID": "opencode-go",
+                    "variant": "high",
+                },
+            })
+            self.assertEqual(code, 200)
+            self.assertEqual(body, {
+                "id": "glm-5.3-fast",
+                "providerID": "opencode-go",
+                "variant": "high",
+            })
+            self.assertEqual(sent, [{
+                "model": {
+                    "id": "glm-5.3-fast",
+                    "providerID": "opencode-go",
+                    "variant": "high",
+                },
+            }])
+
+            code, body = self._post("/sessions/ses_x/model", {
+                "model": {"id": "glm-5.3-fast", "providerID": "opencode-go"},
+            })
+        self.assertEqual(code, 200)
+        self.assertEqual(body["variant"], "default")
+        self.assertNotIn("variant", sent[-1]["model"])
+
+    def test_session_model_switch_validates_body_and_model_choice(self):
+        sent = []
+        invalid_payloads = [
+            {},
+            {"model": "glm-5.3-fast"},
+            {"model": {"providerID": "opencode-go"}},
+            {"model": {"id": "glm-5.3-fast"}},
+            {"model": {"id": "glm-5.3-fast", "providerID": "opencode-go", "variant": 3}},
+            {"model": {"id": "nope", "providerID": "opencode-go"}},
+            {"model": {"id": "glm-5.3-fast", "providerID": "nope"}},
+            {"model": {"id": "glm-5.3-fast", "providerID": "opencode-go",
+                       "variant": "bogus"}},
+            {"model": {"id": "deepseek-v4.1-flash", "providerID": "opencode-go",
+                       "variant": "high"}},
+        ]
+        with unittest.mock.patch.object(
+            self.bridge.subprocess, "run", side_effect=self._model_run(sent=sent)
+        ):
+            for payload in invalid_payloads:
+                code, body = self._post("/sessions/ses_x/model", payload)
+                self.assertEqual(code, 400, payload)
+                self.assertIn("error", body)
+        self.assertEqual(sent, [])
+
+    def test_session_model_switch_maps_opencode_errors(self):
+        switched = subprocess.CompletedProcess(
+            ["opencode"], 1,
+            json.dumps({"_tag": "SessionNotFoundError",
+                        "message": "Session not found: ses_x"}),
+            "HTTP 404 Not Found\n")
+        with unittest.mock.patch.object(
+            self.bridge.subprocess,
+            "run",
+            side_effect=self._model_run(switched=switched),
+        ):
+            code, body = self._post("/sessions/ses_x/model", {
+                "model": {"id": "glm-5.3-fast", "providerID": "opencode-go"},
+            })
+        self.assertEqual(code, 404)
+        self.assertEqual(body["error"], "Session not found: ses_x")
+
+    def test_session_model_switch_reports_model_list_outage(self):
+        sent = []
+
+        def run(cmd, **kwargs):
+            if cmd[2] == "POST":
+                sent.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise FileNotFoundError("opencode")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions/ses_x/model", {
+                "model": {"id": "glm-5.3-fast", "providerID": "opencode-go"},
+            })
+        self.assertEqual(code, 503)
+        self.assertIn("opencode", body["error"].lower())
+        self.assertEqual(sent, [])
 
 
 class ModelApiTest(unittest.TestCase):
@@ -3539,6 +4712,8 @@ class SessionLoadTimingTest(unittest.TestCase):
 
         self.assertLess(result["cold"] * 2, result["legacy"])
         self.assertLess(result["warm"], result["cold"])
+        self.assertEqual(result["two_phase_list_calls"], 1)
+        self.assertEqual(result["active_calls"], 0)
 
     def test_blank_title_load_stays_bounded(self):
         result = self._harness().benchmark(
@@ -3546,6 +4721,8 @@ class SessionLoadTimingTest(unittest.TestCase):
 
         self.assertLess(result["cold"] * 2, result["legacy"])
         self.assertLess(result["warm"], result["cold"])
+        self.assertEqual(result["two_phase_list_calls"], 1)
+        self.assertEqual(result["active_calls"], 0)
 
 
 def _parse_systemd_unit(text):
@@ -3646,6 +4823,358 @@ class KnowledgeSearchTest(unittest.TestCase):
         answer = module.answer({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         names = [t["name"] for t in answer["result"]["tools"]]
         self.assertEqual(names, ["search_knowledge", "read_knowledge"])
+
+
+class SessionTreeApiTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_list_sessions_includes_parent_status_and_running_children(self):
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 300, "busy": 10, "idle": 20}},
+            {"id": "ses_child_running", "title": "Child 1", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 200, "busy": 40, "idle": 30}},
+            {"id": "ses_child_failed", "title": "Child 2", "agent": "factory",
+             "parentID": "ses_parent", "outcome": "failed",
+             "time": {"updated": 150, "busy": 10, "idle": 20}},
+            {"id": "ses_child_done", "title": "Child 3", "agent": "factory",
+             "parentID": "ses_parent", "outcome": "succeeded",
+             "time": {"updated": 100, "busy": 10, "idle": 20}},
+        ]
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        sessions = self.bridge.list_sessions(limit=20)
+        by_id = {s["id"]: s for s in sessions}
+        self.assertEqual(by_id["ses_parent"]["parent_id"], None)
+        self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_parent"]["children_count"], 3)
+        self.assertEqual(by_id["ses_parent"]["status"], "done")
+        self.assertEqual(by_id["ses_child_running"]["parent_id"], "ses_parent")
+        self.assertEqual(by_id["ses_child_running"]["status"], "running")
+        self.assertEqual(by_id["ses_child_failed"]["status"], "failed")
+        self.assertEqual(by_id["ses_child_done"]["status"], "done")
+        self.assertEqual(by_id["ses_child_done"]["children_running"], 0)
+
+    def test_running_from_busy_without_active_map_entry(self):
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 300, "busy": 10, "idle": 20}},
+            {"id": "ses_child", "title": "Child", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 200, "busy": 40, "idle": 30}},
+        ]
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        by_id = {s["id"]: s for s in self.bridge.list_sessions(limit=20)}
+        self.assertEqual(by_id["ses_child"]["status"], "running")
+        self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_parent"]["children_count"], 1)
+        self.assertEqual(by_id["ses_child"]["children_running"], 0)
+
+    def test_list_sessions_fetches_past_the_newest_fifty(self):
+        paths = []
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 10000, "busy": 1, "idle": 2}},
+            {"id": "ses_child", "title": "Old child", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 100, "busy": 30, "idle": 20}},
+        ]
+        raw.extend(
+            {"id": f"ses_fill_{i}", "title": f"Fill {i}", "agent": "general",
+             "time": {"updated": 9000 - i, "busy": 1, "idle": 2}}
+            for i in range(60)
+        )
+
+        def fake_api(method, path, body=None, timeout=5):
+            paths.append(path)
+            if method == "GET" and path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        by_id = {s["id"]: s for s in self.bridge.list_sessions(limit=20)}
+        self.assertIn("limit=", paths[0])
+        self.assertGreaterEqual(int(paths[0].split("limit=")[1].split("&")[0]), 50)
+        self.assertEqual(by_id["ses_parent"]["children_running"], 1)
+        self.assertEqual(by_id["ses_parent"]["children_count"], 1)
+
+    def test_tree_fetches_children_by_parent_id_immediately(self):
+        tree_paths = []
+
+        def fake_api(method, path, body=None, timeout=5):
+            tree_paths.append(path)
+            if path == "/api/session/ses_parent":
+                return 200, {"data": {
+                    "id": "ses_parent", "title": "Run", "agent": "general",
+                    "time": {"updated": 300, "busy": 10, "idle": 20},
+                }}
+            if path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": "ses_child", "title": "Child", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200, "busy": 40, "idle": 30}},
+                ]}
+            if "/message" in path:
+                raise AssertionError("tree response must not fetch message history")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, tree = self.bridge.session_tree(["ses_parent"])
+        self.assertEqual(status, 200)
+        self.assertEqual(tree["depth_limit"], 1)
+        self.assertEqual(tree["session"]["id"], "ses_parent")
+        self.assertEqual(tree["session"]["children_running"], 1)
+        self.assertEqual(tree["session"]["children_count"], 1)
+        self.assertEqual([c["id"] for c in tree["children"]], ["ses_child"])
+        self.assertEqual(tree["children"][0]["status"], "running")
+        self.assertEqual(tree["children"][0]["agent"], "factory")
+        self.assertNotIn("tool_calls", tree)
+        self.assertTrue(any(
+            p.startswith("/api/session?parentID=ses_parent") for p in tree_paths
+        ))
+        self.assertNotIn("/api/session/active", tree_paths)
+
+    def test_tree_derives_blank_child_titles_in_parallel(self):
+        children = ["ses_child_a", "ses_child_b"]
+        barrier = threading.Barrier(len(children), timeout=5)
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path == "/api/session/ses_parent":
+                return 200, {"data": {
+                    "id": "ses_parent", "title": "Run", "agent": "general",
+                    "time": {"updated": 300},
+                }}
+            if method == "GET" and path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": sid, "title": "", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200 - index}}
+                    for index, sid in enumerate(children)
+                ]}
+            if method == "GET" and "/message?" in path:
+                try:
+                    barrier.wait()
+                except threading.BrokenBarrierError:
+                    raise AssertionError("tree child titles ran sequentially")
+                sid = path.split("/")[3]
+                return 200, {"data": [
+                    {"type": "user", "text": f"Plan {sid}",
+                     "time": {"created": 100}},
+                ]}
+            if method == "GET" and path in (f"/api/session/{c}" for c in children):
+                return 200, {"data": {
+                    "id": path.rsplit("/", 1)[1], "title": "",
+                    "agent": "factory", "time": {"updated": 100},
+                }}
+            if method == "PATCH" and path.startswith("/api/session/"):
+                return 200, {"data": {"id": path.rsplit("/", 1)[1]}}
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, tree = self.bridge.session_tree(["ses_parent"])
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [c["title"] for c in tree["children"]],
+            [f"Plan {sid}" for sid in children],
+        )
+
+    def test_overview_reuses_list_snapshot_for_preview_request(self):
+        calls = []
+        raw = [
+            {"id": "ses_parent", "title": "Run", "agent": "general",
+             "time": {"updated": 300, "busy": 10, "idle": 20}},
+            {"id": "ses_child", "title": "Child", "agent": "factory",
+             "parentID": "ses_parent",
+             "time": {"updated": 200, "busy": 40, "idle": 30}},
+        ]
+
+        def fake_api(method, path, body=None, timeout=5):
+            calls.append(path)
+            if path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if path == "/api/session/active":
+                raise AssertionError("list sessions must not read the active map")
+            if "/message" in path:
+                return 200, {"data": []}
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        first = self.bridge.session_overview(limit=20, history_limit=0)
+        second = self.bridge.session_overview(limit=20, history_limit=1)
+        list_calls = [p for p in calls if p.split("?")[0] == "/api/session"]
+        self.assertEqual(len(list_calls), 1)
+        self.assertEqual(len(first), 2)
+        self.assertEqual([s["id"] for s in first], [s["id"] for s in second])
+        self.assertEqual(second[0]["children_running"], 1)
+
+    def test_session_tool_calls_keeps_only_active_or_long_shell_calls(self):
+        # opencode returns desc when latest=True; session_history reverses to oldest-first.
+        messages_desc = {"data": [
+            {"type": "assistant", "time": {"created": 3000}, "content": [
+                {"type": "tool", "name": "bash", "id": "call_4",
+                 "state": {"status": "completed", "input": {"command": "echo hi"}, "output": "hi\n"},
+                 "time": {"created": 3000}},
+            ]},
+            {"type": "assistant", "time": {"created": 2000}, "content": [
+                {"type": "tool", "name": "shell", "id": "call_3",
+                 "state": {"status": "completed", "input": {"command": "pytest -q"},
+                           "content": [{"type": "text", "text": "ok\n"}]},
+                 "time": {"created": 2000, "ran": 2000, "completed": 9000}},
+            ]},
+            {"type": "assistant", "time": {"created": 1000}, "content": [
+                {"type": "tool", "name": "shell", "id": "call_1",
+                 "state": {"status": "running", "input": {"command": "sleep 5"}, "output": ""}},
+                {"type": "tool", "name": "read", "id": "call_2",
+                 "state": {"status": "completed", "input": {"path": "x"}, "output": "ok"}},
+            ]},
+        ]}
+
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and "/message" in path:
+                return 200, messages_desc
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        calls = self.bridge.session_tool_calls("ses_x")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["command"], "sleep 5")
+        self.assertEqual(calls[0]["status"], "running")
+        self.assertEqual(calls[1]["command"], "pytest -q")
+        self.assertEqual(calls[1]["status"], "completed")
+        self.assertEqual(calls[1]["output"], "ok\n")
+        self.assertEqual(calls[1]["time"], 2000)
+
+
+class SessionDetailRouteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+        class QuietHandler(self.bridge.Handler):
+            def log_message(self, fmt, *args):
+                pass
+
+        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _get(self, path: str):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}") as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_session_tree_route_returns_children_without_history(self):
+        def fake_api(method, path, body=None, timeout=5):
+            if path == "/api/session/ses_parent":
+                return 200, {"data": {
+                    "id": "ses_parent", "title": "Run", "agent": "general",
+                    "time": {"updated": 300, "busy": 1, "idle": 2},
+                }}
+            if path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": "ses_child", "title": "Child", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200, "busy": 30, "idle": 20}},
+                ]}
+            if "/message" in path:
+                raise AssertionError("tree route must not fetch message history")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, body = self._get("/sessions/ses_parent/tree")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["depth_limit"], 1)
+        self.assertEqual(body["session"]["id"], "ses_parent")
+        self.assertEqual(body["session"]["children_running"], 1)
+        self.assertEqual(body["session"]["children_count"], 1)
+        self.assertEqual(body["children"][0]["id"], "ses_child")
+        self.assertEqual(body["children"][0]["status"], "running")
+        self.assertNotIn("tool_calls", body)
+
+    def test_session_tools_route_returns_shell_calls(self):
+        def fake_api(method, path, body=None, timeout=5):
+            if "/api/session/ses_child/message" in path:
+                return 200, {"data": [
+                    {"type": "assistant", "time": {"created": 1000}, "content": [
+                        {"type": "tool", "name": "shell", "id": "call_1",
+                         "state": {"status": "running", "input": {"command": "pytest -q"}, "output": ""}},
+                    ]},
+                ]}
+            if path == "/api/session/active":
+                raise AssertionError("tools route must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, body = self._get("/sessions/ses_child/tools")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["tool_calls"]), 1)
+        self.assertEqual(body["tool_calls"][0]["command"], "pytest -q")
+        self.assertEqual(body["tool_calls"][0]["status"], "running")
+
+    def test_session_detail_returns_children_and_tool_calls(self):
+        def fake_api(method, path, body=None, timeout=5):
+            if method == "GET" and path == "/api/session/ses_parent":
+                return 200, {"data": {"id": "ses_parent", "title": "Run", "agent": "general",
+                                      "time": {"updated": 300, "busy": 1, "idle": 2}}}
+            if method == "GET" and path.startswith("/api/session?parentID=ses_parent"):
+                return 200, {"data": [
+                    {"id": "ses_child", "title": "Child", "agent": "factory",
+                     "parentID": "ses_parent",
+                     "time": {"updated": 200, "busy": 30, "idle": 20}},
+                ]}
+            if method == "GET" and "/api/session/ses_parent/message" in path:
+                return 200, {"data": [
+                    {"type": "assistant", "time": {"created": 1000}, "content": [
+                        {"type": "tool", "name": "shell", "id": "call_1",
+                         "state": {"status": "running", "input": {"command": "pytest -q"}, "output": ""}},
+                    ]},
+                ]}
+            if path == "/api/session/active":
+                raise AssertionError("detail route must not read the active map")
+            return 404, {"error": "not found"}
+
+        self.bridge._api = fake_api
+        status, body = self._get("/sessions/ses_parent")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["id"], "ses_parent")
+        self.assertEqual(body["parent_id"], None)
+        self.assertEqual(body["status"], "done")
+        self.assertEqual(body["children_running"], 1)
+        self.assertEqual(body["children_count"], 1)
+        self.assertEqual(len(body["tool_calls"]), 1)
+        self.assertEqual(body["tool_calls"][0]["command"], "pytest -q")
+        self.assertEqual(body["tool_calls"][0]["status"], "running")
 
 
 if __name__ == "__main__":

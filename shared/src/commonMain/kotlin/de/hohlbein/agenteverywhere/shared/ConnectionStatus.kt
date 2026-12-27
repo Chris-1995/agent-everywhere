@@ -16,6 +16,7 @@ data class ConnectionStatus(
     val vpnLabel: String? get() = VPN_OFFLINE.takeIf { vpn == VpnStatus.OFFLINE }
     val bridgePulses: Boolean get() = bridge == BridgeStatus.CHECKING
     val offlineLabels: List<String> get() = listOfNotNull(bridgeLabel, vpnLabel)
+    val offline: Boolean get() = bridge == BridgeStatus.OFFLINE || vpn == VpnStatus.OFFLINE
 
     companion object {
         const val BRIDGE_OFFLINE = "Bridge offline"

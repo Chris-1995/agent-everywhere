@@ -30,6 +30,70 @@ class FileChatCacheStoreTest {
     }
 
     @Test
+    fun savesAndLoadsMessageActivity() {
+        val dir = Files.createTempDirectory("chat-cache-test")
+        try {
+            val cache = ChatCache(
+                hash = "abc123",
+                messages = listOf(
+                    Message(
+                        "assistant",
+                        "Done",
+                        2,
+                        activity = ToolActivity("shell", "Shell", "completed", "pytest -q"),
+                    ),
+                ),
+            )
+            FileChatCacheStore(dir).save("ses_one", cache)
+
+            assertEquals(cache, FileChatCacheStore(dir).load("ses_one"))
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
+    fun savesAndLoadsMessagePage() {
+        val dir = Files.createTempDirectory("chat-cache-test")
+        try {
+            val cache = ChatCache(
+                hash = "abc123",
+                messages = listOf(
+                    Message(
+                        "assistant",
+                        "Review ready",
+                        2,
+                        page = "https://opencode-server.tail310833.ts.net:4387/session/abc",
+                    ),
+                ),
+            )
+            FileChatCacheStore(dir).save("ses_one", cache)
+
+            assertEquals(cache, FileChatCacheStore(dir).load("ses_one"))
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
+    fun savesAndLoadsOlderPageState() {
+        val dir = Files.createTempDirectory("chat-cache-test")
+        try {
+            val cache = ChatCache(
+                hash = "abc123",
+                messages = listOf(Message("user", "Hello", 1)),
+                olderNext = "cursor-2",
+                olderExhausted = true,
+            )
+            FileChatCacheStore(dir).save("ses_one", cache)
+
+            assertEquals(cache, FileChatCacheStore(dir).load("ses_one"))
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
     fun loadsNullForMissingSession() {
         val dir = Files.createTempDirectory("chat-cache-test")
         try {

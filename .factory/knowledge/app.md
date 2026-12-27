@@ -23,23 +23,29 @@ Application ID: `de.hohlbein.agenteverywhere`.
   question in card order (end flag only on the last call for `SEND_AND_END`).
   `BridgeClient` interface (`sessions(limit)`,
   `createSession(title = "", channel, device, agent)` returning the new session id,
-  `history(sessionId, limit)`, `say(sessionId, text)`,
+  `history(sessionId, limit)`, `say(sessionId, text)`, `sayAudio(sessionId, pcm16Mono16k)`,
   `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
   `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
   `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
   is the one shared send path used by `ChatState` and the notification reply service.
   `PhoneSessionsState` (`sessions`, `loading`, `loadError`, `creating`, `createError`,
-  `openedSessionId`) drives the phone list and new-session flow: a successful empty load
-  sets `createDirectly`, `hasNewSessionRow` marks existing-list entries, `startCreate` /
-  `createFailed` / `created` / `openedSessionHandled` cover retry, adding the created
-  session and opening its chat; `commonTest/PhoneSessionsStateTest.kt` covers it.
+  `loaded`, `unreachable`, `pendingDeleteId`) drives the phone list and new-session flow:
+  a fresh install or second device starts with an empty list and no automatic creation
+  (`startCreate` / `createFailed` / `created` cover the explicit New Session retry;
+  `withSession` adds opened, created or Add Existing sessions; `requestDelete` /
+  `cancelDelete` / `deleted` remove only the local entry). A failed first load keeps the
+  known local list, including an empty list, instead of leaving `sessions` null;
+  `commonTest/PhoneSessionsStateTest.kt` covers it.
   `ChatState` (`ChatState.kt`; `historyLimit` defaults to `CHAT_HISTORY_LIMIT = 100`,
-  the car passes `CHAT_TURNS = 10`, optional `ChatCacheStore`) and `DecisionState`
+  phone and car use that default with `ChatCacheStore`; `recentMessages` keeps the
+  latest `CHAT_TURNS = 10` for the car `ConversationItem`) and `DecisionState`
   (`DecisionState.kt`) hold the conversation and decision state shared by phone and car
   renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
   decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
   and a second send while waiting, and load/send drop blank messages while keeping all
-  loaded pages. `PhoneChat.kt` maps that state for the phone (`phoneChatUi`, hiding the
+  loaded pages. Raw-message history window fixtures shared with the bridge tests are in
+  `tests/fixtures/history_window.json`. `PhoneChat.kt` maps that state for the phone
+  (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
   (`commonMain` expect / `jvmCommonMain` actual = `Dispatchers.IO`, because commonMain
@@ -123,34 +129,37 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `HostValidator` lives in `androidx.car.app.validation`; `createHostValidator()` returns
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
-- Session list: `ListTemplate` with one `ConversationItem` per opencode session from
-  `GET /sessions`, preceded by a selectable `New session` `Row`. Selecting a session pushes
-  `ChatScreen` (or `DecisionScreen` for a decision kind). With an existing list the row
-  creates a session through `createCarSession(client)`, which calls the shared
-  `createSession(title = "", channel = "car", device = "android-auto", agent = "general")`;
-  a blank title stays blank so opencode names it from the conversation. The created session
-  is added to the list and its chat is pushed; returning to the list reloads it so the
-  opencode title appears. A successful load of an empty list creates directly once, like
-  the phone; a creation error shows as a row and keeps the `New session` row usable for a
-  retry. `CarSessionsState.loadFailed` keeps the loaded list and turns a first-load null
-  into an empty list, so a failed first load shows the error row instead of the loading
+- Session list: `ListTemplate` with `ConversationItem`s for the sessions in the device-local
+  chat list (`filesDir/local-chats.json` via `FileChatListStore`), capped to the host's
+  six-row budget (`SESSION_LIST_MAX_ITEMS = 6`; extra sessions end in a
+  `More sessions — remove one to see the rest` row), preceded by selectable
+  `New session` and `Add Existing` `Row`s. A fresh install starts empty and shows the `New session` and `Add Existing` rows;
+  nothing is created automatically. Selecting a session pushes `ChatScreen` (or
+  `DecisionScreen` for a decision kind). The row creates a session through
+  `createCarSession(client)`, which calls the shared `createSession(title = "", channel =
+  "car", device = "android-auto", agent = "general")`; a blank title stays blank so
+  opencode names it from the conversation. The created session is added to the local list
+  and its chat is pushed; returning to the list reloads it so the opencode title appears.
+  A creation error shows as a row and keeps the `New session` row usable for a retry.
+  `CarSessionsState.loadFailed` keeps the loaded list and turns a first-load null into an
+  empty list, so a failed first load shows the known list/error row instead of the loading
   spinner; `buildSessionListTemplate` shows the load error plus a clickable `Retry` row
   (reload) when the bridge is reachable.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
-  `error`, `loading`, loads `history(session.id, limit = 10)` and trims it to the latest ten
-  non-blank messages, and sends through `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin
-  wrapper that owns a `ChatState`, launches on `Dispatchers.Main` and
-  calls `invalidate()` on load completion and through the change callback around a send.
-  `send` sets `waiting` and calls the callback before `say` (loading template), appends
+  `error`, `loading`, loads `history(session.id, limit = historyLimit)` (default
+  `CHAT_HISTORY_LIMIT = 100`, cached older pages kept), and sends through
+  `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin wrapper that owns a
+  `ChatState`, launches on `Dispatchers.Main` and calls `invalidate()` on load
+  completion and through the change callback around a send. `send` sets `waiting` and
+  calls the callback before `say` (activity row while the turn runs), appends
   `reply.user` plus assistant message with `reply.time` or sets `error`, drops blank
-  entries and trims `messages` to the latest ten, then clears `waiting` and calls the
-  callback again. `waiting`
+  entries, then clears `waiting` and calls the callback again. `waiting`
   ignores a second reply while a turn is pending. Empty history
   and errors still build one `ConversationItem` with placeholder message `No messages yet`
   and the chat callback, so the reply affordance stays available; a history or send error
   adds a `Row` with the error text below it. `buildChatTemplate` in `ChatTemplate.kt` shows
-  the latest ten non-blank messages; sender is `Me` for role `user` and `Agent` otherwise
-  (the template truncates at ten). Design: `CarMessaging.kt` holds the shared `selfPerson`,
+  the latest ten non-blank messages in the `ConversationItem`; sender is `Me` for role
+  `user` and `Agent` otherwise (the template truncates at ten). Design: `CarMessaging.kt` holds the shared `selfPerson`,
   `senderNameFor(role)`, `carMessage`, `recentMessages`, `placeholderMessage` and
   `loadingTemplate` used by both car templates. `ConversationItem` keeps the message
   sender as a `Bundle` and `Person` reads it back through `Bundle`; JVM unit tests stub
@@ -167,36 +176,46 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - `ConversationItem` needs a non-empty message list (library `checkState`) and a
   `ConversationCallback`; `Person` needs both name and key (`Me` / `me`).
   `buildSessionListTemplate` takes sessions, `loading`, an optional error text, `status`,
-  `creating`, `createError`, `onCreate` and `onSelected`: it shows the loading template
-  while loading or creating, offline status rows, an error row for a failed load, a
-  creation-error row, the `New session` row, then one `ConversationItem` per session.
+  `creating`, `createError`, `onCreate`, `onAddExisting` and `onSelected`: it shows the
+  loading template while loading or creating, offline status rows, an error row for a
+  failed load, a creation-error row, the `New session` row, the `Add Existing` row
+  (disabled while offline), then `ConversationItem`s for the sessions that fit in the
+  six-row budget (a `More sessions — remove one to see the rest` row when truncated).
   A blank title stays empty (also in the chat header and notifications, no `(untitled)`
   placeholder); previews take up to five non-blank messages, otherwise one `No messages
   yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
-  its title and sets `Action.BACK` as start header action, and the delete confirmation
-  skips the session title row; `ChatTemplateTest` covers blank headers for loading and
-  loaded chat and `SessionListTemplateTest` the blank delete confirmation. Unit test
+  its title and the delete confirmation skips the session title row. Every car
+  ListTemplate/Message/Pane template sets `Action.BACK` as start header action through
+  `statusHeader` (the SearchTemplates set it directly); on the root session list the
+  `SessionsScreen` `OnBackPressedCallback` cancels a pending delete or leaves the car app
+  with `CarContext.finishCarApp()` because `ScreenManager.pop()` is a no-op at the root.
+  `ChatTemplateTest` covers blank headers for loading and loaded chat and
+  `SessionListTemplateTest` the blank delete confirmation. Unit test
   `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
-  (direct create only after an empty successful load, fixed car create values, error
-  rows, retry, created-session dedupe, clearing `unreachable` after a successful create)
-  and `SessionListTemplateTest.kt` covers the row and loading/error states and the pure
-  `sessionSelection` index mapping (status rows, creation error, `New session`, sessions).
-- `SessionsScreen` loads sessions plus histories (`limit = 10`, history limit 5) off the
-  main thread with `CoroutineScope(SupervisorJob() + Dispatchers.IO)` (dependency
-  `kotlinx-coroutines-android:1.9.0`), posts the result on `Dispatchers.Main` and calls
-  `invalidate()`; a fetch error becomes an empty list plus a hint row; the scope is
-  cancelled on `ON_DESTROY`. `CarSessionsState` holds `sessions`, `loaded`, `unreachable`,
-  `error`, `loading`, `creating` and `createError`; `createDirectly` mirrors the phone's
-  empty-list rule (the car screen pushes the chat itself, so it does not track an open id). `ON_START` after the first start reloads the list on
-  returning from chat/decision. Unit test
+  (explicit create, fixed car create values, error rows, retry, created-session dedupe,
+  clearing `unreachable` after a successful create, local `requestDelete`/`cancelDelete`/
+  `deleted`) and `SessionListTemplateTest.kt` covers the row and loading/error states and
+  the pure `sessionSelection` index mapping (status rows, creation error, `New session`,
+  sessions).
+- `SessionsScreen` loads the device-local list plus server sessions and histories
+  (`limit = 10`, history limit 5) off the main thread with `CoroutineScope(SupervisorJob()
+  + Dispatchers.IO)` (dependency `kotlinx-coroutines-android:1.9.0`), keeps the local list
+  in `entries`, serialises every read-modify-save through `listMutex` and bumps
+  `listGeneration` on local create/remove so an in-flight fetch is discarded and re-fetched
+  instead of overwriting the change; it posts the result on `Dispatchers.Main` and calls
+  `invalidate()`. The scope is cancelled on `ON_DESTROY`. `CarSessionsState` holds
+  `sessions`, `loaded`, `unreachable`, `error`, `loading`, `creating`, `createError` and
+  `pendingDelete` (no server-delete loading or error state); `ON_START` after the first
+  start reloads the list on returning from chat/decision. Unit test
   `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
   `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
   android workflow runs shared unit tests with `gradle :shared:testDebugUnitTest --no-daemon`
   and car unit tests with `gradle :car:testDebugUnitTest --no-daemon` after
-  `:app:assembleDebug`. A successful car delete also removes the session's
+  `:app:assembleDebug`. A local `Remove from list` also removes the session's
   `filesDir/chat-cache/<session>.json` through the shared `FileChatCacheStore`.
-- Waiting: the template `setLoading(true)` while sessions or an answer are pending,
-  `invalidate()` when they arrive. `ListTemplate.Builder.build()` throws when loading is
+- Waiting: the session and decision lists use the loading template while loading; chat
+  shows the latest activity row during a turn, then `invalidate()` when answers or
+  activity arrive. `ListTemplate.Builder.build()` throws when loading is
   false and the list is empty, so an empty or failed session list shows one hint `Row`.
   `onGetTemplate` uses cached state only; the network runs in a coroutine. No interim text
   messages.
@@ -204,6 +223,26 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ConversationCallback.onTextReply(replyText)`. `MessagingStyle` notifications with a reply
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
   Text goes unchanged to the bridge, no second confirmation.
+- Car voice recording: `ChatTemplate` shows a voice row (idle/recording/transcribing/retry
+  and voice error). `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
+  `RECORD_AUDIO` permission) on a user tap and requests permission via
+  `CarContext.requestPermissions` (parked-safe). Recording reads 16 kHz mono 16-bit PCM
+  in 512-byte chunks (`CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE`) until the user stops it
+  (no pause stop), capped at `CarVoiceRecorder.MAX_AUDIO_BYTES` = 16 MiB (the bridge's
+  `AUDIO_MAX_BYTES`); reaching the cap stops capture and shows `Recording too long` without
+  keeping the audio. It requests transient-exclusive audio focus (speech/navigation
+  attributes) before `startRecording()`, abandons it on stop, destroy and capture end,
+  and a focus loss stops capture as `Recording stopped`. `stopAndSend` uploads through
+  `ChatState.sendAudio`/`BridgeClient.sayAudio` and shows the answer in the same chat.
+  Errors keep the PCM for retry; permission/short-audio/too-long errors discard it. A kept
+  recording's error row can discard it, an active voice row is reserved within the
+  six-item limit, and a host-closed microphone moves the recorder to an error state.
+  `sayAudio` posts to `/sessions/<id>/audio` with a 19-minute read timeout (9 chunks *
+  120 s plus the turn); `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused
+  keeps the PCM). `ChatState.send` returns true for any attempted send, including a
+  failed one whose error the phone restores into the composer; false only for the early
+  blank/not-loaded/waiting guard. `CarVoiceRecorder` is the pure state machine covered
+  by car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service
@@ -292,16 +331,43 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `session-load-timings.txt` to the E2E results directory. The session `LazyColumn` carries
   test tag `sessions_list` so that test can scroll to the last preview row; without the
   scroll a ten-row list does not compose its last row on shorter screens.
-- Phone sessions and new session (#47, #49): `MainActivity` shows `PhoneApp` when no
-  `session_id` extra is present, otherwise the decision page. `PhoneApp` uses
+- Phone run tree (#203): session rows with children (or `children_running > 0`) open
+  `AeSessionTreeScreen` instead of the chat via `Session.hasRunTree(localSessions)`
+  (`childrenRunning > 0 || childrenCount > 0 || root factory run || any local child`), so a finished server
+  run whose children are not in the device-local list still opens its tree; the row shows
+  `children_running` next to its kind icon. The tree loads `client.sessionTree(id)`
+  (`GET /sessions/<id>/tree`) once for the parent and its server-side children, so
+  children that were never opened on this device still appear; `SessionTree` carries the
+  parent, children and `depthLimit` (the tree response carries no shell calls). Each
+  visible tree row loads its shell calls lazily with `client.sessionToolCalls(id)`
+  (`GET /sessions/<id>/tools`, falling back to `sessionDetail(id)`), so the rows show
+  before the per-session history fetches finish. The tree shows the parent row, direct
+  children indented one level (depth limit is visible in the header) and shell tool
+  calls under their session; both row types indent with the `Space4` spacing token per
+  level. A blank session title renders no title text and never an `(untitled)` or
+  `Session` header placeholder (same phone title rule as the list). Tapping a session
+  opens its chat, tapping a tool call
+  opens its command/output screen. Phone `ChatListEntry`, `FileChatListStore`,
+  `toSessions`/`refreshFrom`, `PhoneSessionsState.previewsLoaded` and `SessionsFlow.open`
+  keep the metadata through `SessionMeta` (`meta()`, `applyMeta()`, `mergedFrom()`,
+  `mergedFromKeepingCounts()` in `Models.kt`) instead of hand-copied fields; dropping
+  them makes the count 0 and the tree empty. `PhoneApp` registers a `BackHandler` for
+  the tree: back closes the tool output first, then returns to the session list.
+  `FakeBridgeServer` serves `parent_id`/`status`/`children_*` in `/sessions`, plus
+  `/sessions/<id>/tree` and `/sessions/<id>/tools`; `PhoneE2ETest.factoryRunTree_…`
+  covers the overview count, tap-to-tree, indentation, child metadata/chat, shell
+  output and back navigation.
+- Phone sessions and new session (#47, #49): `MainActivity` always shows `PhoneApp`;
+  a `session_id` extra becomes `initialSession`/`openRequest` (no `session_kind` means
+  decision) so `PhoneApp` routes it through `SessionsFlow` like any other open. `PhoneApp` uses
   `SessionsFlow`: it loads `client.sessions(limit = 10)` first and publishes the rows, then
   requests all previews with one aggregate `sessionsWithMessages(limit = 10, historyLimit
   = 5)` call and fills them through `PhoneSessionsState.previewsLoaded` (a failed preview
   request leaves the rows empty, no load error; a reload invalidates earlier preview
-  results by generation). With an empty
-  list it immediately calls `client.createSession(title = "", channel = "phone")` (no
-  title prompt), with existing sessions the first row is `+ New Session`, and selecting a
-  row or a successful creation opens the right screen: a decision-kind session opens
+  results by generation). With an empty device-local list it shows the `+ New Session`
+  row and does not create automatically; the row sits above existing local sessions, and
+  selecting a row, the New Session row or a successful creation opens the right screen: a
+  decision-kind session opens
   `DecisionPage(sessionId, client, onBack)`, other sessions open the chat. Each row shows
   the title only when it is non-blank (no `(untitled)` placeholder; blank stays an empty
   title, also in the chat header and the shared delete dialog), the kind icon from
@@ -329,8 +395,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `GET /sessions` is in flight and none after. A failed reload keeps the existing rows and shows
   `loadError` with a Retry row above the list (an unreachable bridge sets no error there
   and leaves the status indicator at `Bridge offline`); `createError` uses the same row.
-  An empty list that failed to reload shows `loadError` with Retry for the load, and a
-  reload in progress shows a spinner instead of `Creating session`. A list reload with
+  An empty device-local list still shows the content list with `+ New Session`; a failed
+  reload shows `loadError` with a Retry row above it (an unreachable bridge keeps the
+  offline status with a Retry action), and a reload in progress shows the
+  `Reloading sessions` row. While a create is in flight `Creating session` replaces the
+  list. A list reload with
   existing rows disables the `PullToRefreshBox` overlay indicator and shows one
   `Reloading sessions` row (`sessions_reloading`) in the content column between the
   header (`sessions_header`) and the list, so it cannot cover `+ New Session`; the
@@ -338,6 +407,76 @@ Application ID: `de.hohlbein.agenteverywhere`.
   from the reload spinner. `DecisionPage` takes an optional `onBack` for the
   in-app decision route (`BackHandler` plus a Back button); with the `session_id` intent
   extra it stays root without a back action.
+- Older messages (#141, decisions #112/#114): `ChatState.loadOlder()` calls
+  `BridgeClient.historyPage(sessionId, before, limit = CHAT_OLDER_PAGE = 20)`
+  (`HttpBridgeClient` requests `/sessions/<id>/history?limit=N&before=<encoded cursor>`
+  and parses `messages`/`next`/`has_more`; a response without both `next` and `has_more`
+  is an unsupported legacy bridge and returns `null`).
+  When the cursor is unknown it walks from the newest page through `next` until
+  messages older than the loaded window appear; raw pages can overlap across calls, so
+  boundary messages repeated by an older page are dropped before accumulation,
+  `splitOlderMessages` finds the longest contiguous overlap and separates the older
+  prefix from newer tail messages (the newest page can carry messages newer than the
+  loaded window), `mergeOlderMessages` prepends the older prefix oldest-first into the
+  latest list (a send or reload finishing in flight is kept) and matches only the page
+  tail against the loaded head: assistant text may change at the same role/time while
+  existing entries stay authoritative, a same-key user message with another text stays
+  a distinct older turn, and blanks are filtered; newer tail messages merge at the end.
+  `loadOlder` resets `loadingOlder` in a `finally` so a cancelled car history screen
+  (shared `ChatState`) does not leave the load row stuck. `ChatCache` also persists the older cursor
+  and exhausted flag, so a reload keeps the cursor and a reopened fully loaded chat stays
+  exhausted without walking again. `hasMoreOlder` stays true for a non-cleared loaded chat
+  and from a cache with `olderExhausted` false, regardless of how many visible messages a
+  raw-limited reset/tail window returned; exhaustion is recorded only when a supported
+  older page result has no older messages or no next cursor (or an empty reset clears the
+  chat), and an unsupported `null` page leaves `hasMoreOlder` and the cache unexhausted so
+  a later bridge upgrade can still page; the start-of-session hint appears once no older
+  page remains.
+  `PhoneChatUi` carries `hasMoreOlder` and `loadingOlder`; `AeChatScreen` mounts the
+  `PullToRefreshBox` only while `hasMoreOlder` is true (so a pull with no older page
+  cannot leave the Material indicator stuck), holds a local `pullRefreshing` flag until
+  two composition frames after the fetch, keys and markdown control state use stable
+  role/time/text occurrence keys so prepending keeps the position and form state, only a
+  changed newest message scrolls to item 0, and `Start of session` shows above the oldest
+  message. Car `ChatScreen` uses `ChatState` with the shared default
+  `CHAT_HISTORY_LIMIT = 100` and the `FileChatCacheStore` under `filesDir/chat-cache`
+  (the same cache local removal cleans) so the history screen has loaded pages and cached
+  history. The chat `ItemList` is selectable (a `ConversationItem` has no click listener
+  and a selectable list cannot mix in row click listeners): index mapping in
+  `buildChatTemplate` routes the `ConversationItem`, the `History` row (shown
+  whenever the six-item budget allows) and the other action rows; tapping the
+  `ConversationItem` opens history regardless; the
+  `ConversationItem` still shows the newest ten messages for replying and carries
+  `chatCallback` for voice replies, plus a clickable `Load older messages` row that
+  becomes disabled while loading. Both open the separate `ChatHistoryScreen` (sharing
+  the chat's `ChatState`, with its own VPN watcher) so host back pops to `ChatScreen`
+  and from there to the session list; the history screen queries
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` (fallback 6, library cap
+  100) and sizes the list so no more than the host limit of rows is sent.
+  `buildChatHistoryTemplate` renders newest messages first as plain-text Rows
+  (`markdownToPlainText`, sender via `messageSenderLabel`) with a stable-format `Load
+  older` row at the top (`Loading older messages…` secondary text and disabled while
+  fetching, titles/count unchanged) that calls `ChatState.loadOlder()` through the
+  bridge `?before=` cursor when the window reaches the oldest loaded message, or advances
+  locally through already loaded older messages without a bridge call, and moves the
+  window back one page. Paging is anchored to the oldest displayed message key
+  (`HistoryPaging`: `historyMessageKeys` = role/time/text hash plus occurrence counted
+  from the oldest side, `historyWindow` takes messages strictly older than the boundary)
+  instead of a skip count from the newest end, so a new message arriving at the newest
+  end between Load older taps cannot shift the next window into a duplicate, and a
+  partial window or a status row changing the slot count keeps the same boundary. The
+  screen records the oldest rendered key and `nextOlderStep`/`advanceTo` only move the
+  boundary when older messages exist; `historyWindow`/`historyVisibleMessages` and
+  `HistoryPaging` are pure and unit-tested. Messages whose `markdownToPlainText` is
+  blank are filtered out of the history window instead of rendering raw Markdown.
+  `Start of session` replaces the top row once no older page remains; an error is
+  attached as secondary text on the top row to keep row titles/count stable, status rows
+  count against the same limit, and empty history shows `No messages yet`. `ChatScreen`
+  and `ChatHistoryScreen` keep the list visible while `loadingOlder`. `ChatState` has
+  `addOnChangeListener`/`removeOnChangeListener` (notified on load start/finish, send
+  updates, older-page loading and pending changes); `ChatHistoryScreen` subscribes and
+  invalidates on shared-state changes plus removes the listener on destroy, so a reload
+  triggered by `ChatScreen` updates an open history screen.
 - Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
   is an overload whose interface default delegates to the old `say`, so existing fakes and
   notification replies keep working; `sendReply` takes the optional callback.
@@ -409,6 +548,42 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ChatStateTest.partialAnswerKeepsMarkdownForTheRenderer` and the phone E2E test
   `markdown_rendersFormatted_inPreviewAndChat`, which checks the preview, rendered
   spans, code scroll/copy, wrapping/scrolling table cell and link chooser/page overlay.
+- Phone Markdown extras (#137): `MarkdownInline.Image` (URL + alt) renders through
+  `AeMarkdownImage` in `AeMarkdownExtras.kt` (http/https/data URIs; bitmap decode is an
+  expect/actual `decodeImageBytes` in jvmCommonMain with `BitmapFactory` on Android and
+  Skia `Image.makeFromEncoded` on desktop; `.svg` URLs and `data:image/svg+xml` go through
+  `parseSvg`, 4 MiB cap, 5 s connect / 10 s read timeout). `MarkdownSvg.kt` parses inline
+  SVG into `SvgGraphic` (`viewBox`, shapes, path data, text, inherited fill/stroke/opacity,
+  translate/scale/rotate, `currentColor`) and `AeMarkdownSvg.kt` draws it on a Compose Canvas
+  using `PathParser`, design tokens and `AeSvgGraphic`; single-line `<svg>` paragraphs that
+  the Markdown parser emits as HTML_TAG tokens are also recognized. HTML blocks/fragments
+  with radio inputs, text inputs/textarea and buttons become `MarkdownBlock.Interactive`;
+  `MarkdownInteractive.kt` parses them and holds `MarkdownControlState` (radio map, text map,
+  pressed button) with pure `apply(MarkdownControlEvent)`. `AeInteractiveBlock` renders
+  Material3 `RadioButton`, `OutlinedTextField`, `Button`/`OutlinedButton` with `AeTheme` and
+  `DesignTokens`, test tags `markdown_radio_*`, `markdown_text_*`, `markdown_button_*`;
+  `AeMarkdown` keeps local control state and accepts `controlState`/`onControlEvent`
+  overrides (also passed from `AeChatScreen`). Covered by `commonTest/MarkdownExtrasTest.kt`
+  (image, SVG, controls parsing and interaction state; `MarkdownModelTest` still passes).
+  Follow-up hardening (round 2): HTML/SVG mentions inside Markdown code spans or ordinary
+  prose stay literal text; a paragraph containing SVG plus prose splits into text paragraphs
+  and SVG blocks (wrapper-only HTML dropped, multiple SVGs preserved); interactive blocks in
+  one message get collision-free keys/groups (`b<n>_` prefix on repeats). `AeMarkdown` also
+  renders images inside headings, table cells and linked inline content via
+  `markdownInlineSegments` (linked images stay clickable). `AeChatScreen` keys LazyColumn
+  rows by original message index and hoists `MarkdownControlState` per message
+  (`messageControlStateKey` = index, role, time, text hash) so scrolling keeps field values;
+  a pressed button sends its label as a chat message when no host `onControlEvent` is set,
+  which gives phone and desktop a bridge path without extra wiring.
+  Follow-up hardening (round 3): `markdownControlPrompt` builds that button message from
+  the message's control state (selected radio labels, non-blank text box values and the
+  button label). Standalone radios pair with a following text or a `<label for=...>`
+  matching their `id`. SVG transforms are kept as an affine matrix in source order
+  (`SvgTransform(a,b,c,d,e,f)`, rotate centre and matrix supported) and applied in
+  `AeSvgGraphic`, default fill is `currentColor`, the common CSS named colours resolve,
+  and the Canvas clips to its bounds. Data URIs load on `ioDispatcher` with the same
+  4 MiB cap as network images; `AeMarkdownImageCache` (screen-level, including failed
+  loads, 32 entries) keeps images instant when LazyColumn rows remount.
 - Phone connection status (#48): `rememberVpnConnection` in `PhoneStatus.kt` wraps the
   shared `VpnWatcher` and is owned once per `PhoneApp` (passed to sessions, chat and
   decision) and once in a direct `DecisionPage`; updates arrive from the network callback
@@ -449,16 +624,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   shared car helper with the session kind; tapping it launches `MainActivity` with
   `session_id`, `session_title` and `session_kind`, which opens
   `PhoneApp(initialSession = ...)` directly in the chat or decision screen, and
-  `onNewIntent` updates an already running activity. A `session_id` without kind keeps
-  the old direct decision route. Notification replies use the same
-  `NotificationReplyService` and `sendReply` path as the car, and mark-as-read cancels
-  the notification.
-- Phone delete feedback (#83): the pull-to-refresh overlay indicator is disabled (#71)
-  and reloads show the content `Reloading sessions` row, so an automatic post-delete
-  reload cannot show a pull-to-refresh spinner. Confirming delete shows `Deleting…`
-  (`session_deleting_<id>`) on the affected row while `deletingSessionId` is set and
-  hides its overflow menu; other rows' menus stay disabled. Covered by the phone E2E
-  delete/pull tests (gated delete and list latches, plus a fast pull).
+  `onNewIntent` updates an already running activity. A `session_id` without kind opens
+  through `PhoneApp` as a decision session, so it is added to the local list like any
+  other open. Notification replies use the same `NotificationReplyService` and
+  `sendReply` path as the car, and mark-as-read cancels the notification.
+- Phone local removal (#83, #113, #116): the pull-to-refresh overlay indicator is
+  disabled (#71) and reloads show the content `Reloading sessions` row. Each row overflow
+  opens `Remove from list` (test tag `session_remove_<id>`); confirming
+  `AeDeleteSessionDialog` removes only the device-local entry and its chat cache, never
+  the server session and no DELETE request. Covered by the phone E2E remove-from-list
+  and reload tests plus a fast pull.
 - `DecisionPage(sessionId, HttpBridgeClient())` loads the card on `Dispatchers.IO` via
   `BridgeClient.card`, renders `title`, `subtitle`, each question label and option
   label/hint, marks the option whose id equals `question.recommended` with `Recommended`,
@@ -470,35 +645,51 @@ Application ID: `de.hohlbein.agenteverywhere`.
   to `Closed`, other failures to `Failed("Could not load the card")` or `Open.error`.
   `app` declares `kotlinx-coroutines-android:1.9.0` directly.
 
-## Session delete (#51)
+- App version (#184): `AppVersionInfo(versionCode: Int?, versionName, buildDate)` in
+  `shared/commonMain/AppVersionInfo.kt` formats `versionLine` as
+  `<versionCode> · built <yyyy-MM-dd>`, or `built <yyyy-MM-dd>` when `versionCode` is null
+  (both covered by `AppVersionInfoTest`). `AeSessionsScreen` takes `versionInfo` and shows
+  a quiet `About` entry below the last session row (`sessions_about`); `AeAboutDialog`
+  shows the line, `versionName` and copies the exact line to the clipboard via
+  `LocalClipboardManager` (tags `about_dialog`, `about_version`, `about_close`, E2E
+  `aboutDialog_showsVersionAndCopiesTheLine`). `appVersionName` in `gradle.properties` is
+  the single source for the version name read by both `app` and `desktop`. Phone builds
+  the values from `BuildConfig.VERSION_CODE`/`VERSION_NAME` and `BUILD_DATE`, generated in
+  `app/build.gradle.kts` (`buildConfig = true`, `LocalDate.now(ZoneOffset.UTC)`); desktop
+  gets `desktopVersionInfo` (`versionCode = null`) from the `generateBuildInfo` task in
+  `desktop/build.gradle.kts`, which declares `buildDate` and `appVersionName` as task
+  inputs so a new date reruns it. In Gradle Kotlin DSL `java.time.LocalDate` does not
+  resolve (`java` is the Java extension); import `java.time.LocalDate`/`ZoneOffset` at
+  the top of the script.
 
-- `BridgeClient.deleteSession(sessionId): Boolean` calls `DELETE /sessions/<id>`; `HttpBridgeClient`
-  returns `true` on 2xx, `false` on 404 (already gone), maps other non-2xx to
-  `BridgeResponseException` and transport failures to `IOException`.
-- Phone: `PhoneSessionsState` holds `pendingDeleteId` / `deletingSessionId` / `deleteError`
-  (`requestDelete`, `cancelDelete`, `startDelete`, `deleted`, `deleteFailed`). Each session row
-  has an overflow icon button (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that
-  opens a `DropdownMenu` with the red `Delete` item (test tag `session_delete_<id>`); tapping it
-  opens `AeDeleteSessionDialog` in `AeDeleteDialog.kt` (test tag `delete_dialog`) before
-  the call (#70, #82). It is a `BasicAlertDialog` around its own `Surface`, styled from
-  `AeDeleteDialogStyle`: `Radius.Large` shape, `surfaceRaised` container, no tonal
-  elevation, `Space4` horizontal window inset and `widthIn(max = 480.dp)`, `Space6`
-  content padding, title/body in the title/body type styles and `ink`/`inkMuted`, and
-  one full-width action row with `OutlinedButton` Cancel (test tag `delete_cancel`) and
-  a `dangerSoft`/`danger` Button Delete (test tag `delete_confirm`) at `Space3` gap.
-  Title and body carry tags `delete_title` and `delete_body`. That replaces the default
-  Material3 full-radius dialog that clipped the leading title letter. After success the
-  row is removed and the list reloads, so deleting the only session triggers the existing
-  empty-list create rule. A reload requested while a load is in flight is queued and the
-  in-flight response is discarded as stale, so a deleted row cannot come back; both
-  `startLoad` and `loaded` clear a stale `deleteError`.
-- Car: each `ConversationItem` gets one `Delete` action (trash icon `ic_delete`, danger tint)
-  that opens `buildDeleteConfirmationTemplate` (`Delete` / `Cancel` rows, optional error row,
-  loading while deleting); `CarSessionsState` holds `pendingDelete` / `deleting` /
-  `deleteError`. Confirming deletes through the client, clears the confirmation and reloads
-  the list (empty list creates directly as before). Deleting a decision-kind session goes
-  through the same confirmation. The car reload queues a fetch requested while one is in
-  flight and discards the stale response; `loadStarted` / `loaded` clear `deleteError`.
+## Session delete (#51; local-list switch #113, #116)
+
+- `BridgeClient.deleteSession(sessionId): Boolean` / `HttpBridgeClient` still map
+  `DELETE /sessions/<id>` (2xx true, 404 false, other non-2xx `BridgeResponseException`,
+  transport failures `IOException`), but no app flow or screen calls it: server sessions
+  are never deleted from the app.
+- Phone: `PhoneSessionsState` holds only `pendingDeleteId` (`requestDelete`,
+  `cancelDelete`, `deleted`). Each session row has an overflow icon button
+  (`AeIcons.Overflow`, muted, test tag `session_menu_<id>`) that opens a `DropdownMenu`
+  with `Remove from list` (test tag `session_remove_<id>`); tapping it opens
+  `AeDeleteSessionDialog` in `AeDeleteDialog.kt` (test tag `delete_dialog`) asking
+  `Remove from list?` with Cancel/Remove (#70, #82). It is a `BasicAlertDialog` around its
+  own `Surface`, styled from `AeDeleteDialogStyle`: `Radius.Large` shape, `surfaceRaised`
+  container, no tonal elevation, `Space4` horizontal window inset and `widthIn(max =
+  480.dp)`, `Space6` content padding, title/body in the title/body type styles and
+  `ink`/`inkMuted`, and one full-width action row with `OutlinedButton` Cancel (test tag
+  `delete_cancel`) and a `dangerSoft`/`danger` Button Remove (test tag `delete_confirm`)
+  at `Space3` gap. Title and body carry tags `delete_title` and `delete_body`. Confirming
+  calls `removeFromList`: only the local entry and the session's chat cache are removed,
+  and the reload/refresh cannot bring the row back because `SessionsFlow` serialises list
+  read-modify-save and bumps its list generation on remove.
+- Car: each `ConversationItem` gets one `Remove` action (trash icon `ic_delete`, danger
+  tint) that opens `buildDeleteConfirmationTemplate` (`Remove from list?` header, optional
+  session title row, status rows, `Remove` / `Cancel` rows). `CarSessionsState` holds only
+  `pendingDelete`; `deleted(sessionId)` removes the row locally and `SessionsScreen`
+  persists `withoutSession` under `listMutex` with a `listGeneration` bump, then removes
+  the chat cache. There is no delete loading template, no delete error state and no client
+  delete call.
 
 ## Desktop (Compose Desktop)
 
@@ -517,18 +708,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   notifications, `VpnWatcher`/`rememberVpnConnection` and `BackHandler` stay in `app`;
   `desktop` passes `vpnConnected = true`. The shared screens use the shared design
   tokens, session/status vector icons and chat/decision state.
-- Shared flows in `commonMain`: `SessionsFlow` owns load (sessions first, then parallel
-  histories with the load generation discarding stale responses, plus the queued-reload
-  stale-response loop), create (empty-list direct create with channel/device) and
-  delete confirmation for both phone and desktop; `DecisionPageFlow` owns card load,
-  selection and send, including reachability and failed-send recovery.
-  `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest` cover both paths,
-  including sessions visible before gated histories finish and failed histories.
-- The desktop app has the session list (new session, preview, kind icon, reload,
-  delete confirmation, empty-list direct create), chat (history, send, waiting spinner,
-  errors, ready to retry a failed send), decision page (questions, options, hints,
-  recommended marker, Send and Send and end), bridge status indicators and a settings
-  screen. No speech pipeline yet (mic/camera/gestures later, `notebook` channel).
+- Shared flows in `commonMain`: `SessionsFlow` owns the device-local list load (server
+  list then aggregate previews, generations discarding stale responses, queued reloads
+  and mutations serialised on `ioDispatcher` under a `Mutex`), explicit create
+  (channel/device) and local removal confirmation for both phone and desktop;
+  `DecisionPageFlow` owns card load, selection and send, including reachability and
+  failed-send recovery. `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest`
+  cover both paths, including fresh installs, local add/remove, metadata cache, sessions
+  visible before gated histories finish and failed histories.
+- The desktop app has the device-local session list (new session, preview, kind icon,
+  reload, Remove from list confirmation), chat (history, send, waiting spinner, errors,
+  ready to retry a failed send), decision page (questions, options, hints, recommended
+  marker, Send and Send and end), bridge status indicators and a settings screen. No
+  speech pipeline yet (mic/camera/gestures later, `notebook` channel).
 - Settings: bridge URL and channel (`notebook` default, `phone`, `car`) persist to
   `$XDG_CONFIG_HOME/agent-everywhere/desktop.properties` (fallback
   `~/.config/agent-everywhere/desktop.properties`); blank URL, a URL without an
@@ -565,18 +757,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the VPN status in E2E status-pill checks; it reaches sessions, chat and decision
   (including a direct `session_id` decision page).
   Test tags on the shared `AeSessionsScreen`, `AeChatScreen` and `AeDecisionPage` cover
-  `sessions_list`, session rows and delete, delete confirmation (`delete_dialog`,
-  `delete_title`, `delete_body`, `delete_cancel`, `delete_confirm`), status icons
+  `sessions_list`, session rows, `session_menu_<id>`, `session_remove_<id>` and local
+  removal confirmation (`delete_dialog`, `delete_title`, `delete_body`, `delete_cancel`,
+  `delete_confirm`), status icons
   (`status_bridge`, `status_vpn`), chat input/send/back and decision options/buttons.
   The E2E tests cover list/chat/reply, initial load showing one indeterminate spinner
   with the header and `VPN offline` status pill visible (with a `sessionListGate` on
   `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh gesture showing the
   `sessions_reloading` row while its `GET /sessions` is in flight, composer short and
   long multi-line paste with cursor placement, markdown preview/chat, waiting and failed
-  send, decision selection/end, delete cancel/confirm, the delete dialog at 1.5x
-  accessibility font scale, the delete row's `Deleting…` state and the content reload
-  row after the delete (gated `FakeBridgeServer` delete/list latches) with a deliberate
-  pull gesture showing the same content row, empty-list creation, list error/retry,
+  send, decision selection/end, remove-from-list cancel/confirm (server session kept,
+  no DELETE request), the remove dialog at 1.5x accessibility font scale, the content
+  reload row after removal (gated list latch and fast pull), empty-list creation,
+  list error/retry,
   reload indicator bounds and status-pill separation (exactly one progress node between
   header and `+ New Session`), bridge offline without a reload indicator, a gated
   history that keeps the header and rows visible before previews arrive,
@@ -596,7 +789,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   deliver later intents through activity-task flags, and capture screenshots with shell
   `screencap` under `/data/local/tmp/agenteverywhere-e2e`. Activity starts and
   `onNewIntent` briefly detach the Compose hierarchy, so wait helpers swallow Compose's
-  `No compose hierarchies found` exception and retry until timeout. Workflow job `emulator-e2e`
+  `No compose hierarchies found` exception and retry until timeout. On the slow
+  software-rendered emulator the new input text can arrive one composition after
+  `performTextInput`, so send clicks first call `waitUntilTagEnabled("chat_send")` (an
+  earlier click on the still-disabled node is a silent no-op). Workflow job `emulator-e2e`
   depends on `debug`,
   boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
   it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
@@ -670,6 +866,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   can drop the DHU connection; the driver checks the DHU process after onboarding and
   reconnects (restarting the head unit server if needed). DHU writes and screenshots
   raise a clear `DHU connection lost` / `DHU exited` error instead of a broken pipe.
+  The emulator action runs with `disable-animations: false`: its animation setup calls
+  `adb shell settings put` right after boot and an `error: closed` there failed the job
+  while the emulator was still alive (`adb emu kill` succeeded); `android_auto_e2e.py`
+  `wait_boot` already sets the three animation scales to 0 and tolerates an adb hiccup.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB
@@ -706,3 +906,326 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `saveError` and `DesktopApp` keeps the settings screen open on failure.
 - README state table no longer lists car notifications, decision list and status as in
   progress.
+
+## Device-local chat list (#136, 2026-12-22)
+
+- `shared/commonMain/ChatList.kt` holds `ChatListEntry(sessionId, title, preview, time,
+  kind, page)` and `ChatListStore` (`load`/`save`), plus `InMemoryChatListStore` and pure
+  helpers (`Session.toChatListEntry`, `ChatListEntry.toSession`, `withSession`,
+  `withoutSession`, `refreshFrom`, `toSessions`). One entry stores only list metadata and
+  the last preview/time; the server session stays the source of truth for the conversation.
+- `shared/jvmCommonMain/FileChatListStore.kt` stores one JSON file (`{"entries":[...]}`)
+  atomically; missing or corrupt files load as an empty list (fresh install starts empty).
+  Phone uses `filesDir/local-chats.json`, car `filesDir/local-chats.json`, desktop
+  `$XDG_DATA_HOME/agent-everywhere/local-chats.json` (`defaultDesktopChatListFile`).
+- `SessionsFlow` takes `localList: ChatListStore`; `load()` fetches the server list and
+  shows only sessions whose ids are in the local list (local entries missing from the
+  server list keep their cached metadata), refreshes cached title/preview/time from list
+  and preview responses, and on a failed load falls back to the cached local list
+  (including an empty list, so a fresh install/offline still shows New Session plus the
+  offline status/Retry action). `open(session)` and `addExisting(session)` add a session
+  and open it in one step; `create()` adds the new session; `removeFromList(sessionId)`
+  and `requestDelete`/`confirmDelete` remove only the local entry (and its chat cache)
+  and never call `BridgeClient.deleteSession`. Every local read-modify-save runs on
+  `ioDispatcher` under a `Mutex` and bumps a list generation; in-flight list fetches and
+  mutations are serialised so open/create/remove cannot be overwritten, and previews
+  merge into the current store (a late response keeps newly added rows). A fresh load
+  with an unreachable bridge still keeps the known local list (empty on a fresh install)
+  and the screen shows New Session plus Retry; a cached page URL is kept when an update
+  has none. No automatic create on an empty list. `ChatListEntry.updatedFrom`,
+  `PhoneSessionsState.withSession` and `previewsLoaded` keep a cached page URL when an
+  update has none.
+- Phone/desktop `AeSessionsScreen` keeps the overflow action as `Remove from list`
+  (tag `session_remove_<id>`) with a local-removal confirmation dialog (`Remove from
+  list?`, button `Remove`); the app never calls the server-delete path. Car uses the
+  same store and shared helpers, keeps local deletion (no server delete) and shows a New
+  session row on an empty loaded list. Car reload invalidates an
+  in-flight fetch with a list generation bumped by create and remove, and serializes list
+  read-modify-save through a `Mutex`, so a fetch cannot overwrite a local change made
+  while it ran. A legacy `session_id`-only deep link (no `session_kind`) opens through
+  `PhoneApp` as a decision session instead of bypassing `SessionsFlow`, so it also adds
+  the session to the local list. Phone E2E seeds
+  `local-chats.json` from the fake server for list tests (`seedLocalListFromServer`) and
+  covers remove-from-list leaving the server session alive.
+- Tests: `commonTest/ChatListTest.kt`, `commonTest/SessionsFlowTest.kt` (fresh install,
+  auto-add, Add Existing, remove, local delete, metadata offline), `commonTest/
+  PhoneSessionsStateTest.kt`, `desktopTest/FileChatListStoreTest.kt` (fresh install,
+  round trip, corrupt fallback), car state/template tests.
+
+## Phone/desktop model picker (#138, 2026-12-22)
+
+- `Models.kt` adds `ModelInfo(id, providerID, name, variants, enabled)` and
+  `ModelRef(id, providerID, variant)`; `BridgeClient` adds defaulted `models()`,
+  `sessionModel(sessionId)` and `switchModel(sessionId, model)`; `HttpBridgeClient` calls
+  `GET /models`, `GET /sessions/<id>/model` and `POST /sessions/<id>/model`
+  (`{"model":{"id","providerID","variant"}}`, omitting `variant` for `"default"`).
+- `ModelPicker.kt` (commonMain) holds the pure helpers `groupModels` (enabled only, search
+  by name/id/provider, grouped by provider), `recentModelEntries` (max 5,
+  `withRecentModel`), `modelProviderLabel`, `modelChipLabel`, `ModelPickerState` and
+  `ModelPickerFlow` (parallel load of current model + catalog, switch current session,
+  switch error/unreachable states). Recents persist in `FileModelRecentsStore`
+  (`model-recents.json` in phone `filesDir` and desktop data dir) via `ModelRecentsStore`.
+- `AeModelPicker.kt` (jvmCommonMain) puts the compact model chip above the composer
+  (`model_chip`) with a `BasicAlertDialog` selector overlay (`model_picker`): search field
+  at top (`model_search`), recent section, provider groups in a scrollable `LazyColumn`,
+  current marker (`Current`), inline variant chips with a `Default` choice first, loading,
+  error/retry and switching states. The chip disables while bridge/VPN is offline; only the
+  current session is switched, new sessions keep the server default. Android Auto stays a
+  separate issue.
+- Tests: `commonTest/ModelPickerTest.kt` (state, search/grouping, recents, request refs),
+  `androidUnitTest/HttpBridgeClientTest.kt` (models JSON, session model GET, switch POST
+  body/error) and `desktopTest/FileModelRecentsStoreTest.kt`.
+
+## Background activity box (#139, 2026-12-22)
+
+- `Activity.kt` (commonMain) holds `ToolActivity(tool, label, status, input)` with a
+  readable `title` fallback matching the bridge labels, `shortActivityInput` (at most
+  three lines and 80 characters per line), `ActivityState` (`None`, `Thinking`, `Running`)
+  and the one-line `activityLine` used by the car.
+- `HttpBridgeClient` parses `activity` from history messages (only the four bridge fields;
+  reasoning and tool output are never read), reports pending-turn `activity` through
+  the four-argument `say(sessionId, text, onPartial, onActivity)`; the three-argument
+  overload delegates with an empty callback. Activity clears on a transport retry.
+  `pendingTurn(sessionId)` reads `GET /sessions/<id>/turn` and returns
+  `PendingTurn(activity)` only while the response says `pending`. `Message.activity`
+  round-trips through `FileChatCacheStore`.
+- `ChatState.activity`/`activityState` is `None` outside a turn, `Thinking` while waiting
+  without a tool, and `Running` for the latest tool; it clears on success and failure.
+  `load()` checks `pendingTurn` (unless a local send is waiting) so a chat opened during
+  a turn started elsewhere shows that turn's activity; a pending turn without a tool is
+  `Thinking`, never an older history message's activity. While `pendingElsewhere` is
+  true, `AeChatScreen` and the car `ChatScreen` poll `refreshPending()` every second,
+  update the tool activity and reload history once the remote turn ends (a reachable HTTP
+  error such as the bridge's 502 for a failed turn also ends it; transport failures are
+  retried). `send()` clears
+  the remote pending flag only on success and re-queries `pendingTurn()` after a rejected
+  HTTP send, so a 409 keeps the remote activity box visible. `PhoneChatUi.activity` feeds
+  `AeChatScreen`: a
+  `surfaceSunken` box under the newest message shows the readable label plus up to three
+  input lines, or a spinner with `Denkt nach…`; nothing is rendered when hidden. Car
+  `buildChatTemplate(activity = ...)` adds one `Row` with `activityLine`, `ChatScreen` no
+  longer treats a running turn as full-template loading so the line stays visible, and a
+  conversation reply rejected while `state.waiting` posts a reply-failure notification.
+- Tests: `commonTest/ActivityTest.kt`, `ChatStateTest` transitions including pending-turn
+  load, refresh-to-done and rejected-send activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
+  and transport clear, `FileChatCacheStoreTest` roundtrip and `car/ChatTemplateTest`
+  activity row; phone E2E waits for `Denkt nach…` and its absence.
+
+## Phone session list UI, Add Existing and local delete (#140, 2026-12-22)
+
+- `Session` gains `updated` and `pages: List<SessionPage>(url, title, updated)` with
+  `lavishPageUrl()`/`hasLavishPage`; `HttpBridgeClient` parses `updated` and `pages` (page
+  falls back to the last entry). `ChatListEntry`/`SessionsFlow`/`PhoneSessionsState` keep
+  the latest page URL when an update carries only `pages`.
+- `commonMain/AddExisting.kt` holds `AddExistingState` (visible rows filtered by
+  case-insensitive title, `empty`), `filterSessionsByTitle` and `AddExistingFlow`:
+  `serverSessions(limit, offset, historyLimit)` default on `BridgeClient` requests the
+  prefix through `sessionsWithMessages` and drops earlier pages; pages are 20 rows, sorted
+  newest first, prefetch at 5 from the end, `loadMore`, `retry` (first page or failed
+  next page) and errors that keep loaded rows. `AeAddExistingDialog` renders the search,
+  list, loading/empty/error states and rows with kind icon, title, preview and updated
+  time; picking a row closes the popup and calls `SessionsFlow.addExisting` (add + open).
+- `AeSessionsScreen` puts half-width `+ New Session` and secondary `Add Existing` side by
+  side (both disabled and muted when `ConnectionStatus.offline`), adds the Lavish page
+  indicator (`session_page_<id>`; it sets `semantics(mergeDescendants = true)` so the
+  clickable row Surface does not swallow its test tag in the merged Compose tree) and
+  wraps each row in Material3 `SwipeToDismissBox`
+  with a red `Delete` background (`session_swipe_delete_<id>`, right-to-left only) that
+  opens the local-removal confirmation dialog; the overflow `Remove from list` stays.
+- Tests: `commonTest/AddExistingTest.kt` (filter, first page/newest order, next-page
+  prefetch, retry, errors, query), `ConnectionStatusTest.offline`,
+  `HttpBridgeClientTest.sessionsParsesPagesAndUpdated`, `ChatListTest`, plus phone E2E
+  `addExisting_searchesAddsOpensChat_andShowsLavishPageIndicator` and
+  `swipeRevealsDelete_andConfirmsOnlyLocalRemoval`; FakeBridgeServer honours
+  limit/offset and emits `updated`/`pages`. The Add Existing E2E waits for a rendered
+  load state (row, error, empty or loaded list), reopens the dialog once when the
+  emulator rendered no frame for 15 s, and fails at once when the dialog rendered
+  without the row; it never just raises the timeout.
+
+- Lavish page buttons (#142, decisions #119/#120/#122, round 5 Q4, 2026-12-22):
+  `Message` and `Reply` carry the bridge `page` URL (`HttpBridgeClient` parses it
+  from history, turn and reply-user JSON; `FileChatCacheStore` round-trips it;
+  `ChatState.send` keeps it on the assistant turn). `commonMain/LavishPages.kt`
+  extracts `:4387/session/<key>` URLs from agent message text with the bridge's
+  Markdown/punctuation rules (`extractLavishUrls`, `isLavishUrl`), attaches all of
+  them per message in order, uses the bridge `page` field as an extra URL and falls
+  back to the next agent message at or after a stored page's `updated` time when a
+  page has no URL in any message (`messagePageButtons`). Titles come from
+  `Session.lavishPages` (the `pages` list, or a synthetic entry from `page`), so a
+  stored page title update changes the label; URLs keep coming from the message
+  text and use `LAVISH_PAGE_FALLBACK_TITLE` (`Lavish page`) when no session entry
+  names them. `AeChatScreen`
+  replaces the header `Open page` row with per-message icon+title `OutlinedButton`s
+  using `AeIcons.Page`: stacked below the message on narrow layouts and beside it
+  from `LAVISH_BUTTONS_BESIDE_MIN_WIDTH_DP = 600f` (pure `lavishButtonPlacement`),
+  disabled while VPN or bridge is offline (`lavishButtonsEnabled`, tested in
+  `LavishPagesTest`). `PhoneChatScreen` opens the existing fullscreen WebView
+  dialog from a button; `PageOverlayState` in `PhoneChat.kt` now tracks
+  `title`/`status` (`Loading`, `Loaded`, `Failed`)/`error` with
+  `loaded`/`failed`/`retry`/`close`, and the dialog shows a loading spinner, error
+  text with Retry (reloads the Tailnet review URL) and Close, with test tags
+  `message_page_<url>`, `page_overlay`, `page_loading`, `page_error`, `page_retry`,
+  `page_close`. Session-list indicator stays based on `hasLavishPage`.
+  Tests: `commonTest/LavishPagesTest.kt` (extraction, multiple buttons + titles,
+  message `page` field, next-message fallback, placement threshold, offline
+  disabled), `PhoneChatUiTest` overlay transitions, `HttpBridgeClientTest`
+  history/reply `page` parsing, `FileChatCacheStoreTest` page roundtrip,
+  `ChatStateTest.sendKeepsLavishPageOnTurnMessages` and phone E2E
+  `lavishMessageButtons_openPopupAndDisableOffline`.
+- Lavish page metadata persistence (round 2): `ChatListEntry` carries
+  `pages: List<SessionPage>` (url, title, updated) and `FileChatListStore` writes/reads
+  it, so a cold/offline start keeps titles and older pages; `updatedFrom` keeps cached
+  pages when a server update omits them, and `toSessions` falls back to cached pages and
+  page URL. `PhoneApp` and `DesktopApp` prefer the refreshed list state
+  (`cached.pages.ifEmpty { active.pages }`, `cached.lavishPageUrl() ?: active...`) so
+  page title/url updates reach an open chat. `LavishPages.kt` accepts an uppercase HTTP
+  scheme (`[hH][tT][tT][pP][sS]?://`) in both extraction and validation to match the
+  bridge's `urlparse` rules.
+  `ChatListTest` fixtures for `messagePageButtons` must use real Lavish URLs
+  (`http(s)://host:4387/session/<key>`); plain `https://example.test/one` links are
+  ignored by design.
+
+- Car E2E driver hardening (round 4, 2026-12-22): `enable_developer_mode` matched
+  dialog buttons with the substring `Ui.find("Allow")`, which hit the
+  "Allow Android Auto to send your notifications..." row description, toggled that
+  setting off and broke out before Version was tapped 10 times, so developer mode was
+  never enabled and the overflow had no `Developer settings` entry. Dialog buttons now
+  use exact matching (`Ui.find_button`), an unexpected `Turn off notifications?` dialog
+  is cancelled, and the overflow menu is retried (`find_overflow_item`). `Dhu.screenshot`
+  stops early on the DHU log line `Don't have video focus`, and `connect_dhu` taps a
+  visible onboarding button before the first screenshot because the onboarding dialog
+  withholds video focus.
+
+- Car Lavish page templates (#143): shared `CarPage.kt` models the bridge page
+  (`CarPage`, `CarPageBlock.Text/Rows/Radio/Buttons/Input/Image`, `CarPageRow`,
+  `CarPageOption`, `CarPageButton`, `CAR_PAGE_PHONE_HINT`), `CarPageState` loads and
+  forwards interactions (`BridgeClient.carPage` / `interactCarPage`, implemented by
+  `HttpBridgeClient` on `/sessions/<id>/car-page` and `/sessions/<id>/page/interaction`).
+  Car `CarPageTemplate.kt` renders `ListTemplate` (API 7 default), `SectionedItemTemplate`
+  when host API >= 8 and the page has radio groups, `PaneTemplate` for short
+  non-interactive pages (<= 4 rows, <= 2 actions), `MessageTemplate` for loading,
+  errors and unsupported-only fallback, and `SearchTemplate` for text inputs.
+  Templates keep at most `CAR_PAGE_MAX_ROWS = 6` rows (host default list limit),
+  truncate titles/secondary text to 80/120 chars, never set loading spinners for page
+  states, and append the fallback summary + phone hint when elements are unsupported
+  or pruned. Pane text rows carry a second line and add the phone hint when text is
+  still clipped; long text runs split into 200-character rows instead of dropping the
+  remainder. The chat template caps its item list at six (`CHAT_MAX_ITEMS`), keeping
+  the conversation, activity and error rows and filling remaining slots with page,
+  load-older and history rows, and `ChatScreen` derives the open page URL/title from
+  newer chat messages (`latestPageButton`) before falling back to the session snapshot.
+  When inputs outnumber the room on a page with content, the input area is
+  capped to two rows (one visible input plus `CAR_PAGE_MORE_INPUTS_TITLE`) so at least
+  three content rows and the phone hint stay visible; inputs render bottom-most within
+  the same row budget, a single input is one bottom `Speak answer` row (microphone
+  icon), multiple inputs each open their own `CarPageInputScreen`, and inputs beyond
+  the budget collapse into the `More fields on the phone` row carrying the phone hint,
+  with the last visible input row keeping the microphone icon. An interaction error on
+  a loaded page is shown as a tappable reload row above the content; the next
+  successful interaction clears it. `CarPageState.interact` resets its lock in `finally`
+  and rethrows `CancellationException` without setting an error, so cancelling an input
+  screen cannot leave the page locked. `CarPageInputScreen`
+  shares the parent's `CarPageState` and reports the updated page back through
+  `onUpdated`; every draft change invalidates the template so the Send answer row
+  enables as soon as speech recognition fills the field. It uses `SearchTemplate` with
+  `setShowKeyboardByDefault(false)` so the host speech-to-text input is primary and the
+  keyboard stays optional when parked; after submit it pops back and `CarPageScreen`
+  schedules a bounded background reload (`CarPageState.refresh`, 1.5 s and 4 s) merging
+  local form state over the fresh HTML so the submitted value stays visible and agent
+  page updates arrive. `CarPageScreen` also schedules that refresh after radio/button
+  interactions. `bridge.py` allocates text block ids through `unique_id` (no collision
+  with `<input id="text-N">`), and a text block or heading cut at
+  `CAR_PAGE_TEXT_MAX = 240` records `more text` in the fallback so the car shows the
+  phone hint. Unreferenced session pages attach before explicit page buttons on the
+  same assistant message, so `latestPageButton` picks the page the message names.
+  `ChatTemplate` has an `Open Lavish page` row when the session has a page
+  (`pageTitle` parameter), pushing `CarPageScreen`. Tests:
+  `commonTest/CarPageStateTest.kt`, `car/CarPageTemplateTest.kt`,
+  `HttpBridgeClientTest` car page parse/request tests, `ChatTemplateTest` page row,
+  and Python `CarPageHtmlTest` + `BridgeHttpTest` car-page routes.
+
+## Car model picker (#144, 2026-12-23)
+
+- `ChatTemplate` takes `modelLabel`/`onOpenModel` and shows a `Model` row (current
+  model label, within the six-item budget) that pushes `ModelPickerScreen`; `ChatScreen`
+  owns one shared `ModelPickerFlow` for the session with `FileModelRecentsStore`
+  (`model-recents.json` in car `filesDir`).
+- `ModelPickerTemplate.kt` builds a `SearchTemplate` (`Search models`, keyboard off by
+  default, back header action, `MODEL_PICKER_MAX_ITEMS = 6`, the host list limit):
+  status/error/switching and loading rows, recent models first (`Recently used`, one
+  row each that selects the stored recent variant), provider groups below, current model
+  and variant marked `Current`, variant rows for provider models (model row selects the
+  default variant), and a `More models — search to narrow` row when entries exceed the
+  six-row budget. The voice-search callback filters recents/groups, selects a unique
+  model match on submit (default variant) without resetting the current model.
+  `ModelPickerScreen` reloads on open and VPN reconnect, disables rows while switching
+  and pops on a successful switch only while the screen is not destroyed; only the
+  current session is switched through the shared bridge flow.
+- Shared `ModelPicker.kt` adds `modelVariantLabel`, `uniqueModelMatch` and change
+  listeners on `ModelPickerFlow` so the chat and picker screens both refresh. A
+  `changeEpoch` bumped on switch start and success keeps an older in-flight `load()`
+  from overwriting a newer switched model.
+- Tests: `car/ModelPickerTemplateTest.kt` (template rows, search, states, limits),
+  `car/ModelPickerBridgeTest.kt` (switch session call and recents),
+  `ChatTemplateTest` model row, shared `ModelPickerTest`.
+- Car template unit tests drive host callbacks through the real delegates:
+  `Row.onClickDelegate` is `OnClickDelegate` (`sendClick(OnDoneCallback)`), and
+  `SearchTemplate.searchCallbackDelegate` is `SearchCallbackDelegate`
+  (`sendSearchTextChanged(text, OnDoneCallback)`, `sendSearchSubmitted(text, OnDoneCallback)`),
+  with `object : OnDoneCallback {}`. In JVM tests the library's `ThreadUtils.runOnMain`
+  runs synchronously because the stubbed `Looper` getters both return null.
+
+## Car Add Existing (#145, 2026-12-23)
+
+- The car session list has an `Add Existing` row below `New session` (disabled while
+  `ConnectionStatus.offline`); selecting it pushes `AddExistingScreen`. The screen uses
+  the shared `AddExistingFlow`/`AddExistingState` in a voice-friendly `SearchTemplate`
+  (keyboard off by default, title search, newest-first server sessions from
+  `serverSessions(limit=20, offset, historyLimit=1)`). `AddExistingState` now carries
+  `unreachable` (transport failures only) so the car derives its status and retries on
+  VPN reconnect. Rows show title and plain-text preview truncated with `carRowText`
+  (`CAR_PAGE_ROW_TITLE_MAX`/`CAR_PAGE_ROW_TEXT_MAX`), blank titles use
+  `Untitled session` and empty previews `No messages yet`; loading, empty
+  (`No server sessions`/`No sessions found`), reachable error/retry and offline status
+  rows stay within `ADD_EXISTING_MAX_ITEMS = 6`, and a truncated list ends with
+  `More sessions — search to narrow`. A failed load-more error suppresses the loading and
+  more-hint rows (empty search result shows `No sessions found` beside the error).
+  The session list likewise stays within `SESSION_LIST_MAX_ITEMS = 6`.
+- Picking a session calls back into `SessionsScreen.addExisting`: it adds the session to
+  the device-local list under `listMutex` (bumping `listGeneration` and updating
+  `CarSessionsState.withSession`), pops the picker so back from the opened session
+  returns to the session list, and opens `ChatScreen` or `DecisionScreen` by kind.
+  Car removal remains local only (no server DELETE).
+- Tests: `car/src/test/.../AddExistingTemplateTest.kt` covers row budget/truncation,
+  selection, loading/empty/error/offline states and search callbacks;
+  `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
+  `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
+  `unreachable`.
+
+## Car template limits (#218, 2026-12-27)
+
+- Verified from the Car App Library docs/source (no car run): `ListTemplate` rows come
+  from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`; the library default
+  and minimum is 6 (`content_limit_list` in `integers.xml`), the host may allow more, and
+  `ListTemplate.Builder.build()` keeps at most 100 items (`MAX_ALLOWED_ITEMS`). Row title
+  is mandatory and up to 2 lines (wrapped or after a line break) per the Rows design
+  guide (https://developer.android.com/design/ui/cars/guides/components/row); the
+  `setTitle` javadoc states no line count. `Row.addText` secondary text is up to 2 lines
+  in a `ListTemplate` (two strings: one line each; one string: wraps up to 2 lines;
+  longer text is truncated while driving, shown in full only when parked). The library
+  sets no character counts, so the 80/120 char caps in `bridge.py` and
+  `CarPageTemplate.kt` are app budgets.
+- `CarPageTemplate` uses the 6-row default as a fixed cap. Status rows take 0-2 rows
+  (plus 1 interaction-error row when present), and a phone-hint row takes 1 when content
+  is pruned. Microphone/input rows: a single input is always 1 row (`Speak answer`).
+  Several inputs with page content take 2 rows when there is no status row (1 input +
+  `More fields on the phone`, via `CAR_PAGE_CONTENT_RESERVE = 4`), but only 1 row with 1
+  or 2 status rows (reserve shrinks to `budget - 1`, detail says `N more fields`).
+  Several inputs without page content (pure form page) have `contentReserve = 0` and may
+  use all `6 - statusRows.size` rows: up to 6 with no status row (6 input rows, or 5 +
+  `More fields on the phone` for >6 inputs), 5 with one, 4 with two. So there is no
+  fixed 3-row reserve: with content it is 1-4 rows including status, and without content
+  the 0-2 status rows sit beside up to 6 - status rows of inputs. `bridge.py` still
+  keeps `CAR_PAGE_MAX_ROWS = 5` assuming one reserved row; #219 makes the bridge own the
+  final row budget. Details in
+  `docs/architecture.md` section "Car template limits".

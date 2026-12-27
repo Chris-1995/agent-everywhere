@@ -1,9 +1,11 @@
 package de.hohlbein.agenteverywhere.shared
 
-/** Persistent messages and bridge hash for one chat. */
+/** Persistent messages, bridge hash and older-page state for one chat. */
 data class ChatCache(
     val hash: String? = null,
     val messages: List<Message> = emptyList(),
+    val olderNext: String? = null,
+    val olderExhausted: Boolean = false,
 )
 
 /** Result of comparing a cached hash with the bridge before fetching history. */
@@ -27,6 +29,92 @@ interface ChatCacheStore {
  * Role and time stay stable when text or agent metadata changes.
  */
 fun messageKey(message: Message): String = "${message.role}|${message.time}"
+
+/** Unmatched messages before the loaded window and after it. */
+data class OlderSplit(
+    val older: List<Message>,
+    val newer: List<Message>,
+)
+
+/**
+ * Same turn across bridge windows. Assistant text may be replaced by a newer
+ * version at the same role/time; user text never changes, so a user message
+ * with another text at a replaying timestamp is a distinct turn.
+ */
+private fun sameTurn(a: Message, b: Message): Boolean =
+    messageKey(a) == messageKey(b) && (a.role == "assistant" || a.text == b.text)
+
+/**
+ * Splits a bridge page window (oldest first) around the loaded messages.
+ * The contiguous overlap is dropped, unmatched entries before it are older and
+ * unmatched entries after it are newer. Without any overlap the message times
+ * tell which side of the window the page lies on.
+ */
+fun splitOlderMessages(existing: List<Message>, window: List<Message>): OlderSplit {
+    val windowMessages = window.filter { it.text.isNotBlank() }
+    val existingMessages = existing.filter { it.text.isNotBlank() }
+    if (windowMessages.isEmpty()) return OlderSplit(emptyList(), emptyList())
+    val overlap = longestOverlap(windowMessages, existingMessages)
+    if (overlap != null) {
+        return OlderSplit(
+            older = windowMessages.take(overlap.windowStart),
+            newer = windowMessages.drop(overlap.windowStart + overlap.length),
+        )
+    }
+    if (existingMessages.isEmpty()) return OlderSplit(windowMessages, emptyList())
+    val windowNewest = windowMessages.last().time
+    val windowOldest = windowMessages.first().time
+    return when {
+        windowNewest <= existingMessages.first().time -> OlderSplit(windowMessages, emptyList())
+        windowOldest >= existingMessages.last().time -> OlderSplit(emptyList(), windowMessages)
+        else -> OlderSplit(windowMessages, emptyList())
+    }
+}
+
+/**
+ * Prepends an older page (oldest first) to the already loaded messages.
+ * Both sides are oldest first; only the page tail overlapping the loaded head
+ * is matched, and existing entries stay authoritative inside that overlap.
+ */
+fun mergeOlderMessages(existing: List<Message>, older: List<Message>): List<Message> {
+    val page = older.filter { it.text.isNotBlank() }
+    if (page.isEmpty()) return existing
+    if (existing.isEmpty()) return page
+    val maxOverlap = minOf(page.size, existing.size)
+    for (overlap in maxOverlap downTo 1) {
+        val pageStart = page.size - overlap
+        if ((0 until overlap).all { sameTurn(page[pageStart + it], existing[it]) }) {
+            return page.take(pageStart) + existing
+        }
+    }
+    return page + existing
+}
+
+private data class Overlap(
+    val windowStart: Int,
+    val length: Int,
+)
+
+private fun longestOverlap(window: List<Message>, existing: List<Message>): Overlap? {
+    if (window.isEmpty() || existing.isEmpty()) return null
+    var best: Overlap? = null
+    for (offset in -(window.size - 1)..(existing.size - 1)) {
+        val windowStart = maxOf(0, -offset)
+        val end = minOf(window.size, existing.size - offset)
+        var runStart = windowStart
+        for (i in windowStart until end) {
+            if (sameTurn(window[i], existing[i + offset])) {
+                val length = i - runStart + 1
+                if (length > (best?.length ?: 0)) {
+                    best = Overlap(runStart, length)
+                }
+            } else {
+                runStart = i + 1
+            }
+        }
+    }
+    return best
+}
 
 /** Cached older pages plus incoming messages; the overlapping tail is authoritative. */
 fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Message> {

@@ -154,19 +154,6 @@ class PhoneChatUiTest {
     }
 
     @Test
-    fun pageIsExposedOnlyWhenNonBlank() = runBlocking {
-        val state = ChatState(PhoneChatFakeClient(), "ses_one")
-        state.load()
-
-        assertNull(phoneChatUi(state, "", null).page)
-        assertNull(phoneChatUi(state, "", "   ").page)
-        assertEquals(
-            "https://example.test/page",
-            phoneChatUi(state, "", " https://example.test/page ").page,
-        )
-    }
-
-    @Test
     fun failedSendTextIsRestoredWithoutLosingADraft() {
         assertEquals("Are you there?", restoreFailedSend("Are you there?", ""))
         assertEquals("Are you there? next", restoreFailedSend("Are you there?", "  next"))
@@ -183,7 +170,37 @@ class PhoneChatUiTest {
         val open = closed.open(" https://example.test/page ")
         assertTrue(open.isOpen)
         assertEquals("https://example.test/page", open.page)
+        assertEquals("", open.title)
 
         assertFalse(open.close().isOpen)
+    }
+
+    @Test
+    fun overlayTracksLoadingErrorRetryAndTitle() {
+        val opened = PageOverlayState().open(" https://example.test/page ", " Review ")
+        assertEquals("Review", opened.title)
+        assertEquals(PageOverlayStatus.Loading, opened.status)
+        assertNull(opened.error)
+
+        val loaded = opened.loaded()
+        assertEquals(PageOverlayStatus.Loaded, loaded.status)
+        assertNull(loaded.error)
+
+        val failed = loaded.failed("offline")
+        assertEquals(PageOverlayStatus.Failed, failed.status)
+        assertEquals("offline", failed.error)
+        assertEquals(PageOverlayStatus.Failed, opened.failed(" ").status)
+        assertEquals(PAGE_LOAD_ERROR, opened.failed(" ").error)
+        assertEquals(PAGE_LOAD_ERROR, opened.failed(null).error)
+
+        val retried = failed.retry()
+        assertEquals(PageOverlayStatus.Loading, retried.status)
+        assertNull(retried.error)
+
+        val closed = retried.close()
+        assertFalse(closed.isOpen)
+        assertEquals(PageOverlayStatus.Loading, closed.loaded().status)
+        assertFalse(closed.failed("offline").isOpen)
+        assertFalse(closed.retry().isOpen)
     }
 }

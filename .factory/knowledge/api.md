@@ -22,7 +22,12 @@ Runs on `127.0.0.1:49374`. `/api/...` needs a login; `opencode api` carries it a
   (text parts only) for the live turn preview and writes the turn file only when the
   partial text changes; `GET /api/event` also exposes
   `session.text.started`, `session.text.delta` and `session.text.ended`, but no SSE path is
-  used.
+  used. Tool parts carry `name`, `state.status` (`streaming`, `running`, `completed`,
+  `error`) and `state.input` (`command` for shell, `code` for execute, `path` for
+  read/edit, search query); the bridge exposes the latest tool as `activity`
+  (`tool`, `label`, `status`, truncated `input` at most 3 lines; fallback skips
+  output/content/error keys) in pending turn responses and on completed history
+  messages, ignoring reasoning and tool output.
 - `GET /api/session/<id>/message?type=idle&limit=1` gives the idle message with
   `time.created` and `outcome` (`succeeded`, `failed`, `interrupted`).
 - `POST /api/session/<id>/generate` is transient, writes nothing into the history, and
@@ -161,6 +166,14 @@ Existing routes:
   newer timestamp while keeping a stored title. Returns the latest `page` URL and the
   `pages` list.
 - `DELETE /sessions/<id>`; removes the session and its channel, card, turn and page files.
+- `POST /sessions/<id>/audio` (car voice upload, #166): raw 16 kHz mono signed-16-bit
+  little-endian PCM body (`Content-Type: audio/l16;rate=16000;channels=1`), WAV
+  (`audio/wav`) or multipart, capped at `AUDIO_MAX_BYTES` (16 MB). The bridge wraps and
+  splits the PCM into 60 s chunks, transcribes each chunk (OpenCode Go, 120 s timeout
+  per chunk) and then runs the joined transcript through the same turn pipeline as
+  `/say`; the response shape is identical (200 answer or 202 pending turn polled via
+  `/sessions/<id>/turn`). Query parameters are ignored. Errors: 400 empty/invalid body
+  or unsupported type, 413 oversize, 409 turn lock, 502/503/504 transcription failures.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
   entries include `agent` when opencode provides it, and any message whose text contains
@@ -229,19 +242,20 @@ Existing routes:
   non-numeric `GET /sessions?limit=`, like the history route.
 - Chat history hash (#107): `GET /sessions/<id>/history/hash` returns
   `{"hash": "<rolling>"}` over the latest fixed history window (`HISTORY_HASH_LIMIT`,
-  1000 messages) of canonical full message JSON, so in-place assistant text/time updates
+  100 messages) of canonical full message JSON, so in-place assistant text/time updates
   (`content`, `time.completed`/`streamed`, same id and `time.created`) change the hash.
   The hash is a double polynomial rolling hash over per-message SHA-256 digests, with
   precomputed prefix hashes and powers, so checking one candidate window boundary costs
-  O(1); a hash miss on a 2000-message fetch scans the lookback without a multi-second
+  O(1); a hash miss on a 200-message fetch scans the lookback without a multi-second
   SHA-256 re-hash per boundary.
   `GET /sessions/<id>/history?after=<hash>&limit=N` hashes the same fixed window and
   returns `{"changed": false, "hash", "messages": []}` when the hash still matches,
   `{"changed": true, "hash", "reset": false, "messages": [...]}` with the full tail after
   the cached window, or `reset: true` with the latest `N` visible messages when the hash
   is unknown. For an after-hash request the bridge fetches up to `HISTORY_HASH_FETCH`
-  raw messages (the canonical 1000 plus up to 1000 lookback) and matches the cached hash
-  against windows ending at each newer boundary, so a long session whose 1000-message
+  raw messages (the canonical 100 plus up to 100 lookback, `HISTORY_HASH_FETCH = 200`)
+  and matches the cached hash
+  against windows ending at each newer boundary, so a long session whose 100-message
   window slid still returns only the new tail instead of resetting. A matched tail is
   returned whole, never cut to `N`, so the client cannot skip messages while advancing its
   hash. Tail and reset follow the #105 visible rules: assistant runs join, a reset
@@ -250,7 +264,10 @@ Existing routes:
   explicit empty `after=` is the unknown-hash reset request, so the client's first open
   without a cached hash gets the window and its hash in one request. Without `after` the
   route keeps the legacy `{"messages": [...]}` shape. The client uses the hash to avoid
-  any `/history` call when nothing changed.
+  any `/history` call when nothing changed. The window hash, boundary matching and delta
+  documents live in one `HistoryWindow` class in `bridge.py`; the routes only parse query
+  parameters and send the returned document. Raw-message boundary fixtures are checked in
+  at `tests/fixtures/history_window.json` for both the Python and Kotlin tests.
 - `tools/mcp` `read_knowledge` serves only `docs/**.md` and `.factory/knowledge/*.md`.
 
 Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445` via
@@ -258,3 +275,73 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
 `agent-everywhere.service` unit keeps the bridge running on the Pi; its file is
 `deploy/agent-everywhere.service` in the repo and is installed as
 `/etc/systemd/system/agent-everywhere.service`.
+
+- Car Lavish page model (#143): `GET /sessions/<id>/car-page[?url=<lavish-url>]`
+  fetches the latest (or named) stored Lavish page, reads the artifact HTML from
+  `LAVISH_STATE_FILE` (default `/mnt/oc-storage/lavish/state/state.json`, falling back
+  to HTTP), and converts it with `lavish_html_to_car_page` to a conservative model:
+  `{"url","title","blocks","fallback","phone_hint"}`. Supported blocks are `text`
+  (with optional `heading`), `rows`, `radio` (options with `selected`), `buttons`
+  (`items` with `enabled`), `input` (value/placeholder/multiline) and `image`
+  (absolute URL + alt). Unsupported visual tags (`table`, `svg`, `canvas`, `video`,
+  `audio`, `iframe`, `select`, …) are skipped and summarized in `fallback` with
+  `phone_hint = "Full page on the phone"`; scripts/styles/head never render and
+  long text is bounded (`CAR_PAGE_TEXT_MAX = 240`, `CAR_PAGE_HTML_LIMIT = 1000000`).
+  `POST /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
+  button|select|input|submit), "value"?}`, validates against the page, applies the
+  selected/value overlay, queues a Lavish prompt (`tag: car-interaction`, element
+  target) at `POST <lavish-origin>/api/<key>/prompts` for the
+  agent, and returns the updated model. Interactive blocks/buttons/options carry the
+  enclosing form/fieldset/heading as `context` and an actual CSS `selector` only when
+  it identifies exactly one element in the artifact; prompts and target labels include
+  the context (so repeated `name="note"` fields and `Antwort vormerken` buttons say
+  which question they belong to), and a synthetic model id is never sent as `#id`.
+  A matched artifact iframe whose fetch fails (409 expired, URLError, empty or
+  `Artifact load expired` body) raises `RuntimeError` (502) instead of returning the
+  Lavish chrome page. The prompt POST sends `Origin: <lavish-origin>`
+  because Lavish rejects prompt submissions without a same-origin Origin header (403).
+  Unknown elements/actions/options/disabled buttons return 400; a missing page returns
+  404; Lavish or fetch failure returns 502. When radio options, buttons or list items are
+  capped (`CAR_PAGE_MAX_OPTIONS = 4`, `CAR_PAGE_MAX_ROWS = 5`), the dropped items are
+  named in `fallback` (`more radio options`, `more buttons`, `more list items`) so the
+  car still shows the phone hint. The agent updates the artifact asynchronously; the car
+  input screen shares the page state with its parent, hands the updated model back and
+  the parent skips the immediate ON_START reload so the submitted value is not
+  overwritten by the old artifact HTML.
+
+## Session run tree (#203)
+
+`GET /sessions?limit=N` (and `?history=K`) includes `parent_id` (opencode
+`parentID`, or null), `status`, `children_running` (count of direct child sessions
+whose status is `running`) and `children_count` (all direct children) on every session
+item. Children stay in the list. The bridge reads all opencode sessions in one call
+(`GET /api/session?limit=2000`, following `cursor.next` if full) so children of older
+runs beyond opencode's default newest-50 window are found; it still returns only the
+newest `limit` sessions. A list without `history` stores that snapshot for
+`SESSION_SNAPSHOT_TTL` (3 s); the phone's following `?history=K` request reuses it, so
+one refresh pays one opencode list call. Status: `failed` from the failed/interrupted/
+error idle outcome; `running` when `time.busy` is set and `time.idle` is missing or
+`busy > idle`; else `done`. No `GET /api/session/active` call is made: the busy/idle
+rule also covers factory runs started with `opencode run --standalone`, which never
+appear in the active map.
+
+`GET /sessions/<id>` returns one session detail built through `_session_item`:
+`{"id","title","agent","kind","updated","channel","parent_id","status",
+"children_running","children_count","tool_calls":[...]}` (children fetched with the
+`parentID` filter like the tree).
+`GET /sessions/<id>/tree` returns the run tree rows immediately:
+`{"session": <session item>, "children": [<session item>...], "depth_limit": 1}`.
+Children are fetched with `GET /api/session?parentID=<id>&limit=200`, so they work
+even when they are not in the list; the tree stops at direct children (depth limit 1).
+Blank parent/child titles are derived through `session_title` concurrently in a small
+pool (up to 5 workers) like `list_sessions`, not one after another, so non-blank stored
+titles need no history call and blank ones do not serialize; no shell-call history is
+fetched by `/tree`.
+`GET /sessions/<id>/tools` returns `{"tool_calls":[...]}` for one session; the phone
+tree loads it lazily per visible row. `tool_calls` are shell/bash tool parts from the
+session message history (newest window, oldest-first) that are still running/streaming
+or ran at least `SHELL_LONG_RUNNING_MS` (5000 ms, `time.ran` to `time.completed`):
+`{"id","tool","command","status","output","time"}`. Output comes from `state.output`/
+`stdout`, text parts of `state.content`, or `state.error`; `time` is the tool part's
+`time.created`. `tools/session_load_timing.py` seeds a running child of `ses_0` and
+asserts the two-phase load makes one list call and no active-map call.

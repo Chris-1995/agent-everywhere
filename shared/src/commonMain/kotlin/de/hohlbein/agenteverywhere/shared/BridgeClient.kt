@@ -25,11 +25,36 @@ interface BridgeClient {
 
     fun historyUpdate(sessionId: String, after: String?, limit: Int = 5): HistoryUpdate? = null
 
+    /** One older page through the bridge `before` cursor; null when unsupported. */
+    fun historyPage(sessionId: String, before: String?, limit: Int = 20): HistoryPage? = null
+
+    /** The turn still pending for this session, or null when no turn runs. */
+    fun pendingTurn(sessionId: String): PendingTurn? = null
+
     fun say(sessionId: String, text: String): Reply
 
     /** Same as [say], reporting growing answer text while the bridge turn is pending. */
     fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
         say(sessionId, text)
+
+    /** Same as [say], reporting answer text and latest tool activity while pending. */
+    fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = say(sessionId, text, onPartial)
+
+    /** Uploads 16 kHz mono 16-bit PCM and returns the assistant reply. */
+    fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        throw UnsupportedOperationException("audio upload not supported")
+
+    fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k)
 
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
@@ -39,6 +64,37 @@ interface BridgeClient {
             )
         }
 
+    /**
+     * One page of all server sessions, newest first, with a short preview.
+     * The default asks for the prefix through [sessionsWithMessages] and drops earlier pages,
+     * so older bridge implementations and test clients keep working.
+     */
+    fun serverSessions(limit: Int, offset: Int = 0, historyLimit: Int = 1): List<Session> =
+        sessionsWithMessages(limit = offset + limit, historyLimit = historyLimit)
+            .drop(offset)
+            .take(limit)
+
+    /** Session detail with tool calls; null when unsupported. */
+    fun sessionDetail(sessionId: String): SessionDetail? = null
+
+    /** Shell calls for one session, loaded lazily by the run tree; null when unsupported. */
+    fun sessionToolCalls(sessionId: String): List<SessionToolCall>? = null
+
+    /** Parent session with direct children; null when unsupported. */
+    fun sessionTree(sessionId: String): SessionTree? = null
+
+    /** Latest Lavish page of the session converted for car templates, or null when absent. */
+    fun carPage(sessionId: String, url: String? = null): CarPage? = null
+
+    /** Sends one car page interaction to the bridge; returns the refreshed page model. */
+    fun interactCarPage(
+        sessionId: String,
+        elementId: String,
+        action: String,
+        value: String? = null,
+        url: String? = null,
+    ): CarPage? = null
+
     fun card(sessionId: String): DecisionCard?
 
     fun decision(sessionId: String, questionId: String, optionId: String, end: Boolean): DecisionCard?
@@ -46,6 +102,12 @@ interface BridgeClient {
     fun deleteSession(sessionId: String): Boolean
 
     fun setChannel(sessionId: String, channel: String) {}
+
+    fun models(): List<ModelInfo> = emptyList()
+
+    fun sessionModel(sessionId: String): ModelRef? = null
+
+    fun switchModel(sessionId: String, model: ModelRef): ModelRef = model
 }
 
 // One send path for the conversation reply and the notification reply.
@@ -54,7 +116,8 @@ fun sendReply(
     sessionId: String,
     text: String,
     onPartial: (String) -> Unit = {},
-): Reply = client.say(sessionId, text, onPartial)
+    onActivity: (ToolActivity?) -> Unit = {},
+): Reply = client.say(sessionId, text, onPartial, onActivity)
 
 /** Updates the channel card when a screen opens a session; a failed update stays silent. */
 suspend fun BridgeClient.syncChannel(sessionId: String, channel: String) {

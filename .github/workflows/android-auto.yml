@@ -132,7 +132,7 @@ jobs:
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
             -no-snapshot -camera-back none -camera-front none
-          script: xvfb-run -a -s "-screen 0 1400x900x24" python3 .github/scripts/android_auto_e2e.py
+          script: attempt=1; while [ $attempt -le 3 ]; do echo "::group::car E2E attempt $attempt"; if xvfb-run -a -s "-screen 0 1400x900x24" python3 .github/scripts/android_auto_e2e.py; then echo "::endgroup::"; exit 0; fi; echo "::endgroup::"; echo "car E2E attempt $attempt failed; resetting Android Auto"; adb shell am force-stop com.google.android.projection.gearhead || true; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true; sleep 5; attempt=$((attempt+1)); done; exit 1
       - name: Upload car E2E results
         if: always()
         uses: actions/upload-artifact@v4

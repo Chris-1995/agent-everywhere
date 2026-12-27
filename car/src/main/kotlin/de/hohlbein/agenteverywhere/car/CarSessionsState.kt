@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.car
 
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
+import de.hohlbein.agenteverywhere.shared.updatedWithSession
 
 // A car session starts on the car channel and the Android Auto head unit; the title stays
 // empty so opencode names it from the conversation.
@@ -22,21 +23,11 @@ data class CarSessionsState(
     val creating: Boolean = false,
     val createError: String? = null,
     val pendingDelete: Session? = null,
-    val deleting: Boolean = false,
-    val deleteError: String? = null,
 ) {
-    val createDirectly: Boolean
-        get() = loaded &&
-            !loading &&
-            sessions?.isEmpty() == true &&
-            !creating &&
-            createError == null
-
     fun loadStarted(): CarSessionsState = copy(
         loading = true,
         error = null,
         createError = null,
-        deleteError = null,
         unreachable = false,
     )
 
@@ -47,11 +38,14 @@ data class CarSessionsState(
         unreachable = false,
         error = null,
         createError = null,
-        deleteError = null,
     )
 
-    fun loadFailed(message: String, unreachable: Boolean): CarSessionsState = copy(
-        sessions = sessions ?: emptyList(),
+    fun loadFailed(
+        message: String,
+        unreachable: Boolean,
+        cached: List<Session> = emptyList(),
+    ): CarSessionsState = copy(
+        sessions = sessions ?: cached.ifEmpty { emptyList() },
         loading = false,
         loaded = false,
         unreachable = unreachable,
@@ -76,29 +70,25 @@ data class CarSessionsState(
         unreachable = false,
     )
 
+    /** Adds a session picked via Add Existing or refreshes one already in the local list. */
+    fun withSession(session: Session): CarSessionsState = copy(
+        sessions = sessions.orEmpty().updatedWithSession(session),
+        loading = false,
+        loaded = true,
+        unreachable = false,
+        error = null,
+        createError = null,
+    )
+
     fun requestDelete(session: Session): CarSessionsState =
-        copy(pendingDelete = session, deleteError = null)
+        copy(pendingDelete = session)
 
     fun cancelDelete(): CarSessionsState =
-        copy(pendingDelete = null, deleteError = null)
-
-    fun startDelete(): CarSessionsState = copy(
-        deleting = true,
-        deleteError = null,
-        unreachable = false,
-    )
+        copy(pendingDelete = null)
 
     fun deleted(sessionId: String): CarSessionsState = copy(
         sessions = sessions.orEmpty().filterNot { it.id == sessionId },
         pendingDelete = null,
-        deleting = false,
-        deleteError = null,
         unreachable = false,
-    )
-
-    fun deleteFailed(message: String, unreachable: Boolean = false): CarSessionsState = copy(
-        deleting = false,
-        deleteError = if (unreachable) null else message,
-        unreachable = unreachable,
     )
 }

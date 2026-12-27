@@ -2,6 +2,7 @@ package de.hohlbein.agenteverywhere.shared.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,9 +51,18 @@ import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.MarkdownAlign
 import de.hohlbein.agenteverywhere.shared.MarkdownBlock
+import de.hohlbein.agenteverywhere.shared.MarkdownControlEvent
+import de.hohlbein.agenteverywhere.shared.MarkdownControlState
 import de.hohlbein.agenteverywhere.shared.MarkdownInline
+import de.hohlbein.agenteverywhere.shared.MarkdownInlineSegment
+import de.hohlbein.agenteverywhere.shared.markdownInlineSegments
 import de.hohlbein.agenteverywhere.shared.parseMarkdown
 import kotlinx.coroutines.delay
+
+private data class AeMarkdownInteraction(
+    val state: MarkdownControlState,
+    val onEvent: (MarkdownControlEvent) -> Unit,
+)
 
 @Composable
 fun AeMarkdown(
@@ -59,14 +70,33 @@ fun AeMarkdown(
     modifier: Modifier = Modifier,
     contentColor: Color = AeTheme.colors.ink,
     onLinkClick: ((String) -> Unit)? = null,
+    controlState: MarkdownControlState? = null,
+    onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
+    imageCache: AeMarkdownImageCache? = null,
 ) {
     val blocks = remember(markdown) { parseMarkdown(markdown) }
-    AeMarkdownBlocks(
-        blocks = blocks,
-        modifier = modifier,
-        contentColor = contentColor,
-        onLinkClick = onLinkClick,
+    var localControlState by remember(markdown) { mutableStateOf(MarkdownControlState()) }
+    val currentOnControlEvent by rememberUpdatedState(onControlEvent)
+    val fallbackImageCache = remember { AeMarkdownImageCache() }
+    val cache = imageCache ?: LocalAeMarkdownImageCache.current ?: fallbackImageCache
+    val interaction = AeMarkdownInteraction(
+        state = controlState ?: localControlState,
+        onEvent = { event ->
+            if (controlState == null) {
+                localControlState = localControlState.apply(event)
+            }
+            currentOnControlEvent?.invoke(event)
+        },
     )
+    CompositionLocalProvider(LocalAeMarkdownImageCache provides cache) {
+        AeMarkdownBlocks(
+            blocks = blocks,
+            modifier = modifier,
+            contentColor = contentColor,
+            onLinkClick = onLinkClick,
+            interaction = interaction,
+        )
+    }
 }
 
 @Composable
@@ -113,6 +143,7 @@ private fun AeMarkdownBlocks(
     modifier: Modifier = Modifier,
     contentColor: Color,
     onLinkClick: ((String) -> Unit)?,
+    interaction: AeMarkdownInteraction,
     bodyStyle: TextStyle = AeTheme.type.body,
 ) {
     Column(
@@ -120,7 +151,7 @@ private fun AeMarkdownBlocks(
         verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
     ) {
         for (block in blocks) {
-            AeMarkdownBlock(block, contentColor, onLinkClick, bodyStyle)
+            AeMarkdownBlock(block, contentColor, onLinkClick, interaction, bodyStyle)
         }
     }
 }
@@ -130,6 +161,7 @@ private fun AeMarkdownBlock(
     block: MarkdownBlock,
     contentColor: Color,
     onLinkClick: ((String) -> Unit)?,
+    interaction: AeMarkdownInteraction,
     bodyStyle: TextStyle,
 ) {
     when (block) {
@@ -139,28 +171,106 @@ private fun AeMarkdownBlock(
                 3, 4 -> AeTheme.type.headline
                 else -> AeTheme.type.label.copy(fontWeight = FontWeight.SemiBold)
             }
-            AeMarkdownInlineText(
+            AeMarkdownInlines(
                 inlines = block.inlines,
                 style = style,
                 color = contentColor,
                 onLinkClick = onLinkClick,
             )
         }
-        is MarkdownBlock.Paragraph -> AeMarkdownInlineText(
+        is MarkdownBlock.Paragraph -> AeMarkdownInlines(
             inlines = block.inlines,
             style = bodyStyle,
             color = contentColor,
             onLinkClick = onLinkClick,
         )
+        is MarkdownBlock.Svg -> AeSvgBlock(block)
+        is MarkdownBlock.Interactive -> AeInteractiveBlock(
+            items = block.items,
+            state = interaction.state,
+            onEvent = interaction.onEvent,
+            contentColor = contentColor,
+        )
         is MarkdownBlock.CodeBlock -> AeCodeBlock(block)
-        is MarkdownBlock.ListBlock -> AeListBlock(block, contentColor, onLinkClick, bodyStyle)
-        is MarkdownBlock.Quote -> AeQuoteBlock(block, onLinkClick, bodyStyle)
+        is MarkdownBlock.ListBlock ->
+            AeListBlock(block, contentColor, onLinkClick, interaction, bodyStyle)
+        is MarkdownBlock.Quote -> AeQuoteBlock(block, onLinkClick, interaction, bodyStyle)
         is MarkdownBlock.Table -> AeTableBlock(block, contentColor, onLinkClick)
         MarkdownBlock.Rule -> Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
                 .background(AeTheme.colors.line),
+        )
+    }
+}
+
+@Composable
+private fun AeMarkdownInlines(
+    inlines: List<MarkdownInline>,
+    style: TextStyle,
+    color: Color,
+    onLinkClick: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign? = null,
+) {
+    val segments = remember(inlines) { markdownInlineSegments(inlines) }
+    if (segments.none { it is MarkdownInlineSegment.Image }) {
+        AeMarkdownInlineText(
+            inlines = inlines,
+            modifier = modifier,
+            style = style,
+            color = color,
+            textAlign = textAlign,
+            onLinkClick = onLinkClick,
+        )
+        return
+    }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+    ) {
+        for (segment in segments) {
+            when (segment) {
+                is MarkdownInlineSegment.Text -> AeMarkdownInlineText(
+                    inlines = segment.inlines,
+                    style = style,
+                    color = color,
+                    textAlign = textAlign,
+                    onLinkClick = onLinkClick,
+                )
+                is MarkdownInlineSegment.Image -> {
+                    val linkUrl = segment.linkUrl
+                    val imageModifier = if (linkUrl != null && onLinkClick != null) {
+                        Modifier.clickable { onLinkClick(linkUrl) }
+                    } else {
+                        Modifier
+                    }
+                    AeMarkdownImage(
+                        image = segment.image,
+                        modifier = imageModifier,
+                        contentColor = color,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AeSvgBlock(block: MarkdownBlock.Svg) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+        color = AeTheme.colors.surfaceSunken,
+        contentColor = AeTheme.colors.ink,
+        border = BorderStroke(1.dp, AeTheme.colors.line),
+    ) {
+        AeSvgGraphic(
+            graphic = block.graphic,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(DesignTokens.Spacing.Space3.dp),
         )
     }
 }
@@ -250,6 +360,7 @@ private fun AeListBlock(
     block: MarkdownBlock.ListBlock,
     contentColor: Color,
     onLinkClick: ((String) -> Unit)?,
+    interaction: AeMarkdownInteraction,
     bodyStyle: TextStyle,
 ) {
     Column(
@@ -273,6 +384,7 @@ private fun AeListBlock(
                     modifier = Modifier.weight(1f),
                     contentColor = contentColor,
                     onLinkClick = onLinkClick,
+                    interaction = interaction,
                     bodyStyle = bodyStyle,
                 )
             }
@@ -284,6 +396,7 @@ private fun AeListBlock(
 private fun AeQuoteBlock(
     block: MarkdownBlock.Quote,
     onLinkClick: ((String) -> Unit)?,
+    interaction: AeMarkdownInteraction,
     bodyStyle: TextStyle,
 ) {
     Row(
@@ -303,6 +416,7 @@ private fun AeQuoteBlock(
             modifier = Modifier.weight(1f),
             contentColor = AeTheme.colors.inkMuted,
             onLinkClick = onLinkClick,
+            interaction = interaction,
             bodyStyle = bodyStyle,
         )
     }
@@ -407,7 +521,7 @@ private fun AeTableRow(
                         vertical = DesignTokens.Spacing.Space2.dp,
                     ),
             ) {
-                AeMarkdownInlineText(
+                AeMarkdownInlines(
                     inlines = cell,
                     modifier = Modifier.fillMaxWidth(),
                     style = if (header) {
@@ -501,6 +615,17 @@ private fun appendInlines(
                         end,
                     )
                 }
+            }
+            is MarkdownInline.Image -> {
+                val label = inline.alt.ifBlank { inline.url }
+                if (label.isEmpty()) continue
+                val start = builder.length
+                builder.append(label)
+                builder.addStyle(
+                    SpanStyle(color = if (inLink) linkColor else color),
+                    start,
+                    builder.length,
+                )
             }
         }
     }

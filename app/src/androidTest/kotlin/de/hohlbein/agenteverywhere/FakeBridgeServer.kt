@@ -14,8 +14,18 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.json.JSONArray
 import org.json.JSONObject
+import de.hohlbein.agenteverywhere.shared.Message as SharedMessage
+import de.hohlbein.agenteverywhere.shared.ModelInfo as SharedModelInfo
+import de.hohlbein.agenteverywhere.shared.ModelRef as SharedModelRef
+import de.hohlbein.agenteverywhere.shared.Session as SharedSession
+import de.hohlbein.agenteverywhere.shared.SessionKind as SharedSessionKind
 
-internal data class FakeMessage(val role: String, val text: String, val time: Long = 1_700_000_000_000L)
+internal data class FakeMessage(
+    val role: String,
+    val text: String,
+    val time: Long = 1_700_000_000_000L,
+    val page: String? = null,
+)
 
 internal data class FakeOption(val id: String, val label: String, val hint: String? = null)
 
@@ -39,6 +49,20 @@ internal data class FakeSession(
     var title: String,
     val kind: String = "general",
     val messages: MutableList<FakeMessage> = mutableListOf(),
+    val updated: Long = 1_700_000_000_000L,
+    val pages: List<String> = emptyList(),
+    val parentId: String? = null,
+    val agent: String? = null,
+    val status: String = "done",
+)
+
+internal data class FakeToolCall(
+    val id: String,
+    val command: String,
+    val status: String,
+    val output: String = "",
+    val time: Long = 1_700_000_000_000L,
+    val tool: String = "shell",
 )
 
 internal data class FakeTurn(
@@ -64,6 +88,27 @@ internal class FakeBridgeServer {
     private val cards = mutableMapOf<String, FakeCard>()
     private val channels = mutableMapOf<String, String>()
     private val turns = mutableMapOf<String, FakeTurn>()
+    private val sessionModels = mutableMapOf<String, SharedModelRef>()
+    private val toolCalls = mutableMapOf<String, List<FakeToolCall>>()
+    private val models = listOf(
+        SharedModelInfo(
+            id = "deepseek-v4.1-flash",
+            providerID = "opencode-go",
+            name = "DeepSeek V4.1 Flash",
+            variants = listOf("low", "high"),
+        ),
+        SharedModelInfo(
+            id = "claude-sonnet",
+            providerID = "anthropic",
+            name = "Claude Sonnet",
+            variants = listOf("low", "high"),
+        ),
+        SharedModelInfo(
+            id = "savant-free",
+            providerID = "opencode-free",
+            name = "Savant Free",
+        ),
+    )
     private val nextSessionId = AtomicInteger(0)
     private val nextTurnId = AtomicInteger(0)
 
@@ -126,7 +171,42 @@ internal class FakeBridgeServer {
     }
 
     @Synchronized
+    fun setToolCalls(sessionId: String, calls: List<FakeToolCall>): FakeBridgeServer {
+        toolCalls[sessionId] = calls
+        return this
+    }
+
+    @Synchronized
     fun hasSession(sessionId: String): Boolean = sessions.any { it.id == sessionId }
+
+    @Synchronized
+    fun localSessions(): List<SharedSession> = sessions.map { session ->
+        val card = cards[session.id]
+        val kind = when {
+            session.kind == "decision" && card != null && !card.closed -> SharedSessionKind.DECISION
+            session.kind == "decision" -> SharedSessionKind.GENERAL
+            else -> SharedSessionKind.fromWire(session.kind)
+        }
+        val children = sessions.filter { it.parentId == session.id }
+        SharedSession(
+            id = session.id,
+            title = session.title,
+            messages = session.messages.map {
+                SharedMessage(it.role, it.text, it.time)
+            },
+            kind = kind,
+            page = session.pages.lastOrNull(),
+            updated = session.updated,
+            pages = session.pages.map {
+                de.hohlbein.agenteverywhere.shared.SessionPage(it)
+            },
+            parentId = session.parentId,
+            agent = session.agent,
+            status = session.status,
+            childrenRunning = children.count { it.status == "running" },
+            childrenCount = children.size,
+        )
+    }
 
     @Synchronized
     fun sessionTitles(): List<String> = sessions.map { it.title }
@@ -166,6 +246,22 @@ internal class FakeBridgeServer {
     private fun route(request: RecordedRequest): Pair<Int, String> {
         val method = request.method
         val path = request.path
+        if (method == "GET" && path == "/models") {
+            val array = JSONArray()
+            models.forEach { model ->
+                val variants = JSONArray()
+                model.variants.forEach { variants.put(it) }
+                array.put(
+                    JSONObject()
+                        .put("id", model.id)
+                        .put("providerID", model.providerID)
+                        .put("name", model.name)
+                        .put("variants", variants)
+                        .put("enabled", model.enabled),
+                )
+            }
+            return 200 to JSONObject().put("models", array).toString()
+        }
         if (method == "GET" && path == "/sessions") {
             sessionListGate?.await(15, TimeUnit.SECONDS)
             if (failNextSessionList) {
@@ -177,11 +273,21 @@ internal class FakeBridgeServer {
                 .firstOrNull { it.startsWith("history=") }
                 ?.removePrefix("history=")
                 ?.toIntOrNull() ?: 0
+            val limit = request.query
+                .split("&")
+                .firstOrNull { it.startsWith("limit=") }
+                ?.removePrefix("limit=")
+                ?.toIntOrNull() ?: 20
+            val offset = request.query
+                .split("&")
+                .firstOrNull { it.startsWith("offset=") }
+                ?.removePrefix("offset=")
+                ?.toIntOrNull() ?: 0
             if (historyLimit > 0) {
                 historyGate?.await(15, TimeUnit.SECONDS)
                 delayPreviewLoad()
             }
-            return 200 to sessionsJson(historyLimit)
+            return 200 to sessionsJson(historyLimit, limit, offset)
         }
         if (method == "POST" && path == "/sessions") {
             val body = JSONObject(request.body)
@@ -205,7 +311,16 @@ internal class FakeBridgeServer {
         }
         val hashMatch = Regex("^/sessions/([^/]+)/history/hash$").matchEntire(path)
         if (method == "GET" && hashMatch != null) return historyHash(hashMatch.groupValues[1])
-        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel|turn)$")
+        val treeMatch = Regex("^/sessions/([^/]+)/(tree|tools)$").matchEntire(path)
+        if (method == "GET" && treeMatch != null) {
+            val sessionId = treeMatch.groupValues[1]
+            return if (treeMatch.groupValues[2] == "tree") {
+                sessionTree(sessionId)
+            } else {
+                sessionTools(sessionId)
+            }
+        }
+        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel|turn|model)$")
             .matchEntire(path) ?: return status(404, "Not found")
         val sessionId = match.groupValues[1]
         return when (match.groupValues[2]) {
@@ -215,6 +330,7 @@ internal class FakeBridgeServer {
             "say" -> say(sessionId, request.body)
             "channel" -> channel(sessionId, request.body)
             "turn" -> turn(sessionId, request.query)
+            "model" -> model(sessionId, method, request.body)
             else -> status(404, "Not found")
         }
     }
@@ -235,6 +351,86 @@ internal class FakeBridgeServer {
         }
         Thread.sleep(delay)
     }
+
+    @Synchronized
+    private fun sessionTree(sessionId: String): Pair<Int, String> {
+        val session = sessions.firstOrNull { it.id == sessionId }
+            ?: return status(404, "Unknown session")
+        val children = JSONArray()
+        sessions.filter { it.parentId == sessionId }
+            .sortedByDescending { it.updated }
+            .forEach { children.put(sessionItem(it)) }
+        return 200 to JSONObject()
+            .put("session", sessionItem(session))
+            .put("children", children)
+            .put("depth_limit", 1)
+            .toString()
+    }
+
+    @Synchronized
+    private fun sessionTools(sessionId: String): Pair<Int, String> {
+        val calls = JSONArray()
+        toolCalls[sessionId].orEmpty().forEach { call ->
+            calls.put(
+                JSONObject()
+                    .put("id", call.id)
+                    .put("tool", call.tool)
+                    .put("command", call.command)
+                    .put("status", call.status)
+                    .put("output", call.output)
+                    .put("time", call.time),
+            )
+        }
+        return 200 to JSONObject().put("tool_calls", calls).toString()
+    }
+
+    @Synchronized
+    private fun sessionItem(session: FakeSession): JSONObject {
+        val card = cards[session.id]
+        val kind = when {
+            session.kind == "decision" && card != null && !card.closed -> "decision"
+            session.kind == "decision" -> "general"
+            else -> session.kind
+        }
+        val children = sessions.filter { it.parentId == session.id }
+        val item = JSONObject()
+            .put("id", session.id)
+            .put("title", session.title)
+            .put("kind", kind)
+            .put("updated", session.updated)
+            .put("status", session.status)
+            .put("children_running", children.count { it.status == "running" })
+            .put("children_count", children.size)
+        session.parentId?.let { item.put("parent_id", it) }
+        session.agent?.let { item.put("agent", it) }
+        return item
+    }
+
+    private fun model(sessionId: String, method: String, rawBody: String): Pair<Int, String> {
+        if (method == "GET") {
+            val ref = synchronized(this) { sessionModels[sessionId] }
+                ?: SharedModelRef("deepseek-v4.1-flash", "opencode-go", "default")
+            return 200 to modelRefJson(ref)
+        }
+        if (method == "POST") {
+            val body = JSONObject(rawBody).getJSONObject("model")
+            val ref = SharedModelRef(
+                id = body.getString("id"),
+                providerID = body.getString("providerID"),
+                variant = if (body.has("variant")) body.getString("variant") else "default",
+            )
+            synchronized(this) { sessionModels[sessionId] = ref }
+            return 200 to modelRefJson(ref)
+        }
+        return status(405, "Method not allowed")
+    }
+
+    private fun modelRefJson(ref: SharedModelRef): String =
+        JSONObject()
+            .put("id", ref.id)
+            .put("providerID", ref.providerID)
+            .put("variant", ref.variant ?: "default")
+            .toString()
 
     private fun channel(sessionId: String, rawBody: String): Pair<Int, String> {
         val channel = JSONObject(rawBody).getString("channel")
@@ -301,7 +497,8 @@ internal class FakeBridgeServer {
                 JSONObject()
                     .put("role", message.role)
                     .put("text", message.text)
-                    .put("time", message.time),
+                    .put("time", message.time)
+                    .also { item -> message.page?.let { item.put("page", it) } },
             )
         }
         return array
@@ -427,20 +624,28 @@ internal class FakeBridgeServer {
             .put("user", JSONObject().put("text", turn.text).put("time", turn.time))
             .toString()
 
-    private fun sessionsJson(historyLimit: Int): String {
+    private fun sessionsJson(historyLimit: Int, limit: Int = 20, offset: Int = 0): String {
         val array = JSONArray()
         synchronized(this) {
-            sessions.forEach { session ->
-                val card = cards[session.id]
-                val kind = when {
-                    session.kind == "decision" && card != null && !card.closed -> "decision"
-                    session.kind == "decision" -> "general"
-                    else -> session.kind
+            sessions
+                .sortedByDescending { it.updated }
+                .drop(offset.coerceAtLeast(0))
+                .take(limit.coerceAtLeast(0))
+                .forEach { session ->
+                val item = sessionItem(session)
+                if (session.pages.isNotEmpty()) {
+                    val pages = JSONArray()
+                    session.pages.forEach { url ->
+                        pages.put(
+                            JSONObject()
+                                .put("url", url)
+                                .put("title", "")
+                                .put("updated", session.updated),
+                        )
+                    }
+                    item.put("page", session.pages.last())
+                    item.put("pages", pages)
                 }
-                val item = JSONObject()
-                    .put("id", session.id)
-                    .put("title", session.title)
-                    .put("kind", kind)
                 if (historyLimit > 0) {
                     val messages = JSONArray()
                     session.messages.takeLast(historyLimit).forEach { message ->
@@ -448,7 +653,8 @@ internal class FakeBridgeServer {
                             JSONObject()
                                 .put("role", message.role)
                                 .put("text", message.text)
-                                .put("time", message.time),
+                                .put("time", message.time)
+                                .also { item -> message.page?.let { item.put("page", it) } },
                         )
                     }
                     item.put("messages", messages)

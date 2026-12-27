@@ -60,16 +60,16 @@ internal fun AeDeleteSessionDialog(
                     ),
                 ) {
                     Text(
-                        "Delete session?",
+                        "Remove from list?",
                         modifier = Modifier.fillMaxWidth().testTag("delete_title"),
                         style = AeTheme.type.title,
                         color = AeTheme.colors.ink,
                     )
                     Text(
                         if (sessionTitle.isBlank()) {
-                            "This session and its history will be deleted."
+                            "This chat will be removed from this device's list. The session stays on the server."
                         } else {
-                            "\"$sessionTitle\" and its history will be deleted."
+                            "\"$sessionTitle\" will be removed from this device's list. The session stays on the server."
                         },
                         modifier = Modifier.fillMaxWidth().testTag("delete_body"),
                         style = AeTheme.type.body,
@@ -108,7 +108,7 @@ internal fun AeDeleteSessionDialog(
                                 contentColor = AeTheme.colors.danger,
                             ),
                         ) {
-                            Text("Delete", style = AeTheme.type.label)
+                            Text("Remove", style = AeTheme.type.label)
                         }
                     }
                 }
