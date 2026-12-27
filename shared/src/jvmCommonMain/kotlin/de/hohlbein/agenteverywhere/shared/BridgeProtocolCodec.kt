@@ -712,17 +712,7 @@ object BridgeProtocolCodec {
     }
 
     fun encodeChatCache(cache: ChatCache): JSONObject {
-        val messages = JSONArray()
-        cache.messages.forEach { message ->
-            val item = JSONObject()
-                .put("role", message.role)
-                .put("text", message.text)
-                .put("time", message.time)
-            message.agent?.let { item.put("agent", it) }
-            message.page?.let { item.put("page", it) }
-            message.activity?.let { item.put("activity", encodeToolActivity(it)) }
-            messages.put(item)
-        }
+        val messages = encodeMessages(cache.messages)
         return JSONObject()
             .put("hash", cache.hash ?: JSONObject.NULL)
             .put("messages", messages)

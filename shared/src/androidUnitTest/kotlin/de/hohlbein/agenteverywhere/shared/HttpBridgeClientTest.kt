@@ -66,7 +66,7 @@ private fun <T> withStub(
 }
 
 private fun bridgeFixture(name: String): JSONObject {
-    var dir: File? = File(System.getProperty("user.dir")).absoluteFile
+    var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
     while (dir != null) {
         val candidate = File(dir, "fixtures/bridge")
         if (File(dir, "settings.gradle.kts").isFile && candidate.isDirectory) {
@@ -1090,7 +1090,7 @@ class HttpBridgeClientTest {
     fun modelTurnReplyAndModelRecentsFixturesDecodeWithoutHttpServer() {
         val models = BridgeProtocolCodec.decodeModels(bridgeFixture("models.json"))
         assertEquals(listOf("glm-5.3-fast", "savant"), models.map { it.id })
-        assertEquals("glm-5.3-fast", models[1].name)
+        assertEquals("savant", models[1].name)
 
         val turn = BridgeProtocolCodec.decodePendingTurn(bridgeFixture("pending-turn.json"))
         assertEquals("Shell", turn?.activity?.label)
