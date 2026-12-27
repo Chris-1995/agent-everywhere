@@ -1074,7 +1074,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   reserves rows for the car-added status/error rows and plans the microphone/input,
   content and phone-hint rows, including the `Speak answer` microphone row,
   `More fields on the phone` summary and fallback summary + phone hint. Pane pages
-  render the delivered non-interactive rows plus status rows. The chat template caps its
+  render the delivered non-interactive rows plus status rows as title-only rows and show
+  the delivered page image once on the pane itself, never also as a row icon. The chat template caps its
   item list at six (`CHAT_MAX_ITEMS`), keeping the conversation, activity and error rows
   and filling remaining slots with page, load-older and history rows, and `ChatScreen`
   derives the open page URL/title from newer chat messages (`latestPageButton`) before

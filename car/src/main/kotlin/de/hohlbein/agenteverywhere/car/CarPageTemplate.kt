@@ -147,7 +147,7 @@ fun buildCarPagePaneTemplate(
     onButton: (buttonId: String) -> Unit = {},
 ): PaneTemplate {
     val pane = Pane.Builder()
-    (statusRows(status) + paneRows(page, imageFor)).forEach { pane.addRow(it) }
+    (statusRows(status) + paneRows(page)).forEach { pane.addRow(it) }
     page.rows.map { it.imageUrl }
         .firstOrNull { it.isNotEmpty() }
         ?.let(imageFor)
@@ -169,11 +169,11 @@ fun buildCarPagePaneTemplate(
         .build()
 }
 
-private fun paneRows(page: CarPage, imageFor: (String) -> CarIcon? = { null }): List<Row> =
+/** Pane rows stay title-only; the page image is shown once on the pane itself. */
+private fun paneRows(page: CarPage): List<Row> =
     page.rows.filter { it.action.isEmpty() }.map { row ->
         val builder = Row.Builder().setTitle(row.title)
         if (row.text.isNotEmpty()) builder.addText(row.text)
-        if (row.imageUrl.isNotEmpty()) imageFor(row.imageUrl)?.let { builder.setImage(it) }
         builder.build()
     }
 

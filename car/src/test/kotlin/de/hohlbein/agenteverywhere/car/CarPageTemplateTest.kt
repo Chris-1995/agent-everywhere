@@ -149,7 +149,10 @@ class CarPageTemplateTest {
     fun laysOutMoreOnThePhoneAndPhoneHintRowsAsDelivered() {
         val crowded = CarPage(
             title = "Long page",
-            blocks = listOf(CarPageBlock.Text("text-1", "Long page")),
+            blocks = listOf(
+                CarPageBlock.Text("text-1", "Long page"),
+                CarPageBlock.Input("note", "Note"),
+            ),
             phoneHint = "Full page on the phone",
             rows = listOf(
                 row("Item 1"),
