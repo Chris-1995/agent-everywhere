@@ -386,10 +386,14 @@ class ChatState(
             } else {
                 val failure = finalResult.exceptionOrNull()!!
                 partialAnswer = ""
-                // A 409 means a turn still runs elsewhere; keep its activity visible.
+                val conflict = failure.isTurnConflict()
+                // A 409 means the prompt was not accepted this moment; keep remote activity
+                // visible and let the caller restore the text without an error row.
                 applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
-                error = failure.message ?: FALLBACK_ERROR
-                unreachable = failure.isBridgeUnreachable()
+                if (!conflict) {
+                    error = failure.message ?: FALLBACK_ERROR
+                    unreachable = failure.isBridgeUnreachable()
+                }
             }
             if (finalResult.isSuccess && cache != null) {
                 // Keep the old hash: the next open fetches the new tail and merges it,

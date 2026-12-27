@@ -2843,6 +2843,9 @@ def _read_archived_turn(sid: str, turn_id: str) -> dict | None:
     if not path.exists():
         return None
     try:
+        if path.stat().st_mtime < time.time() - TURN_ARCHIVE_TTL:
+            path.unlink(missing_ok=True)
+            return None
         turn = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
         return None
@@ -3110,6 +3113,60 @@ class Handler(BaseHTTPRequestHandler):
             body["page"] = page
         return self._send(202, body)
 
+    def _user_body_from_response(self, response, prompt: str, page_scope) -> tuple[dict, str | None]:
+        user = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(user, dict):
+            user = {}
+        user_time = _message_time(user)
+        user_id = user.get("id") if isinstance(user.get("id"), str) else None
+        user_text = user.get("text")
+        if user_text is None:
+            user_text = (user.get("payload") or {}).get("text") or prompt
+        body = {"text": strip_context_card(user_text), "time": user_time}
+        page = message_page(body["text"])
+        if page:
+            body["page"] = page
+        page_scope.remember_urls(extract_lavish_urls(body["text"]), user_time)
+        return body, user_id
+
+    def _send_steered_turn(self, turn: dict, response, prompt: str, page_scope) -> None:
+        """Accepted into the running turn: answer the sent prompt, not the turn's first."""
+        user_body, _ = self._user_body_from_response(response, prompt, page_scope)
+        body = {
+            "accepted": True,
+            "pending": True,
+            "turn": turn.get("id"),
+            "partial": turn.get("partial") or "",
+            "user": user_body,
+        }
+        activity = turn.get("activity")
+        if activity:
+            body["activity"] = activity
+        page = message_page(body["partial"])
+        if page:
+            body["page"] = page
+        return self._send(202, body)
+
+    def _start_turn(self, sid: str, response, prompt: str, page_scope) -> None:
+        """Create and monitor a new turn for an accepted prompt."""
+        user_body, user_id = self._user_body_from_response(response, prompt, page_scope)
+        _history_cache_invalidate(sid)
+        _write_title_from_history(sid)
+        turn = {
+            "id": uuid.uuid4().hex,
+            "state": "pending",
+            "created": int(time.time()),
+            "user": user_body,
+            "user_id": user_id,
+        }
+        set_turn(sid, turn)
+        done = threading.Event()
+        start_turn_monitor(sid, turn, done, page_scope)
+        done.wait(TURN_GRACE)
+        current = get_turn(sid)
+        return self._send_turn(
+            current if current and current.get("id") == turn["id"] else turn)
+
     def _read(self) -> dict:
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -3278,15 +3335,20 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._send(400, {"error": "text missing"})
             turn_lock = _session_lock(sid, "turn")
-            turn_lock.acquire()
-            try:
-                page_scope = SESSION_PAGES.scope(sid)
-                running = get_turn(sid)
-                card = context_card(sid)
-                prompt = f"{card}\n\n{text}" if card else text
-                # Every prompt goes to opencode. While a turn runs, opencode
-                # steers or queues it into that run (delivery "steer" by default)
-                # and the bridge keeps its one turn for every client to poll.
+            if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
+                return self._send(409, {
+                    "accepted": False,
+                    "error": "a turn is already running in this session",
+                })
+            page_scope = SESSION_PAGES.scope(sid)
+            running = get_turn(sid)
+            card = context_card(sid)
+            prompt = f"{card}\n\n{text}" if card else text
+            running_pending = running if (running and running.get("state") == "pending") else None
+            if running_pending:
+                # Steer into the running turn without holding the lock across the
+                # opencode call, so several prompts can be in flight at once.
+                turn_lock.release()
                 status, response = send_sentence(sid, prompt)
                 if status not in (200, 201):
                     return self._send(status, {
@@ -3294,43 +3356,35 @@ class Handler(BaseHTTPRequestHandler):
                         "error": _error_text(response, "prompt failed"),
                     })
                 current = get_turn(sid)
-                if running and running.get("state") == "pending" and current \
-                        and current.get("id") == running["id"] \
+                if current and current.get("id") == running_pending["id"] \
                         and current.get("state") == "pending":
                     _history_cache_invalidate(sid)
-                    return self._send_turn(current)
-                user = response.get("data") if isinstance(response, dict) else None
-                if not isinstance(user, dict):
-                    user = {}
-                user_time = _message_time(user)
-                user_id = user.get("id") if isinstance(user.get("id"), str) else None
-                user_text = user.get("text")
-                if user_text is None:
-                    user_text = (user.get("payload") or {}).get("text") or prompt
-                _history_cache_invalidate(sid)
-                _write_title_from_history(sid)
-                user_body = {
-                    "text": strip_context_card(user_text),
-                    "time": user_time,
-                }
-                user_page = message_page(user_body["text"])
-                if user_page:
-                    user_body["page"] = user_page
-                page_scope.remember_urls(extract_lavish_urls(user_body["text"]), user_time)
-                turn = {
-                    "id": uuid.uuid4().hex,
-                    "state": "pending",
-                    "created": int(time.time()),
-                    "user": user_body,
-                    "user_id": user_id,
-                }
-                set_turn(sid, turn)
-                done = threading.Event()
-                start_turn_monitor(sid, turn, done, page_scope)
-                done.wait(TURN_GRACE)
-                current = get_turn(sid)
-                return self._send_turn(
-                    current if current and current.get("id") == turn["id"] else turn)
+                    return self._send_steered_turn(
+                        current, response, prompt, page_scope)
+                # Turn ended while the prompt was in flight: create a turn for it.
+                if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
+                    return self._send(409, {
+                        "accepted": False,
+                        "error": "a turn is already running in this session",
+                    })
+                try:
+                    current = get_turn(sid)
+                    if current and current.get("state") == "pending":
+                        _history_cache_invalidate(sid)
+                        return self._send_steered_turn(
+                            current, response, prompt, page_scope)
+                    return self._start_turn(sid, response, prompt, page_scope)
+                finally:
+                    turn_lock.release()
+            # No pending turn: hold lock across send+create to avoid double-create.
+            try:
+                status, response = send_sentence(sid, prompt)
+                if status not in (200, 201):
+                    return self._send(status, {
+                        "accepted": False,
+                        "error": _error_text(response, "prompt failed"),
+                    })
+                return self._start_turn(sid, response, prompt, page_scope)
             finally:
                 turn_lock.release()
 

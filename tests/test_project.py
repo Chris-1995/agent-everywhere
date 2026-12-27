@@ -891,6 +891,8 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 202)
         self.assertTrue(body["pending"])
         self.assertEqual(body["turn"], "turn_1")
+        # The accepted prompt is reported back so the client appends the right message.
+        self.assertEqual(body["user"]["text"], "second")
         self.assertEqual(len(prompts), 1)
         self.assertIn("second", prompts[0])
         # The running turn keeps its first prompt; opencode owns the inbox.

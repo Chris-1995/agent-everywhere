@@ -289,7 +289,10 @@ class HttpBridgeClient(
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
     ): Reply {
-        if (!response.optBoolean("pending", false)) return parseReply(response, fallbackText)
+        // A steered prompt shares the running turn's final answer but must keep its own
+        // user text, not the turn's first prompt.
+        val sentUser = response.optJSONObject("user")
+        if (!response.optBoolean("pending", false)) return parseReply(response, fallbackText, sentUser)
         val turn = response.optString("turn")
         val path = if (turn.isEmpty()) {
             "/sessions/$sessionId/turn"
@@ -324,7 +327,7 @@ class HttpBridgeClient(
                     onActivity(null)
                 }
             })
-            if (!polled.optBoolean("pending", false)) return parseReply(polled, fallbackText)
+            if (!polled.optBoolean("pending", false)) return parseReply(polled, fallbackText, sentUser)
             update(polled)
         }
     }
@@ -344,8 +347,12 @@ class HttpBridgeClient(
         }
     }
 
-    private fun parseReply(response: JSONObject, fallbackText: String): Reply {
-        val user = response.optJSONObject("user") ?: JSONObject()
+    private fun parseReply(
+        response: JSONObject,
+        fallbackText: String,
+        preferredUser: JSONObject? = null,
+    ): Reply {
+        val user = preferredUser ?: response.optJSONObject("user") ?: JSONObject()
         return Reply(
             answer = response.optString("answer"),
             user = Message(

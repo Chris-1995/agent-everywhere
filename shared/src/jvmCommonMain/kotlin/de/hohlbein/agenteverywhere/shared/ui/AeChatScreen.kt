@@ -172,10 +172,10 @@ fun AeChatScreen(
     }
     LaunchedEffect(session.id, turnRunning) {
         while (state.waiting || state.pendingElsewhere) {
-            delay(ACTIVITY_POLL_MS)
             state.refreshPending()
             state.refreshInbox()
             revision++
+            delay(ACTIVITY_POLL_MS)
         }
     }
 
@@ -232,9 +232,9 @@ fun AeChatScreen(
             scope.launch {
                 val handled = state.send(text) { revision++ }
                 revision++
-                if (handled && state.error != null) {
+                if (!handled || state.error != null) {
                     updateInput(restoreFailedSend(text, draft.value))
-                } else if (handled) {
+                } else {
                     state.messages?.lastOrNull()
                         ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
                         ?.let { currentOnAssistantAnswer(it) }
