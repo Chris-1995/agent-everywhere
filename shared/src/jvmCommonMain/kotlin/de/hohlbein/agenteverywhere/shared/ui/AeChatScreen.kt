@@ -413,7 +413,7 @@ fun AeChatScreen(
                         onEdit = { item ->
                             scope.launch {
                                 if (state.cancelPending(item.id)) {
-                                    updateInput(item.text)
+                                    updateInput(restoreFailedSend(item.text, draft.value))
                                     revision++
                                 }
                             }

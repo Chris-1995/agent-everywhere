@@ -306,14 +306,15 @@ class ChatState(
     /** Returns true when the send was attempted; failures are reported in [error]. */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (messages == null || text.isBlank()) return false
-        return sendTurn(onChanged) { onPartial, onActivity ->
+        sendTurn(onChanged) { onPartial, onActivity ->
             sendReply(client, sessionId, text, onPartial, onActivity)
         }
+        return true
     }
 
     /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
     suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
-        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
+        if (messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
         val sent = sendTurn(onChanged) { onPartial, onActivity ->
             client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
         }

@@ -3278,11 +3278,7 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._send(400, {"error": "text missing"})
             turn_lock = _session_lock(sid, "turn")
-            if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
-                return self._send(409, {
-                    "accepted": False,
-                    "error": "a turn is already running in this session",
-                })
+            turn_lock.acquire()
             try:
                 page_scope = SESSION_PAGES.scope(sid)
                 running = get_turn(sid)

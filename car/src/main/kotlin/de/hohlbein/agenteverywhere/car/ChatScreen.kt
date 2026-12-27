@@ -155,18 +155,7 @@ class ChatScreen(
         scope.launch {
             val handled = state.send(text, ::invalidate)
             followPendingTurn()
-            if (!handled) {
-                if (state.waiting && text.isNotBlank()) {
-                    postReplyFailureNotification(
-                        carContext,
-                        session.id,
-                        sessionTitle(session.title),
-                        "A turn is already running",
-                        text,
-                        session.kind,
-                    )
-                }
-            } else if (state.error == null) {
+            if (handled && state.error == null) {
                 state.messages?.lastOrNull()
                     ?.takeIf { it.role == "assistant" }
                     ?.let {
@@ -195,7 +184,7 @@ class ChatScreen(
     }
 
     private fun startRecording() {
-        if (state.loading || state.waiting) return
+        if (state.loading) return
         if (carContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             // Parked-safe path: user initiated the recording action.
             carContext.requestPermissions(listOf(Manifest.permission.RECORD_AUDIO)) { granted, _ ->
