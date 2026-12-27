@@ -16,6 +16,8 @@ const val CHAT_HISTORY_LIMIT = 100
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
+enum class AudioSendResult { SENT, FAILED, REFUSED }
+
 private sealed interface SendUpdate {
     data class Partial(val text: String) : SendUpdate
     data class Activity(val activity: ToolActivity?) : SendUpdate
@@ -60,8 +62,21 @@ class ChatState(
         private set
     var pendingElsewhere: Boolean = false
         private set
+    private val listeners = mutableListOf<() -> Unit>()
 
     val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
+
+    fun addOnChangeListener(listener: () -> Unit) {
+        listeners += listener
+    }
+
+    fun removeOnChangeListener(listener: () -> Unit) {
+        listeners -= listener
+    }
+
+    private fun notifyChanged() {
+        listeners.toList().forEach { it() }
+    }
 
     val loading: Boolean get() = messages == null || waiting || reloading
 
@@ -80,6 +95,7 @@ class ChatState(
     fun beginLoad() {
         reloading = true
         unreachable = false
+        notifyChanged()
     }
 
     suspend fun load() {
@@ -110,6 +126,7 @@ class ChatState(
             unreachable = it.isBridgeUnreachable()
         }
         reloading = false
+        notifyChanged()
         if (result.isSuccess) {
             if (!waiting) applyPending(pendingTurnOrNull())
             withContext(ioDispatcher) { saveCache() }
@@ -122,6 +139,7 @@ class ChatState(
     suspend fun loadOlder(): Boolean {
         if (loadingOlder || !hasMoreOlder || messages == null) return false
         loadingOlder = true
+        notifyChanged()
         val current = messages.orEmpty()
         val result = try {
             withContext(ioDispatcher) {
@@ -156,6 +174,7 @@ class ChatState(
             error = it.message ?: FALLBACK_ERROR
             unreachable = it.isBridgeUnreachable()
         }
+        notifyChanged()
         if (result.isSuccess && loadedPage) {
             withContext(ioDispatcher) { saveCache() }
         }
@@ -214,6 +233,7 @@ class ChatState(
         val pending = result.getOrNull()
         if (pending != null) {
             applyPending(pending)
+            notifyChanged()
         } else if (pendingElsewhere) {
             applyPending(null)
             load()
@@ -250,23 +270,44 @@ class ChatState(
         )
     }
 
+    /** Returns true when the send was attempted; failures are reported in [error]. */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
+        sendTurn(onChanged) { onPartial, onActivity ->
+            sendReply(client, sessionId, text, onPartial, onActivity)
+        }
+        return true
+    }
+
+    /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
+    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
+        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
+        val sent = sendTurn(onChanged) { onPartial, onActivity ->
+            client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
+        }
+        return if (sent) AudioSendResult.SENT else AudioSendResult.FAILED
+    }
+
+    private suspend fun sendTurn(
+        onChanged: () -> Unit,
+        request: ((String) -> Unit, (ToolActivity?) -> Unit) -> Reply,
+    ): Boolean {
+        fun changed() {
+            onChanged()
+            notifyChanged()
+        }
         waiting = true
         partialAnswer = ""
         activity = null
         error = null
-        onChanged()
+        changed()
         val result = coroutineScope {
             val updates = Channel<SendUpdate>(Channel.UNLIMITED)
             val reply = async(ioDispatcher) {
                 runCatching {
-                    sendReply(
-                        client,
-                        sessionId,
-                        text,
-                        onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
-                        onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                    request(
+                        { partial -> updates.trySend(SendUpdate.Partial(partial)) },
+                        { activity -> updates.trySend(SendUpdate.Activity(activity)) },
                     )
                 }.also { updates.close() }
             }
@@ -274,11 +315,11 @@ class ChatState(
                 when (update) {
                     is SendUpdate.Partial -> if (update.text != partialAnswer) {
                         partialAnswer = update.text
-                        onChanged()
+                        changed()
                     }
                     is SendUpdate.Activity -> if (update.activity != activity) {
                         activity = update.activity
-                        onChanged()
+                        changed()
                     }
                 }
             }
@@ -304,14 +345,14 @@ class ChatState(
             unreachable = failure.isBridgeUnreachable()
         }
         waiting = false
-        onChanged()
+        changed()
         if (result.isSuccess && cache != null) {
             // Keep the old hash: the next open fetches the new tail and merges it,
             // including other channels' messages sent around this turn. No hash
             // round trip on the answer/notification path.
             withContext(ioDispatcher) { saveCache() }
         }
-        return true
+        return result.isSuccess
     }
 
     /**

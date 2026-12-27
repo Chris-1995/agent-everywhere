@@ -52,6 +52,20 @@ HISTORY_HASH_LIMIT = 100
 HISTORY_HASH_LOOKBACK = 100
 HISTORY_HASH_FETCH = min(HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK, OPENCODE_MESSAGE_LIMIT_MAX)
 
+# Per-session message previews keyed by (session updated, limit). The updated
+# timestamp comes from opencode itself, so a new turn makes the key miss.
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict], bool]] = {}
+# Derived titles for blank/generic opencode titles, keyed by session updated.
+_TITLE_CACHE: dict[str, tuple[int, str]] = {}
+# Title state for blank/generic opencode titles, keyed by session id:
+#   pending  opencode title is blank/generic, so a prompt may supply the title
+#   settled  title is final (written by the bridge or passed on create)
+#   title    title to show from GET /sessions while opencode still reports blank
+_TITLE_STATE: dict[str, dict] = {}
+# Bumped on every invalidation so an in-flight fetch cannot repopulate a
+# preview after a say, decision or delete landed.
+_HISTORY_CACHE_GEN: dict[str, int] = {}
+_HISTORY_CACHE_LOCK = threading.Lock()
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
@@ -177,6 +191,342 @@ def _needs_title(session: dict) -> bool:
     return not title or title.lower() in GENERIC_TITLES
 
 
+def session_parent_id(session: dict) -> str | None:
+    parent = session.get("parentID") or session.get("parent_id")
+    if isinstance(parent, str) and parent.strip():
+        return parent.strip()
+    return None
+
+
+def session_status(session: dict) -> str:
+    """Failed from the idle outcome; running from time.busy/idle; else done.
+
+    `opencode run --standalone` starts its own server process, so its sessions never
+    appear in the background service's active map. `time.busy` is the last run start
+    and `time.idle` the last idle; busy without a newer idle marks a live run, so the
+    list needs no active-map call.
+    """
+    outcome = session.get("outcome")
+    if isinstance(outcome, str):
+        outcome = outcome.strip().lower()
+        if outcome in ("failed", "interrupted", "error"):
+            return "failed"
+    ts = session.get("time") or {}
+    busy = ts.get("busy")
+    idle = ts.get("idle")
+    if isinstance(busy, (int, float)) and not isinstance(busy, bool) and busy > 0:
+        if (
+            not isinstance(idle, (int, float))
+            or isinstance(idle, bool)
+            or busy > idle
+        ):
+            return "running"
+    return "done"
+
+
+# opencode returns only the newest 50 sessions by default; fetch all pages so
+# children of older runs are still counted and listed in the tree.
+SESSION_FETCH_LIMIT = 2000
+# The phone lists rows, then asks for the same list with previews. Reuse the
+# snapshot from that first request briefly so one refresh pays one list call.
+SESSION_SNAPSHOT_TTL = 3.0
+_SESSION_SNAPSHOT: tuple[float, list[dict]] | None = None
+_SESSION_SNAPSHOT_LOCK = threading.Lock()
+
+
+def _session_snapshot_get() -> list[dict] | None:
+    with _SESSION_SNAPSHOT_LOCK:
+        if _SESSION_SNAPSHOT is None:
+            return None
+        stamped, raw = _SESSION_SNAPSHOT
+        if time.monotonic() - stamped > SESSION_SNAPSHOT_TTL:
+            return None
+        return raw
+
+
+def _session_snapshot_set(raw: list[dict]) -> None:
+    global _SESSION_SNAPSHOT
+    with _SESSION_SNAPSHOT_LOCK:
+        _SESSION_SNAPSHOT = (time.monotonic(), raw)
+
+
+def _session_snapshot_clear() -> None:
+    global _SESSION_SNAPSHOT
+    with _SESSION_SNAPSHOT_LOCK:
+        _SESSION_SNAPSHOT = None
+
+
+def fetch_all_sessions() -> list[dict]:
+    """All opencode sessions, following `cursor.next` when the first page is full."""
+    raw: list[dict] = []
+    seen: set[str] = set()
+    cursor = None
+    for _ in range(50):
+        path = f"/api/session?limit={SESSION_FETCH_LIMIT}"
+        if cursor:
+            path += f"&cursor={quote(str(cursor), safe='')}"
+        status, data = _api("GET", path)
+        if status != 200 or not isinstance(data, dict):
+            break
+        page = data.get("data") or []
+        if not isinstance(page, list):
+            break
+        for s in page:
+            if not isinstance(s, dict):
+                continue
+            sid = s.get("id")
+            if isinstance(sid, str):
+                if sid in seen:
+                    continue
+                seen.add(sid)
+            raw.append(s)
+        if len(page) < SESSION_FETCH_LIMIT:
+            break
+        cur = data.get("cursor")
+        nxt = cur.get("next") if isinstance(cur, dict) else None
+        if not nxt or nxt == cursor:
+            break
+        cursor = nxt
+    return raw
+
+
+def _children_by_parent(raw: list) -> dict[str, list[dict]]:
+    children: dict[str, list[dict]] = {}
+    for s in raw:
+        if not isinstance(s, dict):
+            continue
+        pid = session_parent_id(s)
+        if pid:
+            children.setdefault(pid, []).append(s)
+    return children
+
+
+def _session_item(
+    session: dict,
+    title: str,
+    children_by_parent: dict[str, list[dict]],
+) -> dict:
+    return _default_bridge()._session_item(session, title, children_by_parent)
+
+
+
+def list_sessions(limit: int = 20, reuse_snapshot: bool = False) -> list[dict]:
+    raw = _session_snapshot_get() if reuse_snapshot else None
+    if raw is None:
+        raw = fetch_all_sessions()
+        if not reuse_snapshot:
+            _session_snapshot_set(raw)
+    if not raw:
+        return []
+    by_parent = _children_by_parent(raw)
+    _title_state_prune({
+        s.get("id") for s in raw if isinstance(s, dict) and s.get("id")
+    })
+    raw.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
+    chosen = raw[:limit]
+    if chosen:
+        with ThreadPoolExecutor(max_workers=min(5, len(chosen))) as pool:
+            futures = [
+                pool.submit(session_title, s.get("id") or "", s)
+                if _needs_title(s) else None
+                for s in chosen
+            ]
+            titles = [
+                future.result() if future is not None else (s.get("title") or "").strip()
+                for s, future in zip(chosen, futures)
+            ]
+    else:
+        titles = []
+    result = []
+    for s, title in zip(chosen, titles):
+        sid = s.get("id") or ""
+        if sid and not _needs_title(s):
+            _title_state_forget(sid)
+        result.append(_session_item(s, title, by_parent))
+    return result
+
+
+TREE_DEPTH_LIMIT = 1
+
+
+def _children_of(sid: str) -> list[dict]:
+    status, data = _api(
+        "GET", f"/api/session?parentID={quote(sid, safe='')}&limit=200")
+    if status != 200 or not isinstance(data, dict):
+        return []
+    items = data.get("data") or []
+    if not isinstance(items, list):
+        return []
+    children = [c for c in items if isinstance(c, dict)]
+    children.sort(
+        key=lambda s: (s.get("time") or {}).get("updated") or 0,
+        reverse=True,
+    )
+    return children
+
+
+def session_tree(parts: list[str]):
+    """Run tree rows: parent and direct children, without blocking on shell calls."""
+    sid = parts[0]
+    status, response = _api("GET", f"/api/session/{sid}")
+    if status != 200 or not isinstance(response, dict):
+        return status, response if isinstance(response, dict) else {
+            "error": "session not found"}
+    session = response.get("data") if isinstance(response.get("data"), dict) else response
+    if not isinstance(session, dict):
+        return 404, {"error": "session not found"}
+    sid = session.get("id") or sid
+    session = {**session, "id": sid}
+    children_raw = _children_of(sid) if TREE_DEPTH_LIMIT >= 1 else []
+    entries = [session] + children_raw
+    with ThreadPoolExecutor(max_workers=min(5, len(entries))) as pool:
+        futures = [
+            pool.submit(session_title, entry.get("id") or "", entry)
+            for entry in entries
+        ]
+        titles = [future.result() for future in futures]
+    parent_item = _session_item(
+        session, titles[0], {sid: children_raw})
+    children = [
+        self._session_item(child, title, {})
+        for child, title in zip(children_raw, titles[1:])
+    ]
+    return 200, {
+        "session": parent_item,
+        "children": children,
+        "depth_limit": TREE_DEPTH_LIMIT,
+    }
+
+
+def _history_cache_get(
+    sid: str, updated: int, limit: int,
+) -> tuple[list[dict] | None, int]:
+    """Cached messages for `updated` when they cover `limit` or the full history."""
+    with _HISTORY_CACHE_LOCK:
+        generation = _HISTORY_CACHE_GEN.get(sid, 0)
+        cached = _HISTORY_CACHE.get(sid)
+        if cached is not None and cached[0][0] == updated:
+            cached_limit = cached[0][1]
+            messages = cached[1]
+            complete = bool(cached[2]) if len(cached) > 2 else False
+            if cached_limit >= limit or complete or len(messages) >= limit:
+                return messages, generation
+    return None, generation
+
+
+def _history_cache_set(
+    sid: str,
+    key: tuple[int, int],
+    messages: list[dict],
+    generation: int,
+    complete: bool = False,
+) -> None:
+    with _HISTORY_CACHE_LOCK:
+        if _HISTORY_CACHE_GEN.get(sid, 0) != generation:
+            return
+        cached = _HISTORY_CACHE.get(sid)
+        if cached is not None and cached[0][0] > key[0]:
+            return
+        if cached is not None and cached[0][0] == key[0]:
+            old_complete = bool(cached[2]) if len(cached) > 2 else False
+            if not complete and (old_complete or len(cached[1]) >= len(messages)):
+                return
+        _HISTORY_CACHE[sid] = (key, messages, complete)
+
+
+def _history_cache_invalidate(sid: str) -> None:
+    with _HISTORY_CACHE_LOCK:
+        _HISTORY_CACHE.pop(sid, None)
+        _TITLE_CACHE.pop(sid, None)
+        _HISTORY_CACHE_GEN[sid] = _HISTORY_CACHE_GEN.get(sid, 0) + 1
+    _session_snapshot_clear()
+
+
+def _history_cache_prune(ids: set[str]) -> None:
+    with _HISTORY_CACHE_LOCK:
+        for sid in list(_HISTORY_CACHE):
+            if sid not in ids:
+                del _HISTORY_CACHE[sid]
+        for sid in list(_TITLE_CACHE):
+            if sid not in ids:
+                del _TITLE_CACHE[sid]
+
+
+def session_messages(sid: str, updated, limit: int) -> list[dict]:
+    """Latest `limit` messages of a session for the list preview; cached by updated.
+
+    The cache holds the whole visible window of the fetch, so a later list
+    request with a larger `history` limit reuses it instead of fetching again.
+    """
+    key = None
+    generation = 0
+    if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
+        key = (updated, limit)
+        cached, generation = _history_cache_get(sid, updated, limit)
+        if cached is not None:
+            return cached[-max(1, limit):]
+    try:
+        status, response, messages, complete = _recent_turns(sid, limit)
+        if status != 200:
+            return []
+    except Exception:
+        return []
+    if key is not None:
+        _history_cache_set(sid, key, messages, generation, complete)
+    return messages[-max(1, limit):]
+
+
+def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
+    """Sessions with derived titles, optionally latest messages, fetched concurrently."""
+    sessions = list_sessions(limit, reuse_snapshot=history_limit > 0)
+    ids = {s["id"] for s in sessions if s.get("id")}
+    _history_cache_prune(ids)
+    if not sessions:
+        return sessions
+    history_futures = {}
+    if history_limit > 0:
+        workers = len(sessions)
+        with ThreadPoolExecutor(max_workers=min(workers, HISTORY_WORKERS)) as pool:
+            for s in sessions:
+                sid = s.get("id")
+                if not sid:
+                    continue
+                history_futures[sid] = pool.submit(
+                    session_messages, sid, s.get("updated"), history_limit)
+    else:
+        # A cold list still needs Lavish URLs from message text; scan the latest
+        # window for sessions without a cached preview and remember what it finds.
+        pending = [
+            s for s in sessions
+            if s.get("id") and _cached_session_messages(s["id"], s.get("updated")) is None
+        ]
+        if pending:
+            with ThreadPoolExecutor(max_workers=min(len(pending), HISTORY_WORKERS)) as pool:
+                futures = [
+                    pool.submit(session_messages, s["id"], s.get("updated"), 1)
+                    for s in pending
+                ]
+                for future in futures:
+                    future.result()
+    for s in sessions:
+        sid = s.get("id")
+        if history_limit > 0:
+            history_future = history_futures.get(sid)
+            s["messages"] = history_future.result() if history_future is not None else []
+        messages = s.get("messages") if history_limit > 0 else None
+        if messages is None:
+            messages = _cached_session_messages(sid, s.get("updated")) if sid else None
+        pages = session_pages(sid, messages) if sid else []
+        s["page"] = pages[-1]["url"] if pages else None
+        s["pages"] = pages
+    return sessions
+
+
+def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
+    body = {"title": title, "agent": agent, "location": {"directory": SESSION_DIRECTORY}}
+    return _api("POST", "/api/session", body=body)
+
+
 def send_sentence(sid: str, text: str) -> tuple[int, dict]:
     return _api("POST", f"/api/session/{sid}/prompt", body={"text": text})
 
@@ -257,6 +607,48 @@ HISTORY_RAW_MIN = 20
 HISTORY_RAW_MAX = min(OPENCODE_MESSAGE_LIMIT_MAX, 200)
 
 
+def _recent_turns(sid: str, limit: int = 50):
+    """Visible messages of one bounded raw window, oldest first.
+
+    Returns `(status, response, messages, complete)`. `messages` is the whole
+    visible window, not cut to `limit`, so callers can cache it and serve a
+    later larger limit from the same fetch. `complete` is true when the raw
+    window was not truncated, so `messages` is the session's full history.
+    """
+    wanted = max(1, limit)
+    raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+    page_scope = SESSION_PAGES.scope(sid)
+    while True:
+        status, response = session_history(sid, raw_limit, latest=True)
+        if status != 200 or not isinstance(response, dict):
+            return status, response, [], False
+        raw = response.get("data")
+        raw = raw if isinstance(raw, list) else []
+        truncated = len(raw) >= raw_limit
+        messages = chat_turns(raw)
+        # A window cut inside a multi-step answer starts with an incomplete assistant turn.
+        if truncated:
+            while messages and messages[0].get("role") == "assistant":
+                messages.pop(0)
+        if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
+            page_scope.remember(pages_from_messages(messages))
+            return 200, response, messages, not truncated
+        raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
+
+
+def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
+    """Latest `limit` visible chat messages, oldest first.
+
+    opencode counts raw history entries, including blank assistant steps and idle
+    messages, so fetch a bounded window and grow it only while fewer visible
+    messages than requested were found.
+    """
+    status, response, messages, _ = _recent_turns(sid, limit)
+    if status != 200:
+        return status, response
+    return 200, {"messages": messages[-max(1, limit):]}
+
+
 def _message_page(sid: str, limit: int, cursor: str | None = None):
     limit = min(max(1, limit), HISTORY_RAW_MAX)
     if cursor:
@@ -267,6 +659,57 @@ def _message_page(sid: str, limit: int, cursor: str | None = None):
     return _api("GET", path)
 
 
+def history_page(sid: str, limit: int = 50, before: str | None = None):
+    """Older page of visible chat turns, following opencode's backward cursor.
+
+    `before` is the opaque cursor from the previous page's `next`; an empty
+    value starts at the newest page. Raw pages are consumed whole so `next`
+    stays aligned. If a page starts inside a multi-step assistant turn, older
+    pages are joined until that turn is whole. Duplicate raw ids across pages
+    are dropped so overlapping page boundaries never repeat visible messages.
+    """
+    wanted = max(1, limit)
+    raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+    page_scope = SESSION_PAGES.scope(sid)
+    cursor = before or None
+    raw: list = []
+    seen_ids: set[str] = set()
+    next_cursor = None
+    turns: list[dict] = []
+    while True:
+        status, response = _message_page(sid, raw_limit, cursor)
+        if status != 200 or not isinstance(response, dict):
+            return status, response
+        data = response.get("data")
+        page = data if isinstance(data, list) else []
+        cursor_info = response.get("cursor")
+        page_next = cursor_info.get("next") if isinstance(cursor_info, dict) else None
+        next_cursor = page_next if isinstance(page_next, str) and page_next else None
+        oldest_first = []
+        for msg in reversed(page):
+            if isinstance(msg, dict):
+                mid = msg.get("id")
+                if isinstance(mid, str) and mid:
+                    if mid in seen_ids:
+                        continue
+                    seen_ids.add(mid)
+            oldest_first.append(msg)
+        raw = oldest_first + raw
+        turns = chat_turns(raw)
+        if not page:
+            next_cursor = None
+            break
+        if not next_cursor:
+            break
+        if (raw and _is_assistant(raw[0])) or len(turns) < wanted:
+            cursor = next_cursor
+            continue
+        break
+    page_scope.remember(pages_from_messages(turns))
+    return 200, {"messages": turns, "next": next_cursor,
+                 "has_more": next_cursor is not None}
+
+
 def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
     return _api("POST", f"/api/experimental/session/{sid}/wait", timeout=WAIT_TIMEOUT)
 
@@ -275,6 +718,8 @@ def _message_time(msg: dict):
     ts = msg.get("time")
     return ts.get("created") if isinstance(ts, dict) else ts
 
+
+# ------------------------------------------------------------ history window
 
 _HASH_MOD = (1 << 61) - 1
 _HASH_BASES = (911382323, 972663749)
@@ -291,12 +736,33 @@ def _history_digest(msg) -> int:
     return int.from_bytes(hashlib.sha256(fingerprint).digest(), "big") % _HASH_MOD
 
 
-class _HistoryHashIndex:
-    """Polynomial prefix hashes over per-message digests: any window is O(1)."""
+def _is_assistant(msg) -> bool:
+    return isinstance(msg, dict) and msg.get("type") == "assistant"
+
+
+def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dict]:
+    messages = chat_turns(raw)
+    # A window cut inside a multi-step answer starts with an incomplete assistant turn.
+    if truncated:
+        while messages and messages[0].get("role") == "assistant":
+            messages.pop(0)
+    if limit <= 0:
+        return []
+    return messages[-limit:]
+
+
+class HistoryWindow:
+    """Raw history window: rolling hash, sliding boundaries and after-hash tail.
+
+    `raw` is oldest first. The canonical window is the latest
+    HISTORY_HASH_LIMIT raw messages; `after` is the hash of an older cached
+    window, which may have slid at most HISTORY_HASH_LOOKBACK messages back.
+    """
 
     def __init__(self, raw: list):
-        self.length = len(raw)
-        digests = [_history_digest(msg) for msg in raw]
+        self.raw = raw if isinstance(raw, list) else []
+        self.length = len(self.raw)
+        digests = [_history_digest(msg) for msg in self.raw]
         self.prefixes = []
         self.powers = []
         for base in _HASH_BASES:
@@ -320,49 +786,68 @@ class _HistoryHashIndex:
     def window_hash(self, limit: int = HISTORY_HASH_LIMIT) -> str:
         return self.range_hash(max(0, self.length - limit), self.length)
 
+    def find_end(self, after: str, truncated: bool = False) -> int | None:
+        """Index just past the cached window that matches `after`."""
+        max_back = min(self.length - 1, HISTORY_HASH_LOOKBACK)
+        for back in range(1, max_back + 1):
+            end = self.length - back
+            if truncated and end < HISTORY_HASH_LIMIT:
+                break
+            start = max(0, end - HISTORY_HASH_LIMIT)
+            if self.range_hash(start, end) == after:
+                return end
+        return None
 
-def history_hash(raw: list) -> str:
-    return _HistoryHashIndex(raw).range_hash(0, len(raw))
-
-
-def history_window_hash(raw: list) -> str:
-    """Hash of the canonical latest window, shared by /history/hash and ?after."""
-    return _HistoryHashIndex(raw).window_hash()
-
-
-def _find_history_end(raw: list, after: str, truncated: bool,
-                      index: _HistoryHashIndex | None = None) -> int | None:
-    """Index just past the cached history window that matches `after`.
-
-    The canonical window slides once a session has more than HISTORY_HASH_LIMIT
-    raw messages, so the cached hash is matched against windows ending at each
-    newer boundary instead of only as a prefix from the fetched window start.
-    """
-    index = index or _HistoryHashIndex(raw)
-    max_back = min(index.length - 1, HISTORY_HASH_LOOKBACK)
-    for back in range(1, max_back + 1):
-        end = index.length - back
-        if truncated and end < HISTORY_HASH_LIMIT:
-            break
-        start = max(0, end - HISTORY_HASH_LIMIT)
-        if index.range_hash(start, end) == after:
-            return end
-    return None
+    def delta(self, after: str, limit: int, truncated: bool = False) -> dict:
+        """Response document for `/history?after=<hash>`, reset or full tail."""
+        current = self.window_hash()
+        if after and after == current:
+            return {"changed": False, "hash": current, "messages": []}
+        end = self.find_end(after, truncated) if after else None
+        if end is not None:
+            start = end
+            # Keep a joined assistant answer whole when the cached hash ends mid-answer.
+            if (start < self.length and _is_assistant(self.raw[start])
+                    and _is_assistant(self.raw[end - 1])):
+                while start > 0 and _is_assistant(self.raw[start - 1]):
+                    start -= 1
+            # Return the whole tail: cutting it would skip messages between
+            # the cached prefix and the limit while advancing the hash.
+            tail = chat_turns(self.raw[start:]) if limit > 0 else []
+            return {"changed": True, "hash": current, "reset": False, "messages": tail}
+        window = _visible_history(self.raw, limit, truncated=truncated)
+        return {"changed": True, "hash": current, "reset": True, "messages": window}
 
 
 def _is_assistant(msg) -> bool:
     return isinstance(msg, dict) and msg.get("type") == "assistant"
 
+def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
+    page_scope = SESSION_PAGES.scope(sid)
+    status, response = session_history(sid, limit, latest=True)
+    if status != 200:
+        return status, response, None
+    raw = response.get("data") if isinstance(response, dict) else []
+    raw = raw if isinstance(raw, list) else []
+    page_scope.remember(pages_from_messages(chat_turns(raw)))
+    return 200, response, raw
 
-def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dict]:
-    messages = chat_turns(raw)
-    # A window cut inside a multi-step answer starts with an incomplete assistant turn.
-    if truncated:
-        while messages and messages[0].get("role") == "assistant":
-            messages.pop(0)
-    if limit <= 0:
-        return []
-    return messages[-limit:]
+
+def history_hash_document(sid: str) -> tuple[int, dict]:
+    status, response, raw = history_window(sid)
+    if status != 200:
+        return status, response
+    return 200, {"hash": HistoryWindow(raw).window_hash()}
+
+
+def history_delta(sid: str, after: str, limit: int = 50) -> tuple[int, dict]:
+    fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
+    status, response, raw = history_window(sid, fetch_limit)
+    if status != 200:
+        return status, response
+    document = HistoryWindow(raw).delta(
+        after, limit, truncated=len(raw) >= fetch_limit)
+    return 200, document
 
 
 def _anchored_messages(raw: list, since: int | None = None,
@@ -575,6 +1060,96 @@ def turn_activity(raw: list, since: int | None = None,
     return activity
 
 
+SHELL_LONG_RUNNING_MS = 5_000
+
+
+def _tool_call_output(state: dict) -> str:
+    for key in ("output", "stdout"):
+        value = state.get(key)
+        if isinstance(value, str) and value:
+            return value
+    content = state.get("content")
+    if isinstance(content, list):
+        texts = [
+            item.get("text") for item in content
+            if isinstance(item, dict) and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
+        ]
+        if texts:
+            return "\n".join(texts)
+    error = state.get("error")
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        return error["message"]
+    if isinstance(error, str):
+        return error
+    return ""
+
+
+def session_tool_calls(sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
+    """Long-running or still running shell calls from the history, oldest first."""
+    status, response = session_history(sid, limit=limit, latest=True)
+    if status != 200 or not isinstance(response, dict):
+        return []
+    raw = response.get("data")
+    raw = raw if isinstance(raw, list) else []
+    calls: list[dict] = []
+    for msg in raw:
+        if not isinstance(msg, dict) or msg.get("type") != "assistant":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        turn_time = _message_time(msg)
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "tool":
+                continue
+            name = part.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if name.strip().lower() not in ("shell", "bash"):
+                continue
+            state = part.get("state")
+            if not isinstance(state, dict):
+                continue
+            status_name = state.get("status")
+            if not isinstance(status_name, str) or not status_name.strip():
+                continue
+            status_name = status_name.strip()
+            part_time = part.get("time") if isinstance(part.get("time"), dict) else {}
+            ran = part_time.get("ran")
+            completed = part_time.get("completed")
+            active = status_name.lower() in ("running", "streaming")
+            long_running = (
+                isinstance(ran, (int, float)) and isinstance(completed, (int, float))
+                and completed - ran >= SHELL_LONG_RUNNING_MS
+            )
+            if not active and not long_running:
+                continue
+            inp = state.get("input")
+            command = ""
+            if isinstance(inp, dict):
+                raw_cmd = inp.get("command")
+                if isinstance(raw_cmd, str):
+                    command = raw_cmd
+            elif isinstance(inp, str):
+                command = inp
+            call_id = part.get("id")
+            if not isinstance(call_id, str) or not call_id.strip():
+                call_id = part.get("callID")
+            if not isinstance(call_id, str):
+                call_id = ""
+            created = part_time.get("created")
+            calls.append({
+                "id": call_id,
+                "tool": name.strip().lower(),
+                "command": command,
+                "status": status_name,
+                "output": _tool_call_output(state),
+                "time": created if isinstance(created, (int, float)) else turn_time,
+            })
+    return calls
+
+
 def chat_turns(raw: list) -> list[dict]:
     """User and assistant turns oldest first: role, text, time, assistant agent.
 
@@ -682,6 +1257,10 @@ def message_page(text) -> str | None:
     return urls[-1] if urls else None
 
 
+def _page_path(sid: str) -> Path:
+    return PAGES / f"{_safe_sid(sid)}.json"
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -724,6 +1303,117 @@ def _merge_pages(stored, entries) -> list[dict]:
         {"url": p["url"], "title": p["title"], "updated": p["updated"]}
         for p in pages
     ]
+
+
+class _PageScope:
+    def __init__(self, pages: "SessionPages", sid: str, generation: int):
+        self._pages = pages
+        self._sid = sid
+        self._generation = generation
+
+    def remember(self, entries) -> None:
+        self._pages._remember(self._sid, entries, self._generation)
+
+    def remember_urls(self, urls: list[str], timestamp=None) -> None:
+        if not urls:
+            return
+        updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
+        self.remember([{"url": url, "updated": updated} for url in urls])
+
+
+class SessionPages:
+    """Owns page files, the delete generation and the page lock.
+
+    Callers capture a scope before a long operation and remember through it;
+    a delete invalidates scopes so an in-flight operation cannot recreate the
+    file after the session is gone.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._generations: dict[str, int] = {}
+
+    def _generation(self, sid: str) -> int:
+        with self._lock:
+            return self._generations.get(sid, 0)
+
+    def scope(self, sid: str) -> _PageScope:
+        return _PageScope(self, sid, self._generation(sid))
+
+    def pages(self, sid: str) -> list[dict]:
+        with _session_lock(sid, "page"):
+            return self._read(sid)
+
+    def _read(self, sid: str) -> list[dict]:
+        path = _page_path(sid)
+        if not path.exists():
+            return []
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
+
+    def add(self, sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
+        url = url.strip()
+        with _session_lock(sid, "page"):
+            pages = self._read(sid)
+            existing = next((p for p in pages if p.get("url") == url), None)
+            if title is None:
+                title = existing.get("title", "") if existing else ""
+            pages = [p for p in pages if p.get("url") != url]
+            entry = {"url": url, "title": title, "updated": _now_ms()}
+            pages.append(entry)
+            _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+        return entry, pages
+
+    def remember(self, sid: str, entries) -> None:
+        """Remember entries now; in-flight callers should capture scope() first."""
+        self.scope(sid).remember(entries)
+
+    def delete(self, sid: str) -> None:
+        """Remove a session's page file and invalidate in-flight scopes."""
+        with _session_lock(sid, "page"):
+            with self._lock:
+                self._generations[sid] = self._generations.get(sid, 0) + 1
+            try:
+                _page_path(sid).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _remember(self, sid: str, entries, generation: int) -> None:
+        if not entries:
+            return
+        with _session_lock(sid, "page"):
+            with self._lock:
+                if self._generations.get(sid, 0) != generation:
+                    return
+            stored = self._read(sid)
+            pages = _merge_pages(stored, entries)
+            if pages != stored:
+                _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+
+
+SESSION_PAGES = SessionPages()
+
+
+def get_pages(sid: str) -> list[dict]:
+    return SESSION_PAGES.pages(sid)
+
+
+def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
+    return SESSION_PAGES.add(sid, url, title)
+
+
+def remember_page_entries(sid: str, entries) -> None:
+    """Keep Lavish URLs found in messages without overwriting stored titles."""
+    SESSION_PAGES.scope(sid).remember(entries)
+
+
+def remember_pages(sid: str, urls: list[str], timestamp=None) -> None:
+    SESSION_PAGES.scope(sid).remember_urls(urls, timestamp)
 
 
 def pages_from_messages(messages) -> list[dict]:
@@ -1671,6 +2361,10 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
+def _session_lock(sid: str, kind: str):
+    return _default_bridge()._session_lock(sid, kind)
+
+
 class Bridge:
     """The bridge's state and use cases in one object.
 
@@ -1709,6 +2403,8 @@ class Bridge:
         self._TURN_LOCK = threading.Lock()
         self._ACTIVE_LOCK = threading.Lock()
         self._ACTIVE_TURNS: set = set()
+        self._SESSION_SNAPSHOT = None
+        self._SESSION_SNAPSHOT_SET = False
 
     def __getattr__(self, name):
         """Pure helpers and constants still live at module level."""
@@ -1767,38 +2463,23 @@ class Bridge:
             self.start_turn_monitor(sid, turn)
         return self.turn_response(turn)
 
+    def history_window_hash(self, raw) -> str:
+        return HistoryWindow(raw if isinstance(raw, list) else []).window_hash()
+
     def history_hash_route(self, sid: str) -> tuple[int, dict]:
         status, response, raw = self.history_window(sid)
         if status != 200:
             return status, response
-        return 200, {"hash": history_window_hash(raw)}
+        return 200, {"hash": self.history_window_hash(raw)}
 
     def history_delta(self, sid: str, after: str, limit: int) -> tuple[int, dict]:
         fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
         status, response, raw = self.history_window(sid, fetch_limit)
         if status != 200:
             return status, response
-        index = _HistoryHashIndex(raw)
-        current = index.window_hash()
-        if after and after == current:
-            return 200, {"changed": False, "hash": current, "messages": []}
-        end = None
-        if after:
-            end = _find_history_end(
-                raw, after, truncated=len(raw) >= fetch_limit, index=index)
-        if end is not None:
-            start = end
-            # Keep a joined assistant answer whole when the cached hash ends mid-answer.
-            if (start < len(raw) and _is_assistant(raw[start])
-                    and _is_assistant(raw[end - 1])):
-                while start > 0 and _is_assistant(raw[start - 1]):
-                    start -= 1
-            # Return the whole tail: cutting it would skip messages between
-            # the cached prefix and the limit while advancing the hash.
-            tail = chat_turns(raw[start:]) if limit > 0 else []
-            return 200, {"changed": True, "hash": current, "reset": False, "messages": tail}
-        window = _visible_history(raw, limit, truncated=len(raw) >= fetch_limit)
-        return 200, {"changed": True, "hash": current, "reset": True, "messages": window}
+        document = HistoryWindow(raw).delta(
+            after, limit, truncated=len(raw) >= fetch_limit)
+        return 200, document
 
     def create(self, data: dict) -> tuple[int, dict]:
         # An empty title lets opencode name the session from the conversation.
@@ -2025,7 +2706,7 @@ class Bridge:
                 cached = self._TITLE_CACHE.get(sid)
                 if cached is not None and cached[0] == key:
                     return cached[1]
-        status, response = session_history(sid, limit=5)
+        status, response = self.session_history(sid, limit=5)
         if status != 200 or not isinstance(response, dict):
             return ""
         raw = response.get("data")
@@ -2071,7 +2752,10 @@ class Bridge:
                 state = self._TITLE_STATE.get(sid) or {}
                 if state.get("settled"):
                     return False
-            status, response = _api("GET", f"/api/session/{sid}")
+            try:
+                status, response = self._api("GET", f"/api/session/{sid}")
+            except Exception:
+                return False
             session = response.get("data") if status == 200 and isinstance(response, dict) else None
             if not isinstance(session, dict):
                 return False
@@ -2079,7 +2763,10 @@ class Bridge:
             if existing:
                 self._title_state_set(sid, existing, settled=True)
                 return False
-            status, _ = _api("PATCH", f"/api/session/{sid}", body={"title": title})
+            try:
+                status, _ = self._api("PATCH", f"/api/session/{sid}", body={"title": title})
+            except Exception:
+                return False
             if status not in (200, 201, 204):
                 return False
             self._title_state_set(sid, title, settled=True)
@@ -2121,11 +2808,48 @@ class Bridge:
             return fallback
         return self._derive_and_write_title(sid, (session.get("time") or {}).get("updated"))
 
-    def list_sessions(self, limit: int = 20) -> list[dict]:
-        status, data = _api("GET", "/api/session")
-        if status != 200 or not isinstance(data, dict):
+    def _fetch_all_sessions(self) -> list[dict]:
+        raw: list[dict] = []
+        seen: set[str] = set()
+        cursor = None
+        for _ in range(50):
+            path = f"/api/session?limit={SESSION_FETCH_LIMIT}"
+            if cursor:
+                path += f"&cursor={quote(str(cursor), safe='')}"
+            status, data = self._api("GET", path)
+            if status != 200 or not isinstance(data, dict):
+                break
+            page = data.get("data") or []
+            if not isinstance(page, list):
+                break
+            for item in page:
+                if not isinstance(item, dict):
+                    continue
+                sid = item.get("id")
+                if isinstance(sid, str):
+                    if sid in seen:
+                        continue
+                    seen.add(sid)
+                raw.append(item)
+            if len(page) < SESSION_FETCH_LIMIT:
+                break
+            cur = data.get("cursor")
+            nxt = cur.get("next") if isinstance(cur, dict) else None
+            if not nxt or nxt == cursor:
+                break
+            cursor = nxt
+        return raw
+
+    def list_sessions(self, limit: int = 20, reuse_snapshot: bool = False) -> list[dict]:
+        raw = self._SESSION_SNAPSHOT if (reuse_snapshot and self._SESSION_SNAPSHOT_SET) else None
+        if raw is None:
+            raw = self._fetch_all_sessions()
+            if not reuse_snapshot:
+                self._SESSION_SNAPSHOT = raw
+                self._SESSION_SNAPSHOT_SET = True
+        if not raw:
             return []
-        raw = data.get("data") or []
+        by_parent = _children_by_parent(raw)
         self._title_state_prune({
             s.get("id") for s in raw if isinstance(s, dict) and s.get("id")
         })
@@ -2146,19 +2870,162 @@ class Bridge:
             titles = []
         result = []
         for s, title in zip(chosen, titles):
-            ts = s.get("time") or {}
             sid = s.get("id") or ""
             if sid and not _needs_title(s):
                 self._title_state_forget(sid)
-            result.append({
-                "id": s.get("id"),
-                "title": title,
-                "agent": s.get("agent"),
-                "kind": self.session_kind(sid, s),
-                "updated": ts.get("updated"),
-                "channel": self.get_channel(sid).get("channel"),
-            })
+            result.append(self._session_item(s, title, by_parent))
         return result
+
+    def _session_item(
+        self,
+        session: dict,
+        title: str,
+        children_by_parent: dict[str, list[dict]],
+    ) -> dict:
+        ts = session.get("time") or {}
+        sid = session.get("id") or ""
+        kids = children_by_parent.get(sid, []) if sid else []
+        return {
+            "id": session.get("id"),
+            "title": title,
+            "agent": session.get("agent"),
+            "kind": self.session_kind(sid, session),
+            "updated": ts.get("updated"),
+            "channel": self.get_channel(sid).get("channel"),
+            "parent_id": session_parent_id(session),
+            "status": session_status(session),
+            "children_running": sum(
+                1 for kid in kids if session_status(kid) == "running"
+            ),
+            "children_count": len(kids),
+        }
+
+    def _children_of(self, sid: str) -> list[dict]:
+        status, data = self._api(
+            "GET", f"/api/session?parentID={quote(sid, safe='')}&limit=200")
+        if status != 200 or not isinstance(data, dict):
+            return []
+        items = data.get("data") or []
+        if not isinstance(items, list):
+            return []
+        children = [c for c in items if isinstance(c, dict)]
+        children.sort(
+            key=lambda s: (s.get("time") or {}).get("updated") or 0,
+            reverse=True,
+        )
+        return children
+
+    def session_tree(self, parts: list[str]):
+        sid = parts[0] if isinstance(parts, (list, tuple)) and parts else str(parts)
+        status, response = self._api("GET", f"/api/session/{sid}")
+        if status != 200 or not isinstance(response, dict):
+            return status, response if isinstance(response, dict) else {
+                "error": "session not found"}
+        session = response.get("data") if isinstance(response.get("data"), dict) else response
+        if not isinstance(session, dict):
+            return 404, {"error": "session not found"}
+        sid = session.get("id") or sid
+        session = {**session, "id": sid}
+        children_raw = self._children_of(sid) if TREE_DEPTH_LIMIT >= 1 else []
+        entries = [session] + children_raw
+        with ThreadPoolExecutor(max_workers=min(5, len(entries) or 1)) as pool:
+            futures = [
+                pool.submit(self.session_title, entry.get("id") or "", entry)
+                for entry in entries
+            ]
+            titles = [future.result() for future in futures]
+        parent_item = self._session_item(
+            session, titles[0], {sid: children_raw})
+        children = [
+            self._session_item(child, title, {})
+            for child, title in zip(children_raw, titles[1:])
+        ]
+        return 200, {
+            "session": parent_item,
+            "children": children,
+            "depth_limit": TREE_DEPTH_LIMIT,
+        }
+
+    def session_tool_calls(self, sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
+        return self._session_tool_calls_impl(sid, limit)
+
+    def _session_tool_calls_impl(self, sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
+        status, response = self.session_history(sid, limit=limit, latest=True)
+        if status != 200 or not isinstance(response, dict):
+            return []
+        raw = response.get("data")
+        raw = raw if isinstance(raw, list) else []
+        calls: list[dict] = []
+        for msg in raw:
+            if not isinstance(msg, dict) or msg.get("type") != "assistant":
+                continue
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            turn_time = _message_time(msg)
+            for part in content:
+                if not isinstance(part, dict) or part.get("type") != "tool":
+                    continue
+                name = part.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                if name.strip().lower() not in ("shell", "bash"):
+                    continue
+                state = part.get("state")
+                if not isinstance(state, dict):
+                    continue
+                status_name = state.get("status")
+                if not isinstance(status_name, str) or not status_name.strip():
+                    continue
+                status_name = status_name.strip()
+                part_time = part.get("time") if isinstance(part.get("time"), dict) else {}
+                ran = part_time.get("ran")
+                completed = part_time.get("completed")
+                active = status_name.lower() in ("running", "streaming")
+                long_running = (
+                    isinstance(ran, (int, float)) and isinstance(completed, (int, float))
+                    and completed - ran >= SHELL_LONG_RUNNING_MS
+                )
+                if not active and not long_running:
+                    continue
+                inp = state.get("input")
+                command = ""
+                if isinstance(inp, dict):
+                    raw_cmd = inp.get("command")
+                    if isinstance(raw_cmd, str):
+                        command = raw_cmd
+                elif isinstance(inp, str):
+                    command = inp
+                call_id = part.get("id")
+                if not isinstance(call_id, str) or not call_id.strip():
+                    call_id = part.get("callID")
+                if not isinstance(call_id, str):
+                    call_id = ""
+                created = part_time.get("created")
+                calls.append({
+                    "id": call_id,
+                    "tool": name.strip().lower(),
+                    "command": command,
+                    "status": status_name,
+                    "output": _tool_call_output(state),
+                    "time": created if isinstance(created, (int, float)) else turn_time,
+                })
+        return calls
+
+    def session_detail(self, sid: str) -> tuple[int, dict]:
+        status, response = self._api("GET", f"/api/session/{sid}")
+        if status != 200 or not isinstance(response, dict):
+            return status, response if isinstance(response, dict) else {"error": "session not found"}
+        session = response.get("data") if isinstance(response.get("data"), dict) else response
+        if not isinstance(session, dict):
+            return 404, {"error": "session not found"}
+        sid = session.get("id") or sid
+        session = {**session, "id": sid}
+        children = self._children_of(sid)
+        detail = self._session_item(
+            session, self.session_title(sid, session), {sid: children})
+        detail["tool_calls"] = self.session_tool_calls(sid)
+        return 200, detail
 
     def _history_cache_get(self,
         sid: str, updated: int, limit: int,
@@ -2199,6 +3066,8 @@ class Bridge:
             self._HISTORY_CACHE.pop(sid, None)
             self._TITLE_CACHE.pop(sid, None)
             self._HISTORY_CACHE_GEN[sid] = self._HISTORY_CACHE_GEN.get(sid, 0) + 1
+        self._SESSION_SNAPSHOT = None
+        self._SESSION_SNAPSHOT_SET = False
 
     def _history_cache_prune(self, ids: set[str]) -> None:
         with self._HISTORY_CACHE_LOCK:
@@ -2234,7 +3103,7 @@ class Bridge:
 
     def session_overview(self, limit: int = 20, history_limit: int = 0) -> list[dict]:
         """Sessions with derived titles, optionally latest messages, fetched concurrently."""
-        sessions = self.list_sessions(limit)
+        sessions = self.list_sessions(limit, reuse_snapshot=history_limit > 0)
         ids = {s["id"] for s in sessions if s.get("id")}
         self._history_cache_prune(ids)
         if not sessions:
@@ -2279,7 +3148,7 @@ class Bridge:
 
     def create_session(self, title: str, agent: str = "general") -> tuple[int, dict]:
         body = {"title": title, "agent": agent, "location": {"directory": self.session_directory}}
-        return _api("POST", "/api/session", body=body)
+        return self._api("POST", "/api/session", body=body)
 
     def list_models(self, directory: str | None = None) -> tuple[int, dict]:
         """Chat models for the session directory, cached briefly in memory."""
@@ -2289,7 +3158,7 @@ class Bridge:
             cached = self._MODEL_CACHE.get(directory)
             if cached is not None and now - cached[0] < MODEL_CACHE_TTL:
                 return 200, {"models": [dict(m) for m in cached[1]]}
-        status, response = _api("GET", _model_list_path(directory))
+        status, response = self._api("GET", _model_list_path(directory))
         if status != 200:
             return status, {"error": _error_text(response, "model list unavailable")}
         if not isinstance(response, dict) or not isinstance(response.get("data"), list):
@@ -2306,7 +3175,7 @@ class Bridge:
         return 200, {"models": [dict(m) for m in models]}
 
     def session_model(self, sid: str) -> tuple[int, dict]:
-        status, response = _api("GET", f"/api/session/{sid}")
+        status, response = self._api("GET", f"/api/session/{sid}")
         if status != 200:
             return status, {"error": _error_text(response, "session unavailable")}
         data = response.get("data") if isinstance(response, dict) else None
@@ -2319,7 +3188,7 @@ class Bridge:
             if not isinstance(directory, str) or not directory.strip():
                 directory = self.session_directory
             query = urlencode({"location[directory]": directory})
-            status, default = _api("GET", f"/api/model/default?{query}")
+            status, default = self._api("GET", f"/api/model/default?{query}")
             if status != 200:
                 return status, {"error": _error_text(default, "default model unavailable")}
             info = default.get("data") if isinstance(default, dict) else None
@@ -2369,7 +3238,7 @@ class Bridge:
         body = {"model": {"id": mid, "providerID": provider}}
         if variant:
             body["model"]["variant"] = variant
-        status, response = _api("POST", f"/api/session/{sid}/model", body=body)
+        status, response = self._api("POST", f"/api/session/{sid}/model", body=body)
         if status not in (200, 201, 204):
             return status, {"error": _error_text(response, "model switch failed")}
         return 200, {"id": mid, "providerID": provider, "variant": variant or "default"}
@@ -2386,7 +3255,7 @@ class Bridge:
         raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
         generation = self._page_generation(sid)
         while True:
-            status, response = session_history(sid, raw_limit, latest=True)
+            status, response = self.session_history(sid, raw_limit, latest=True)
             if status != 200 or not isinstance(response, dict):
                 return status, response, [], False
             raw = response.get("data")
@@ -2464,9 +3333,17 @@ class Bridge:
         return 200, {"messages": turns, "next": next_cursor,
                      "has_more": next_cursor is not None}
 
+    def session_history(self, sid: str, limit: int = 50, latest: bool = False) -> tuple[int, dict | list | str]:
+        order = "desc" if latest else "asc"
+        limit = min(limit, OPENCODE_MESSAGE_LIMIT_MAX)
+        status, response = self._api("GET", f"/api/session/{sid}/message?order={order}&limit={limit}")
+        if latest and isinstance(response, dict) and isinstance(response.get("data"), list):
+            response = {**response, "data": list(reversed(response["data"]))}
+        return status, response
+
     def history_window(self, sid: str, limit: int = HISTORY_HASH_LIMIT):
         generation = self._page_generation(sid)
-        status, response = session_history(sid, limit, latest=True)
+        status, response = self.session_history(sid, limit, latest=True)
         if status != 200:
             return status, response, None
         raw = response.get("data") if isinstance(response, dict) else []
@@ -2738,7 +3615,7 @@ class Bridge:
                 turn = self.get_turn(sid)
                 if not turn or turn.get("id") != turn_id or turn.get("state") != "pending":
                     return
-                status, response = session_history(sid)
+                status, response = self.session_history(sid)
                 if status != 200 or not isinstance(response, dict):
                     continue
                 raw = response.get("data")
@@ -2772,7 +3649,7 @@ class Bridge:
                              partial="", activity=None)
                 return
             stop_partial.set()
-            status, response = session_history(sid)
+            status, response = self.session_history(sid)
             if status != 200:
                 self._update_turn(sid, turn_id, state="failed",
                              error=_error_text(response, "history failed"),
@@ -2952,6 +3829,17 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qs(path.query)
                 url = (query.get("url") or [""])[0] or None
                 return self._send(*bridge.car_page(sid, url))
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "tree":
+            status, payload = bridge.session_tree([parts[1]])
+            return self._send(status, payload)
+
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "tools":
+            return self._send(200, {"tool_calls": bridge.session_tool_calls(parts[1])})
+
+        if len(parts) == 2 and parts[0] == "sessions":
+            status, payload = bridge.session_detail(parts[1])
+            return self._send(status, payload)
 
         return self._send(404, {"error": "unknown path"})
 
