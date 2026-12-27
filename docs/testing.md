@@ -14,8 +14,10 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `partial` and final answer through `/sessions/<id>/turn`.
 - Debug builds accept the intent extras `bridge_url` (`MainActivity.EXTRA_BRIDGE_URL`)
   and `vpn_connected` (`MainActivity.EXTRA_VPN_CONNECTED`, to pin the VPN/bridge status
-  in status-pill assertions); release builds ignore both. `app/src/debug/AndroidManifest.xml`
-  allows cleartext traffic for the local debug bridge only.
+  in status-pill assertions); release builds ignore both. Cleartext is allowed
+  by `app/src/main/res/xml/network_security_config.xml` for the Lavish review
+  host (plain HTTP on port 4387) and for loopback (the local fake bridge of the
+  E2E suite); every other host stays cleartext-blocked in release builds.
 - Test tags in the Compose screens keep the tests independent of text position and
   language: `sessions_header`, `sessions_reloading`, `new_session`, `add_existing`,
   `sessions_list`, `session_row_<id>`, `session_menu_<id>`, `session_remove_<id>`,
