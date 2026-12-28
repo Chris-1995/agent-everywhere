@@ -41,13 +41,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   latest `CHAT_TURNS = 10` for the car `ConversationItem`) and `DecisionState`
   (`DecisionState.kt`) hold the conversation and decision state shared by phone and car
   renderers: load, waiting/sending, errors, cached messages, merge and hash updates,
-  decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blanks
-  and a second send while waiting, and load/send drop blank messages while keeping all
-  loaded pages. Raw-message history window fixtures shared with the bridge tests are in
-  `tests/fixtures/history_window.json`. `sending` counts concurrent sends and `waiting`
-  is derived; a sent reply is appended, keeping an exact repeat (role, time, text) only
-  once and at its newest position. `pending` mirrors opencode's inbox for the pending
-  list (`refreshInbox`, `cancelPending`). `PhoneChat.kt` maps that state for the phone
+  decision answers, and the `unreachable`/`loaded` flags; `ChatState.send` ignores blank
+  text but not a running turn: `sending` counts concurrent sends and `waiting` is derived,
+  so several prompts can be in flight at once. Load/send drop blank messages while keeping
+  all loaded pages. Raw-message history window fixtures shared with the bridge tests are
+  in `tests/fixtures/history_window.json`. A sent reply is appended, keeping an exact
+  repeat (role, time, text) only once and at its newest position. `pending` mirrors
+  opencode's inbox for the pending list (`refreshInbox`, `cancelPending`); cancelling marks
+  the matching in-flight send by local sequence (not by text alone) so same-text sends do
+  not suppress each other. `PhoneChat.kt` maps that state for the phone
   (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`

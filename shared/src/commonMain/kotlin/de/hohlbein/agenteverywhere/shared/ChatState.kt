@@ -75,7 +75,11 @@ class ChatState(
     var pendingElsewhere: Boolean = false
         private set
     // Sends whose inbox prompt was cancelled/edited while the request was still in flight.
-    private val cancelledPendingTexts = mutableMapOf<String, Int>()
+    // Tracked by local send sequence so same-text sends don't share one cancellation token.
+    private data class ActiveSend(val seq: Long, val text: String)
+    private var sendSeqCounter = 0L
+    private val activeSends = mutableListOf<ActiveSend>()
+    private val cancelledSendSeqs = mutableSetOf<Long>()
     private val listeners = mutableListOf<() -> Unit>()
 
     val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
@@ -271,22 +275,21 @@ class ChatState(
         }
         result.exceptionOrNull()?.let { error = it.message ?: FALLBACK_ERROR }
         if (!result.getOrDefault(false)) return false
-        val text = item?.text
-        if (text != null) {
-            cancelledPendingTexts[text] = (cancelledPendingTexts[text] ?: 0) + 1
+        if (item != null) {
+            // Match by position among same-text items so cancelling one of two identical
+            // pending sends suppresses that send, not whichever finishes first.
+            val sameTextPending = pending.filter { it.text == item.text }
+            val indexInPending = sameTextPending.indexOfFirst { it.id == itemId }
+            val sameTextSends = activeSends.filter { it.text == item.text && it.seq !in cancelledSendSeqs }
+            sameTextSends.getOrNull(indexInPending)?.let { cancelledSendSeqs += it.seq }
         }
         pending = pending.filterNot { it.id == itemId }
         notifyChanged()
         return true
     }
 
-    private fun consumeCancelledPending(text: String): Boolean {
-        if (text.isBlank()) return false
-        val left = (cancelledPendingTexts[text] ?: 0) - 1
-        if (left < 0) return false
-        if (left == 0) cancelledPendingTexts.remove(text) else cancelledPendingTexts[text] = left
-        return true
-    }
+    private fun consumeCancelledPending(seq: Long): Boolean =
+        cancelledSendSeqs.remove(seq)
 
     private fun fetchUpdate(): HistoryUpdate {
         val cachedHash = historyHash
@@ -345,6 +348,8 @@ class ChatState(
             onChanged()
             notifyChanged()
         }
+        val seq = ++sendSeqCounter
+        activeSends += ActiveSend(seq, sentText)
         sending++
         if (sending == 1) {
             partialAnswer = ""
@@ -391,7 +396,7 @@ class ChatState(
                 delay(SEND_CONFLICT_RETRY_MS)
             }
             val finalResult = result!!
-            val cancelled = consumeCancelledPending(sentText)
+            val cancelled = consumeCancelledPending(seq)
             if (cancelled) {
                 if (sending == 1) partialAnswer = ""
                 applyPending(null)
@@ -431,6 +436,8 @@ class ChatState(
             if (!unreachable) refreshInbox()
             return finalResult.isSuccess
         } finally {
+            activeSends.removeAll { it.seq == seq }
+            cancelledSendSeqs.remove(seq)
             sending--
             if (sending == 0) {
                 partialAnswer = ""

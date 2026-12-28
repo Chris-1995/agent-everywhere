@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import androidx.car.app.CarContext
+import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.media.CarAudioRecord
 import androidx.car.app.model.Template
@@ -167,6 +168,12 @@ class ChatScreen(
                             session.kind,
                         )
                     }
+            } else if (!handled) {
+                CarToast.makeText(
+                    carContext,
+                    state.error ?: "Message not sent. Try again.",
+                    CarToast.LENGTH_SHORT,
+                ).show()
             }
         }
     }
@@ -184,7 +191,8 @@ class ChatScreen(
     }
 
     private fun startRecording() {
-        if (state.loading) return
+        // The composer stays available while a turn runs; only block before history loads.
+        if (state.messages == null) return
         if (carContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             // Parked-safe path: user initiated the recording action.
             carContext.requestPermissions(listOf(Manifest.permission.RECORD_AUDIO)) { granted, _ ->
