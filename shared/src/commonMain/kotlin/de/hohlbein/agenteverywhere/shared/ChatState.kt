@@ -18,7 +18,7 @@ const val CHAT_HISTORY_LIMIT = 100
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
 /** Retries of a send the bridge's turn lock rejected for a moment. */
-private const val SEND_CONFLICT_RETRIES = 2
+private const val SEND_CONFLICT_RETRIES = 20
 private const val SEND_CONFLICT_RETRY_MS = 500L
 
 enum class AudioSendResult { SENT, FAILED, REFUSED }
@@ -285,12 +285,11 @@ class ChatState(
             val sameTextSends = activeSends.filter {
                 it.followUp && it.text == item.text && it.seq !in cancelledSendSeqs
             }
-            // Map by position only when inbox and local follow-ups line up; otherwise a
-            // still-in-flight send may be missing from the inbox and we would suppress the
-            // wrong one. Server-side cancel already removed the prompt.
-            if (sameTextPending.size == sameTextSends.size) {
-                sameTextSends.getOrNull(indexInPending)?.let { cancelledSendSeqs += it.seq }
-            }
+            // Map by position. When counts diverge a follow-up may not have appeared in the
+            // inbox yet, but the cancelled inbox item still belongs to one local follow-up;
+            // suppressing the matching slot keeps the server-cancelled prompt from being
+            // appended when its HTTP request completes.
+            sameTextSends.getOrNull(indexInPending)?.let { cancelledSendSeqs += it.seq }
         }
         pending = pending.filterNot { it.id == itemId }
         notifyChanged()
@@ -331,13 +330,12 @@ class ChatState(
         )
     }
 
-    /** Returns true when the send was attempted; failures are reported in [error]. */
+    /** Returns true when the send completed; false when not attempted or not accepted. */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (messages == null || text.isBlank()) return false
-        sendTurn(text, onChanged) { onPartial, onActivity ->
+        return sendTurn(text, onChanged) { onPartial, onActivity ->
             sendReply(client, sessionId, text, onPartial, onActivity)
         }
-        return true
     }
 
     /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
