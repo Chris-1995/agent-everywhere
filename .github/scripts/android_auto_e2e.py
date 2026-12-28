@@ -1085,13 +1085,17 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
             continue
         new_text = request_log_since(requests_log, before)
         if new_text.strip():
+            created_session = "POST /sessions" in new_text
             returned = wait_new_app_log("sessionsList page=1", before_list, timeout=2)
             if returned is None:
                 dhu.send("keycode back")
                 returned = wait_new_app_log("sessionsList page=1", before_list, timeout=15)
             if returned is None:
                 raise RuntimeError("car session list did not reload after a wrong paging click")
+            if created_session:
+                _cleanup_stray_sessions()
             time.sleep(0.8)
+            continue
     raise RuntimeError("More row did not advance the car session list")
 
 
