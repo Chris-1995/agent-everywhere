@@ -1947,4 +1947,63 @@ class ChatStateTest {
         assertEquals(MessageState.Queued, messages.last().state)
         assertEquals("m1", state.messages!!.last().id)
     }
+
+    @Test
+    fun acceptedQueuedOrphanSurvivesASubsequentSendAndHistoryReconciliation() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        var attempts = 0
+        val client = ChatFakeBridgeClient(historyResult = { listOf(hello) })
+        client.onSayAccepted = { text, onAccepted ->
+            val trimmed = text.trim()
+            if (attempts == 0) onAccepted(Message("user", trimmed, 10, id = "m1"))
+            else onAccepted(Message("user", trimmed, 20, id = "m2"))
+        }
+        client.sayResult = { text ->
+            attempts++
+            if (attempts == 1) {
+                throw BridgeResponseException(502, "turn poll failed")
+            }
+            Reply("Answer B", Message("user", text.trim(), 20, id = "m2"), 30)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val first = state.send("Message A")
+
+        assertTrue(first)
+        assertEquals(MessageState.Queued, state.messages!!.last().state)
+        assertEquals("m1", state.messages!!.last().id)
+
+        val second = state.send("Message B")
+
+        assertTrue(second)
+        val messages = state.messages!!
+        assertEquals(
+            listOf("Hello", "Message A", "Message B", "Answer B"),
+            messages.map { it.text },
+        )
+        assertEquals(MessageState.Queued, messages.first { it.id == "m1" }.state)
+        assertEquals(MessageState.Delivered, messages.first { it.id == "m2" }.state)
+        assertEquals(MessageState.Delivered, messages.last().state)
+
+        // History reconciliation replaces the queued orphan once the bridge reports it.
+        client.historyResult = {
+            listOf(
+                hello,
+                Message("user", "Message A", 10, id = "m1"),
+                Message("user", "Message B", 20, id = "m2"),
+                Message("assistant", "Answer A", 11),
+                Message("assistant", "Answer B", 30),
+            )
+        }
+        state.load()
+
+        val reconciled = state.messages!!
+        assertEquals(
+            listOf("Hello", "Message A", "Message B", "Answer A", "Answer B"),
+            reconciled.map { it.text },
+        )
+        assertTrue(reconciled.none { it.state == MessageState.Queued })
+        assertEquals(1, reconciled.count { it.id == "m1" })
+    }
 }

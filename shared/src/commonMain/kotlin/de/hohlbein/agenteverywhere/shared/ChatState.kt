@@ -297,9 +297,12 @@ class ChatState(
             state = MessageState.Sending,
             localId = localId,
         )
-        // No other send can be in flight here; drop stale optimistic bubbles (e.g. a
-        // queued orphan left behind after an accepted poll failure).
-        messages = messages.orEmpty().filterNot(::isOptimistic) + optimistic
+        // Drop stale failed/sending bubbles from previous sends. Keep accepted Queued
+        // orphans: the bridge has them and history reconciliation will replace them once
+        // their id appears in the loaded history.
+        messages = messages.orEmpty().filterNot {
+            it.state == MessageState.Failed || it.state == MessageState.Sending
+        } + optimistic
         waiting = true
         partialAnswer = ""
         activity = null
@@ -358,9 +361,12 @@ class ChatState(
             val reply = result.getOrThrow()
             partialAnswer = ""
             applyPending(null)
-            // Replace the optimistic bubble with the stored turn, keeping an already
+            // Replace this send's bubble with the stored turn, keeping an already
             // loaded copy from a concurrent history refresh in its newest position.
-            val confirmed = messages.orEmpty().filterNot(::isOptimistic)
+            // Keep other Queued orphans so history reconciliation can replace them.
+            val confirmed = messages.orEmpty().filterNot {
+                it.localId == localId || it.state == MessageState.Failed || it.state == MessageState.Sending
+            }
             messages = appendSent(
                 confirmed,
                 listOf(
