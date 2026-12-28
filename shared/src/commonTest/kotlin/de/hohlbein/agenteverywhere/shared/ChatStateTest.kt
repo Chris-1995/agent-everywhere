@@ -7,8 +7,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 
@@ -2909,4 +2913,48 @@ class ChatStateTest {
         assertEquals(MessageState.Queued, messages.first { it.id == "m1" }.state)
         assertEquals(MessageState.Delivered, messages.first { it.id == "m2" }.state)
     }
+
+    @Test
+    fun concurrentSendsCompletingOnSeveralThreadsKeepEveryBubbleAndAnswer() =
+        runBlocking(Dispatchers.Default) {
+            val allStarted = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val gate = Mutex()
+            var started = 0
+            val client = ChatFakeBridgeClient(
+                historyResult = { emptyList<Message>() },
+                sayResult = { text ->
+                    runBlocking {
+                        gate.withLock {
+                            started++
+                            if (started == 5) allStarted.complete(Unit)
+                        }
+                        withTimeout(5_000) { release.await() }
+                    }
+                    Reply("Answer $text", Message("user", text, 10), 20)
+                },
+            )
+            val state = ChatState(client, "ses_one")
+            state.load()
+            val sends = (1..5).map { index ->
+                launch { state.send("msg$index") }
+            }
+            withTimeout(5_000) { allStarted.await() }
+            release.complete(Unit)
+            sends.joinAll()
+
+            val messages = state.messages!!
+            assertEquals(
+                (1..5).map { "msg$it" }.toSet(),
+                messages.filter { it.role == "user" && it.text.startsWith("msg") }
+                    .map { it.text }
+                    .toSet(),
+            )
+            assertEquals(
+                (1..5).map { "Answer msg$it" }.toSet(),
+                messages.filter { it.role == "assistant" }.map { it.text }.toSet(),
+            )
+            assertEquals(5, messages.count { it.role == "user" })
+            assertFalse(state.waiting)
+        }
 }

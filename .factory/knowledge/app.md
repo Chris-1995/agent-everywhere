@@ -1721,6 +1721,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   history bubbles shown as `Delivered`. Car chat and history map messages through
   `chatMessages(state, includePartial = false)` and prefix each user bubble with its
   state (`messageStateMarker` in `CarMessaging.kt`).
+- `ChatState` serializes every synchronous state transition under a reentrant lock
+  (`withStateLock` expect/actual in `Lock.kt` / `Lock.jvm.kt`), because concurrent sends
+  can resume on different threads: in the Compose E2E run `completeSend` iterated
+  `sendCompletions.keys` while another send inserted into the map, throwing
+  `ConcurrentModificationException`. The lock also covers `activeSends`, `cancelled*`,
+  `sendSeqCounter`, `messages`/`pending`/preview updates and the listener list. Nothing
+  suspends inside the lock; bridge calls stay on `ioDispatcher`, and `saveCache`
+  snapshots the cache under the lock before writing on `ioDispatcher`. `fetchUpdate` /
+  `fetchOlder` take the cursor/hash captured under the lock instead of reading fields on
+  the IO thread.
 - Tests: shared `ChatStateTest` covers the sending → queued → delivered transitions,
   reload reconciliation without duplicates, a stripped stored text while queued,
   keeping a sending bubble next to an older identical text, a reload during an
@@ -1729,8 +1739,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   acceptance, an accepted send whose bubble was reconciled by a reload before the poll
   failure (still returns handled, no composer restore), repeated identical sends with
   reused timestamps keeping both turns, retrying after a failed send, dropping an
-  unaccepted failed bubble, and the #227 concurrent-send, inbox-cancel, 409-retry and
-  provisional-history cases; `ChatCacheTest` covers bridge-id merge and no-id cache
+  unaccepted failed bubble, the #227 concurrent-send, inbox-cancel, 409-retry and
+  provisional-history cases, and multi-threaded concurrent send completions on
+  `Dispatchers.Default` (`concurrentSendsCompletingOnSeveralThreadsKeepEveryBubbleAndAnswer`);
+  `ChatCacheTest` covers bridge-id merge and no-id cache
   migration to id-bearing incoming; `PhoneChatUiTest` covers delivered/failed markers;
   car `ChatTemplateTest` covers the four states in chat and history rows;
   `PhoneE2ETest` asserts the state tags around a gated send; that test releases the
