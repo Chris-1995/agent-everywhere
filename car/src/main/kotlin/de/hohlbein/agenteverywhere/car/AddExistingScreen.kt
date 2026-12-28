@@ -8,8 +8,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import de.hohlbein.agenteverywhere.shared.AddExistingFlow
-import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
+import de.hohlbein.agenteverywhere.shared.ServerSessionsApi
 import de.hohlbein.agenteverywhere.shared.VpnWatcher
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.debugCarSearchQuery
@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
  */
 class AddExistingScreen(
     carContext: CarContext,
-    client: BridgeClient,
+    client: ServerSessionsApi,
     private val onSelected: (BridgeSession) -> Unit = {},
 ) : Screen(carContext) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

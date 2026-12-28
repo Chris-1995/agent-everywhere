@@ -1,14 +1,10 @@
 package de.hohlbein.agenteverywhere.car
 
-import de.hohlbein.agenteverywhere.shared.BridgeClient
-import de.hohlbein.agenteverywhere.shared.DecisionCard
 import de.hohlbein.agenteverywhere.shared.InMemoryModelRecentsStore
-import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.ModelApi
 import de.hohlbein.agenteverywhere.shared.ModelInfo
 import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
 import de.hohlbein.agenteverywhere.shared.ModelRef
-import de.hohlbein.agenteverywhere.shared.Reply
-import de.hohlbein.agenteverywhere.shared.Session
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -16,7 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-private class ModelBridgeFake : BridgeClient {
+private class ModelBridgeFake : ModelApi {
     val models = listOf(
         ModelInfo(
             id = "claude-sonnet",
@@ -27,31 +23,6 @@ private class ModelBridgeFake : BridgeClient {
     )
     var switchedSession: String? = null
     var switchedModel: ModelRef? = null
-
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = "ses_new"
-
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text), 0)
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean = true
 
     override fun models(): List<ModelInfo> = models
 

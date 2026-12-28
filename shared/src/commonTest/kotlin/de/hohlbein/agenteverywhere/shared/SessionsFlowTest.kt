@@ -14,7 +14,7 @@ private class SessionsFlowFakeClient(
     private val sessionsResult: () -> List<Session> = { emptyList() },
     private val previewsResult: (Int, Int) -> List<Session> = { _, _ -> emptyList() },
     private val createResult: (String?, String?) -> String = { _, _ -> "ses_new" },
-) : BridgeClient {
+) : SessionListApi {
     val createdChannels = mutableListOf<Pair<String?, String?>>()
     val createdAgents = mutableListOf<String>()
     val deleted = mutableListOf<String>()
@@ -36,25 +36,6 @@ private class SessionsFlowFakeClient(
         createdChannels += channel to device
         createdAgents += agent
         return createResult(channel, device)
-    }
-
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text), 0)
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean {
-        deleted += sessionId
-        return true
     }
 }
 
@@ -230,7 +211,6 @@ class SessionsFlowTest {
         assertEquals("ses_one", flow.state.pendingDeleteId)
         flow.cancelDelete()
         assertNull(flow.state.pendingDeleteId)
-        assertTrue(fake.deleted.isEmpty())
 
         flow.requestDelete("ses_one")
         flow.confirmDelete()
@@ -240,7 +220,6 @@ class SessionsFlowTest {
                 localList.load().isEmpty()
         }
 
-        assertTrue(fake.deleted.isEmpty())
         assertTrue(localList.load().isEmpty())
         assertTrue(flow.state.loaded)
     }
@@ -266,11 +245,9 @@ class SessionsFlowTest {
         assertEquals(listOf("ses_two"), flow.state.sessions!!.map { it.id })
         awaitUntil { localList.load().map { it.sessionId } == listOf("ses_two") }
         assertEquals(listOf("ses_two"), localList.load().map { it.sessionId })
-        assertTrue(fake.deleted.isEmpty())
 
         flow.load()
         awaitUntil { !flow.state.loading && flow.state.sessions?.map { it.id } == listOf("ses_two") }
-        assertTrue(fake.deleted.isEmpty())
     }
 
     @Test
@@ -313,7 +290,6 @@ class SessionsFlowTest {
         assertEquals("Nightly run", shown.title)
         assertEquals("Latest answer", shown.messages.single().text)
         assertEquals(42, shown.messages.single().time)
-        assertTrue(offline.deleted.isEmpty())
     }
 
     @Test
@@ -340,7 +316,6 @@ class SessionsFlowTest {
 
         assertEquals(listOf("ses_one"), cacheStore.removed)
         assertFalse(cacheStore.contains("ses_one"))
-        assertTrue(fake.deleted.isEmpty())
     }
 
     @Test
@@ -658,7 +633,6 @@ class SessionsFlowTest {
                 flow.state.sessions?.map { it.id } == listOf("ses_two")
         }
         assertEquals(listOf("ses_two"), localList.load().map { it.sessionId })
-        assertTrue(fake.deleted.isEmpty())
     }
 
     @Test

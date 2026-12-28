@@ -41,16 +41,16 @@ import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.ADD_EXISTING_PREFETCH
 import de.hohlbein.agenteverywhere.shared.AddExistingFlow
 import de.hohlbein.agenteverywhere.shared.AddExistingState
-import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.NO_MESSAGES_PREVIEW
+import de.hohlbein.agenteverywhere.shared.ServerSessionsApi
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.latestMessagePreviewInlines
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AeAddExistingDialog(
-    client: BridgeClient,
+    client: ServerSessionsApi,
     onDismiss: () -> Unit,
     onSelect: (Session) -> Unit,
 ) {
