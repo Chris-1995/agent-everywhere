@@ -255,7 +255,7 @@ fun AeChatScreen(
                 } else {
                     val chatList: @Composable (Modifier) -> Unit = { listModifier ->
                         LazyColumn(
-                            modifier = listModifier,
+                            modifier = listModifier.testTag("chat_list"),
                             state = listState,
                             reverseLayout = true,
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),

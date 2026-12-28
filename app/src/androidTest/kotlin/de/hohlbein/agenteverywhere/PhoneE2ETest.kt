@@ -482,6 +482,9 @@ class PhoneE2ETest {
         // send jobs, so the transition has to be observed before navigating away.
         server.sayGate?.countDown()
         waitForText(fixtureReplyAnswer())
+        // The keyboard and the three pending rows leave only the new answer in the
+        // virtualized chat viewport; scroll back to a user bubble's marker.
+        onNodeWithTag("chat_list").performScrollToNode(hasTestTag("message_state_delivered"))
         waitForTag("message_state_delivered")
 
         // Leaving the chat and coming back keeps the pending list.
@@ -1920,7 +1923,15 @@ class PhoneE2ETest {
     }
 
     private fun waitForTag(tag: String) {
-        compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
+        try {
+            compose.waitUntil(timeoutMillis = 15_000) { hasTag(tag) }
+        } catch (error: Throwable) {
+            val tree = runCatching {
+                compose.onRoot().printToString(maxDepth = 30)
+            }.getOrElse { "no tree: $it" }
+            Log.i("E2E", "waitForTag failed for '$tag':\n$tree")
+            throw error
+        }
     }
 
     // The Add Existing list loads from the bridge on every open, and the emulator can

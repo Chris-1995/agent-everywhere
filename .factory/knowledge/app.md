@@ -1752,4 +1752,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   fake bridge's gate while the chat is still open so the delivered transition is
   observed before navigating away (leaving the screen cancels its in-flight send jobs),
   and the fake keeps the inbox rows after the say so the history reopen check still sees
-  the pending list.
+  the pending list. The chat `LazyColumn` carries the test tag `chat_list`: with the
+  keyboard open and three pending rows the viewport fits only the answer bubble with its
+  page button, so the virtualized list drops the older user bubbles from the semantics
+  tree; the E2E scrolls `chat_list` to `message_state_delivered` before asserting it.
