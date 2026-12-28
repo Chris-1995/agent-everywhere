@@ -135,15 +135,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `More sessions — remove one to see the rest` row), preceded by selectable
   `New session` and `Add Existing` `Row`s. A fresh install starts empty and shows the `New session` and `Add Existing` rows;
   nothing is created automatically. Selecting a session pushes `ChatScreen` (or
-  `DecisionScreen` for a decision kind). The row creates a session through
-  `createCarSession(client)`, which calls the shared `createSession(title = "", channel =
-  "car", device = "android-auto", agent = "general")`; a blank title stays blank so
-  opencode names it from the conversation. The created session is added to the local list
+  `DecisionScreen` for a decision kind). The session list uses shared `SessionsFlow` with
+  `createSession(title = "", channel = "car", device = "android-auto", agent =
+  "general")`; a blank title stays blank so opencode names it from the conversation. The
+  created session is added to the local list
   and its chat is pushed; returning to the list reloads it so the opencode title appears.
   A creation error shows as a row and keeps the `New session` row usable for a retry.
-  `CarSessionsState.loadFailed` keeps the loaded list and turns a first-load null into an
-  empty list, so a failed first load shows the known list/error row instead of the loading
-  spinner; `buildSessionListTemplate` shows the load error plus a clickable `Retry` row
+  The car uses the shared `SessionsFlow`/`PhoneSessionsState`: a failed load keeps the
+  loaded list and a fresh install resolves the local list to an empty list, so a failed
+  first load shows the known list/error row instead of the loading spinner;
+  `buildSessionListTemplate` shows the load error plus a clickable `Retry` row
   (reload) when the bridge is reachable.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
   `error`, `loading`, loads `history(session.id, limit = historyLimit)` (default
@@ -191,22 +192,19 @@ Application ID: `de.hohlbein.agenteverywhere`.
   with `CarContext.finishCarApp()` because `ScreenManager.pop()` is a no-op at the root.
   `ChatTemplateTest` covers blank headers for loading and loaded chat and
   `SessionListTemplateTest` the blank delete confirmation. Unit test
-  `car/src/test/.../CarSessionsStateTest.kt` covers the pure `CarSessionsState` transitions
-  (explicit create, fixed car create values, error rows, retry, created-session dedupe,
-  clearing `unreachable` after a successful create, local `requestDelete`/`cancelDelete`/
-  `deleted`) and `SessionListTemplateTest.kt` covers the row and loading/error states and
+  `car/src/test/.../CarSessionsStateTest.kt` covers the remaining car-only state
+  (resolving the pending delete session from the shared state), and
+  `SessionListTemplateTest.kt` covers the row and loading/error states and
   the pure `sessionSelection` index mapping (status rows, creation error, `New session`,
   sessions).
-- `SessionsScreen` loads the device-local list plus server sessions and histories
-  (`limit = 10`, history limit 5) off the main thread with `CoroutineScope(SupervisorJob()
-  + Dispatchers.IO)` (dependency `kotlinx-coroutines-android:1.9.0`), keeps the local list
-  in `entries`, serialises every read-modify-save through `listMutex` and bumps
-  `listGeneration` on local create/remove so an in-flight fetch is discarded and re-fetched
-  instead of overwriting the change; it posts the result on `Dispatchers.Main` and calls
-  `invalidate()`. The scope is cancelled on `ON_DESTROY`. `CarSessionsState` holds
-  `sessions`, `loaded`, `unreachable`, `error`, `loading`, `creating`, `createError` and
-  `pendingDelete` (no server-delete loading or error state); `ON_START` after the first
-  start reloads the list on returning from chat/decision. Unit test
+- `SessionsScreen` is a thin Android Auto wrapper over the shared `SessionsFlow`
+  (`channel = "car"`, `device = "android-auto"`, `agent = "general"`), configured with the
+  car `FileChatListStore`/`FileChatCacheStore` and a main-thread scope cancelled on
+  `ON_DESTROY`; it holds no reload, generation or mutex logic and only builds templates
+  and pushes screens from the flow callbacks. `CarSessionsState` keeps only the car
+  pending-delete projection; list loading, create, Add Existing and local removal state
+  come from `PhoneSessionsState`. `ON_START` after the first start reloads the list on
+  returning from chat/decision. Unit test
   `car/src/test/.../SessionListTemplateTest.kt` uses JUnit 4 and needs
   `testOptions.unitTests.isReturnDefaultValues = true` for the Android/Car stubs; the
   android workflow runs shared unit tests with `gradle :shared:testDebugUnitTest --no-daemon`
@@ -706,11 +704,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   read-modify-save and bumps its list generation on remove.
 - Car: each `ConversationItem` gets one `Remove` action (trash icon `ic_delete`, danger
   tint) that opens `buildDeleteConfirmationTemplate` (`Remove from list?` header, optional
-  session title row, status rows, `Remove` / `Cancel` rows). `CarSessionsState` holds only
-  `pendingDelete`; `deleted(sessionId)` removes the row locally and `SessionsScreen`
-  persists `withoutSession` under `listMutex` with a `listGeneration` bump, then removes
-  the chat cache. There is no delete loading template, no delete error state and no client
-  delete call.
+  session title row, status rows, `Remove` / `Cancel` rows). `CarSessionsState.of` derives
+  the confirmation's `pendingDelete` session from the shared `pendingDeleteId`;
+  `SessionsFlow.confirmDelete` removes the row locally, persists `withoutSession` and
+  removes the chat cache. There is no delete loading template, no delete error state and
+  no client delete call.
 
 ## Desktop (Compose Desktop)
 
@@ -732,11 +730,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Shared flows in `commonMain`: `SessionsFlow` owns the device-local list load (server
   list then aggregate previews, generations discarding stale responses, queued reloads
   and mutations serialised on `ioDispatcher` under a `Mutex`), explicit create
-  (channel/device) and local removal confirmation for both phone and desktop;
+  (channel/device/agent) and local removal confirmation for phone, desktop and car;
   `DecisionPageFlow` owns card load, selection and send, including reachability and
   failed-send recovery. `SessionsFlowTest` and `DecisionPageFlowTest` in `commonTest`
-  cover both paths, including fresh installs, local add/remove, metadata cache, sessions
-  visible before gated histories finish and failed histories.
+  cover all three paths, including fresh installs, local add/remove, metadata cache,
+  sessions visible before gated histories finish and failed histories.
 - The desktop app has the device-local session list (new session, preview, kind icon,
   reload, Remove from list confirmation), chat (history, send, waiting spinner, errors,
   ready to retry a failed send), decision page (questions, options, hints, recommended
@@ -891,6 +889,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `adb shell settings put` right after boot and an `error: closed` there failed the job
   while the emulator was still alive (`adb emu kill` succeeded); `android_auto_e2e.py`
   `wait_boot` already sets the three animation scales to 0 and tolerates an adb hiccup.
+  Known intermittent failure (2026-12-23): the DHU TLS handshake can fail on every
+  attempt while `GH.DHUService` logs `Network server running on port 5277`; the same
+  commit passed the android-auto workflow 30 minutes earlier and `main` shows the same
+  flake. Re-run before attributing a red `car-e2e` to a change.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB
@@ -912,10 +914,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Phone chat/decision and car chat/decision call the shared suspend `syncChannel`
   (`BridgeClient.kt`, ignores errors) on open: `"phone"` from app screens, `"car"` from
   car screens. Desktop continues to call `setChannel` itself.
-- Car `CarSessionsState.loadFailed` keeps the previous list and sets a failed first load
-  to an empty list (no permanent spinner); `buildSessionListTemplate` takes `onRetry` and
-  renders an error row plus a clickable `Retry` row when a reload fails (suppressed while
-  the bridge status already shows offline).
+- The shared `PhoneSessionsState` used by the car keeps the previous list on a failed
+  reload and sets a failed first load to an empty list (no permanent spinner);
+  `buildSessionListTemplate` takes `onRetry` and renders an error row plus a clickable
+  `Retry` row when a reload fails (suppressed while the bridge status already shows
+  offline).
 - Notification replies: `receiveNotificationReply` takes an `onFailure(replyText, error)`
   callback; `NotificationReplyService` posts a `MessagingStyle` failure notification
   (`buildReplyFailureNotification` / `postReplyFailureNotification`) showing the unsent
@@ -962,13 +965,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Phone/desktop `AeSessionsScreen` keeps the overflow action as `Remove from list`
   (tag `session_remove_<id>`) with a local-removal confirmation dialog (`Remove from
   list?`, button `Remove`); the app never calls the server-delete path. Car uses the
-  same store and shared helpers, keeps local deletion (no server delete) and shows a New
-  session row on an empty loaded list. Car reload invalidates an
-  in-flight fetch with a list generation bumped by create and remove, and serializes list
-  read-modify-save through a `Mutex`, so a fetch cannot overwrite a local change made
-  while it ran. A legacy `session_id`-only deep link (no `session_kind`) opens through
-  `PhoneApp` as a decision session instead of bypassing `SessionsFlow`, so it also adds
-  the session to the local list. Phone E2E seeds
+  same store and shared `SessionsFlow`, keeps local deletion (no server delete) and
+  shows a New session row on an empty loaded list; the shared flow serialises list
+  read-modify-save and generation checks for all three UIs. A legacy `session_id`-only
+  deep link (no `session_kind`) opens through `PhoneApp` as a decision session instead of
+  bypassing `SessionsFlow`, so it also adds the session to the local list. Phone E2E seeds
   `local-chats.json` from the fake server for list tests (`seedLocalListFromServer`) and
   covers remove-from-list leaving the server session alive.
 - Tests: `commonTest/ChatListTest.kt`, `commonTest/SessionsFlowTest.kt` (fresh install,
@@ -1218,16 +1219,92 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `More sessions — search to narrow`. A failed load-more error suppresses the loading and
   more-hint rows (empty search result shows `No sessions found` beside the error).
   The session list likewise stays within `SESSION_LIST_MAX_ITEMS = 6`.
-- Picking a session calls back into `SessionsScreen.addExisting`: it adds the session to
-  the device-local list under `listMutex` (bumping `listGeneration` and updating
-  `CarSessionsState.withSession`), pops the picker so back from the opened session
-  returns to the session list, and opens `ChatScreen` or `DecisionScreen` by kind.
-  Car removal remains local only (no server DELETE).
-- Tests: `car/src/test/.../AddExistingTemplateTest.kt` covers row budget/layout,
+- Picking a session calls back into `SessionsScreen.addExisting`: it pops the picker and
+  calls `SessionsFlow.addExisting`, which adds the session to the device-local list,
+  updates the shared state and opens `ChatScreen` or `DecisionScreen` by kind so back from
+  the opened session returns to the session list. Car removal remains local only (no
+  server DELETE).
+- Tests: `car/src/test/.../AddExistingTemplateTest.kt` covers row budget/truncation,
   selection, loading/empty/error/offline states and search callbacks;
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
-  `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
-  `unreachable`.
+  `CarSessionsStateTest` covers only the pending-delete projection; shared
+  `SessionsFlowTest` covers the car list, Add Existing, create and delete path;
+  shared `AddExistingTest` covers `unreachable`.
+
+## Fake bridge fixtures (#216, 2026-12-27)
+
+- The shared wire fixtures live in `fixtures/bridge/*.json`. Both fake bridges load
+  fixtures from there instead of hand-encoding models: `.github/scripts/car-fake-bridge.py`
+  reads `models.json` and `session-with-pages.json` relative to the repository, and
+  `FakeBridgeServer.kt` reads the same two files from the androidTest assets wired in
+  `app/build.gradle.kts` (`sourceSets.androidTest.assets.srcDir("../fixtures/bridge")`).
+- Both fakes keep their routes and request recording. The phone fake serves the fixture
+  session until a test calls `addSession`, so the fresh-install E2E sees the fixture
+  session and a fixture change shows up there; the car fake serves `/sessions`,
+  `/sessions/<id>/history` and `/models` from the fixtures. Dynamic phone models
+  (sessions, messages, history updates, decision cards, replies, pending turns) are
+  encoded through `BridgeProtocolCodec`; the fakes no longer build those JSON shapes
+  themselves.
+- The phone fake resolves fixture sessions in `/history`, `/history/hash` and `/say` as
+  well as the list/tree routes, so opening a fixture session from Add Existing loads its
+  messages and a reply appends to the fixture copy in memory. The E2E
+  `addExisting_showsFixtureSessionFromSharedFixtures` opens the fixture row and asserts
+  the fixture message and history request.
+- `tests/test_fake_bridges.py` checks the car fake's fixture-backed responses and that
+  both fakes reference the same fixture files. The phone fake's fixture loading is only
+  exercised by the Android E2E suite.
+
+## Phone foreground watch (#199, 2026-12-23)
+
+- `MainActivity` starts `PhoneWatchService` (`startForegroundService`, `START_STICKY`,
+  `foregroundServiceType="specialUse"`, `WAKE_LOCK`) with the current bridge URL and the
+  debug VPN override. The service owns a `Dispatchers.IO` scope, a low-importance channel
+  `agent-everywhere-watch` and the standing notification `Agent Everywhere läuft` with a
+  `Stop` action; `onTaskRemoved` keeps it running. The loop polls all sessions at
+  `WATCH_IDLE_POLL_MS = 10 s` when no turn is pending, switches to `WATCH_POLL_MS = 1 s`
+  and holds the partial wake lock only while a turn is pending, not timed out, and the
+  connection is `WATCHING`; a timed-out turn or an offline bridge releases the lock and
+  falls back to the idle interval (a late answer is still found), and the standing
+  notification is only re-posted when its text changes. With no local sessions it
+  re-reads `local-chats.json` without network calls or a wake lock. The bridge URL and
+  debug override persist in `phone-watch` prefs so a sticky restart resumes without the
+  activity.
+- Shared `PhoneWatcher` (`shared/commonMain/PhoneWatch.kt`) polls `pendingTurn` for the
+  device-local sessions from `local-chats.json`, holds the loop outside Compose, seeds its
+  answer baseline from the last assistant message in `history(limit = 5)` when a session
+  is first seen (not from the local list preview, which is often the user's message),
+  calls `history` on every poll without a pending turn (not only when an observed pending
+  turn ends), so a turn that starts and ends between two idle polls is still reported,
+  and reports only a changed assistant answer. `WatchSession` carries only id, title and
+  kind. A transient 5xx history response keeps the pending turn for the next poll; only
+  a successful fetch or a definite 4xx clears it. The default clock is
+  `currentTimeMillis()` (commonMain expect / jvmCommonMain actual, like `ioDispatcher`).
+  `WATCH_ANSWER_TIMEOUT_MS = 5 min` reports a pending turn once through the standing
+  notification and a timeout notification; `VPN offline`, `Bridge unreachable`,
+  `Waiting for an answer`, `No answer after 5 minutes` are the visible states. The
+  `seen`/`pendingSince`/`timedOut` snapshot is persisted in `phone-watch` prefs and
+  `PhoneWatchTest` covers answer dedupe, a turn finishing between two idle polls,
+  restart, timeout, failed turns, transient history errors and offline states.
+- `postAnswerNotification` keeps a durable last-64 SHA-256 answer ledger in
+  `answer-notifications` prefs through `AnswerLedger` (`car/AnswerLedger.kt`, with
+  `answerNotificationKey` and a small `AnswerLedgerStore` interface), so phone chat, car
+  chat, notification replies and the background service never post the same
+  session/time/text answer twice; a duplicate ledger hit returns `true` so an
+  `AnswerWatcher` caller records the answer as delivered. The phone service hands
+  answers to `postAnswerAndRemember`, which also records them in `answer-watch.json`,
+  so the 10-second foreground watch and the 15-minute #165 job share state and never
+  double-post. `AnswerLedgerTest` covers duplicate, persistence and
+  64-key eviction; the instrumented `watchService_showsStandingNotification_withStopAction`
+  checks the standing notification and its Stop action.
+- Battery exemption: `PhoneBackground.kt` exposes `isBatteryOptimizationIgnored`,
+  `openBatteryOptimizationSettings` (request intent with settings fallback),
+  `BatteryExemptionBanner` and `BatteryExemptionDialog`. While the app is not exempt the
+  phone session list shows a banner below the header (`Allow background so answers are
+  noticed` with `Set up`, test tag `battery_banner`); tapping it opens the dialog (tag
+  `battery_dialog`) which explains why and how to grant it. There is no `Background`
+  header action. The manifest declares `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
+  `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` and `WAKE_LOCK`; `POST_NOTIFICATIONS` keeps its
+  existing missing-only request in `MainActivity`.
 
 ## Chat controller (#213, 2026-12-27)
 
