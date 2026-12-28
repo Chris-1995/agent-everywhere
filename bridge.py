@@ -75,20 +75,6 @@ HISTORY_HASH_LIMIT = 100
 HISTORY_HASH_LOOKBACK = 100
 HISTORY_HASH_FETCH = min(HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK, OPENCODE_MESSAGE_LIMIT_MAX)
 
-# Per-session message previews keyed by (session updated, limit). The updated
-# timestamp comes from opencode itself, so a new turn makes the key miss.
-_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict], bool]] = {}
-# Derived titles for blank/generic opencode titles, keyed by session updated.
-_TITLE_CACHE: dict[str, tuple[int, str]] = {}
-# Title state for blank/generic opencode titles, keyed by session id:
-#   pending  opencode title is blank/generic, so a prompt may supply the title
-#   settled  title is final (written by the bridge or passed on create)
-#   title    title to show from GET /sessions while opencode still reports blank
-_TITLE_STATE: dict[str, dict] = {}
-# Bumped on every invalidation so an in-flight fetch cannot repopulate a
-# preview after a say, decision or delete landed.
-_HISTORY_CACHE_GEN: dict[str, int] = {}
-_HISTORY_CACHE_LOCK = threading.Lock()
 TURN_GRACE = 1.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
@@ -253,64 +239,6 @@ SESSION_FETCH_LIMIT = 2000
 # The phone lists rows, then asks for the same list with previews. Reuse the
 # snapshot from that first request briefly so one refresh pays one list call.
 SESSION_SNAPSHOT_TTL = 3.0
-_SESSION_SNAPSHOT: tuple[float, list[dict]] | None = None
-_SESSION_SNAPSHOT_LOCK = threading.Lock()
-
-
-def _session_snapshot_get() -> list[dict] | None:
-    with _SESSION_SNAPSHOT_LOCK:
-        if _SESSION_SNAPSHOT is None:
-            return None
-        stamped, raw = _SESSION_SNAPSHOT
-        if time.monotonic() - stamped > SESSION_SNAPSHOT_TTL:
-            return None
-        return raw
-
-
-def _session_snapshot_set(raw: list[dict]) -> None:
-    global _SESSION_SNAPSHOT
-    with _SESSION_SNAPSHOT_LOCK:
-        _SESSION_SNAPSHOT = (time.monotonic(), raw)
-
-
-def _session_snapshot_clear() -> None:
-    global _SESSION_SNAPSHOT
-    with _SESSION_SNAPSHOT_LOCK:
-        _SESSION_SNAPSHOT = None
-
-
-def fetch_all_sessions() -> list[dict]:
-    """All opencode sessions, following `cursor.next` when the first page is full."""
-    raw: list[dict] = []
-    seen: set[str] = set()
-    cursor = None
-    for _ in range(50):
-        path = f"/api/session?limit={SESSION_FETCH_LIMIT}"
-        if cursor:
-            path += f"&cursor={quote(str(cursor), safe='')}"
-        status, data = _api("GET", path)
-        if status != 200 or not isinstance(data, dict):
-            break
-        page = data.get("data") or []
-        if not isinstance(page, list):
-            break
-        for s in page:
-            if not isinstance(s, dict):
-                continue
-            sid = s.get("id")
-            if isinstance(sid, str):
-                if sid in seen:
-                    continue
-                seen.add(sid)
-            raw.append(s)
-        if len(page) < SESSION_FETCH_LIMIT:
-            break
-        cur = data.get("cursor")
-        nxt = cur.get("next") if isinstance(cur, dict) else None
-        if not nxt or nxt == cursor:
-            break
-        cursor = nxt
-    return raw
 
 
 def _children_by_parent(raw: list) -> dict[str, list[dict]]:
@@ -324,238 +252,7 @@ def _children_by_parent(raw: list) -> dict[str, list[dict]]:
     return children
 
 
-def _session_item(
-    session: dict,
-    title: str,
-    children_by_parent: dict[str, list[dict]],
-) -> dict:
-    return _default_bridge()._session_item(session, title, children_by_parent)
-
-
-
-def list_sessions(limit: int = 20, reuse_snapshot: bool = False) -> list[dict]:
-    raw = _session_snapshot_get() if reuse_snapshot else None
-    if raw is None:
-        raw = fetch_all_sessions()
-        if not reuse_snapshot:
-            _session_snapshot_set(raw)
-    if not raw:
-        return []
-    by_parent = _children_by_parent(raw)
-    _title_state_prune({
-        s.get("id") for s in raw if isinstance(s, dict) and s.get("id")
-    })
-    raw.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
-    chosen = raw[:limit]
-    if chosen:
-        with ThreadPoolExecutor(max_workers=min(5, len(chosen))) as pool:
-            futures = [
-                pool.submit(session_title, s.get("id") or "", s)
-                if _needs_title(s) else None
-                for s in chosen
-            ]
-            titles = [
-                future.result() if future is not None else (s.get("title") or "").strip()
-                for s, future in zip(chosen, futures)
-            ]
-    else:
-        titles = []
-    result = []
-    for s, title in zip(chosen, titles):
-        sid = s.get("id") or ""
-        if sid and not _needs_title(s):
-            _title_state_forget(sid)
-        result.append(_session_item(s, title, by_parent))
-    return result
-
-
 TREE_DEPTH_LIMIT = 1
-
-
-def _children_of(sid: str) -> list[dict]:
-    status, data = _api(
-        "GET", f"/api/session?parentID={quote(sid, safe='')}&limit=200")
-    if status != 200 or not isinstance(data, dict):
-        return []
-    items = data.get("data") or []
-    if not isinstance(items, list):
-        return []
-    children = [c for c in items if isinstance(c, dict)]
-    children.sort(
-        key=lambda s: (s.get("time") or {}).get("updated") or 0,
-        reverse=True,
-    )
-    return children
-
-
-def session_tree(parts: list[str]):
-    """Run tree rows: parent and direct children, without blocking on shell calls."""
-    sid = parts[0]
-    status, response = _api("GET", f"/api/session/{sid}")
-    if status != 200 or not isinstance(response, dict):
-        return status, response if isinstance(response, dict) else {
-            "error": "session not found"}
-    session = response.get("data") if isinstance(response.get("data"), dict) else response
-    if not isinstance(session, dict):
-        return 404, {"error": "session not found"}
-    sid = session.get("id") or sid
-    session = {**session, "id": sid}
-    children_raw = _children_of(sid) if TREE_DEPTH_LIMIT >= 1 else []
-    entries = [session] + children_raw
-    with ThreadPoolExecutor(max_workers=min(5, len(entries))) as pool:
-        futures = [
-            pool.submit(session_title, entry.get("id") or "", entry)
-            for entry in entries
-        ]
-        titles = [future.result() for future in futures]
-    parent_item = _session_item(
-        session, titles[0], {sid: children_raw})
-    children = [
-        self._session_item(child, title, {})
-        for child, title in zip(children_raw, titles[1:])
-    ]
-    return 200, {
-        "session": parent_item,
-        "children": children,
-        "depth_limit": TREE_DEPTH_LIMIT,
-    }
-
-
-def _history_cache_get(
-    sid: str, updated: int, limit: int,
-) -> tuple[list[dict] | None, int]:
-    """Cached messages for `updated` when they cover `limit` or the full history."""
-    with _HISTORY_CACHE_LOCK:
-        generation = _HISTORY_CACHE_GEN.get(sid, 0)
-        cached = _HISTORY_CACHE.get(sid)
-        if cached is not None and cached[0][0] == updated:
-            cached_limit = cached[0][1]
-            messages = cached[1]
-            complete = bool(cached[2]) if len(cached) > 2 else False
-            if cached_limit >= limit or complete or len(messages) >= limit:
-                return messages, generation
-    return None, generation
-
-
-def _history_cache_set(
-    sid: str,
-    key: tuple[int, int],
-    messages: list[dict],
-    generation: int,
-    complete: bool = False,
-) -> None:
-    with _HISTORY_CACHE_LOCK:
-        if _HISTORY_CACHE_GEN.get(sid, 0) != generation:
-            return
-        cached = _HISTORY_CACHE.get(sid)
-        if cached is not None and cached[0][0] > key[0]:
-            return
-        if cached is not None and cached[0][0] == key[0]:
-            old_complete = bool(cached[2]) if len(cached) > 2 else False
-            if not complete and (old_complete or len(cached[1]) >= len(messages)):
-                return
-        _HISTORY_CACHE[sid] = (key, messages, complete)
-
-
-def _history_cache_invalidate(sid: str) -> None:
-    with _HISTORY_CACHE_LOCK:
-        _HISTORY_CACHE.pop(sid, None)
-        _TITLE_CACHE.pop(sid, None)
-        _HISTORY_CACHE_GEN[sid] = _HISTORY_CACHE_GEN.get(sid, 0) + 1
-    _session_snapshot_clear()
-
-
-def _history_cache_prune(ids: set[str]) -> None:
-    with _HISTORY_CACHE_LOCK:
-        for sid in list(_HISTORY_CACHE):
-            if sid not in ids:
-                del _HISTORY_CACHE[sid]
-        for sid in list(_TITLE_CACHE):
-            if sid not in ids:
-                del _TITLE_CACHE[sid]
-
-
-def session_messages(sid: str, updated, limit: int) -> list[dict]:
-    """Latest `limit` messages of a session for the list preview; cached by updated.
-
-    The cache holds the whole visible window of the fetch, so a later list
-    request with a larger `history` limit reuses it instead of fetching again.
-    """
-    key = None
-    generation = 0
-    if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
-        key = (updated, limit)
-        cached, generation = _history_cache_get(sid, updated, limit)
-        if cached is not None:
-            return cached[-max(1, limit):]
-    try:
-        status, response, messages, complete = _recent_turns(sid, limit)
-        if status != 200:
-            return []
-    except Exception:
-        return []
-    if key is not None:
-        _history_cache_set(sid, key, messages, generation, complete)
-    return messages[-max(1, limit):]
-
-
-def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
-    """Sessions with derived titles, optionally latest messages, fetched concurrently."""
-    sessions = list_sessions(limit, reuse_snapshot=history_limit > 0)
-    ids = {s["id"] for s in sessions if s.get("id")}
-    _history_cache_prune(ids)
-    if not sessions:
-        return sessions
-    history_futures = {}
-    if history_limit > 0:
-        workers = len(sessions)
-        with ThreadPoolExecutor(max_workers=min(workers, HISTORY_WORKERS)) as pool:
-            for s in sessions:
-                sid = s.get("id")
-                if not sid:
-                    continue
-                history_futures[sid] = pool.submit(
-                    session_messages, sid, s.get("updated"), history_limit)
-    else:
-        # A cold list still needs Lavish URLs from message text; scan the latest
-        # window for sessions without a cached preview and remember what it finds.
-        pending = [
-            s for s in sessions
-            if s.get("id") and _cached_session_messages(s["id"], s.get("updated")) is None
-        ]
-        if pending:
-            with ThreadPoolExecutor(max_workers=min(len(pending), HISTORY_WORKERS)) as pool:
-                futures = [
-                    pool.submit(session_messages, s["id"], s.get("updated"), 1)
-                    for s in pending
-                ]
-                for future in futures:
-                    future.result()
-    for s in sessions:
-        sid = s.get("id")
-        if history_limit > 0:
-            history_future = history_futures.get(sid)
-            s["messages"] = history_future.result() if history_future is not None else []
-        messages = s.get("messages") if history_limit > 0 else None
-        if messages is None:
-            messages = _cached_session_messages(sid, s.get("updated")) if sid else None
-        pages = session_pages(sid, messages) if sid else []
-        s["page"] = pages[-1]["url"] if pages else None
-        s["pages"] = pages
-    return sessions
-
-
-def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
-    body = {"title": title, "agent": agent, "location": {"directory": SESSION_DIRECTORY}}
-    return _api("POST", "/api/session", body=body)
-
-
-def send_sentence(sid: str, text: str) -> tuple[int, dict]:
-    return _api("POST", f"/api/session/{sid}/prompt", body={"text": text})
-
-
-def delete_session(sid: str) -> tuple[int, dict]:
-    return _api("DELETE", f"/api/session/{sid}")
 
 
 def _model_list_path(directory: str) -> str:
@@ -615,126 +312,10 @@ def parse_model_ref(ref) -> dict | None:
     return {"id": mid.strip(), "providerID": provider.strip(), "variant": variant}
 
 
-def session_history(sid: str, limit: int = 50, latest: bool = False) -> tuple[int, dict | list | str]:
-    order = "desc" if latest else "asc"
-    limit = min(limit, OPENCODE_MESSAGE_LIMIT_MAX)
-    status, response = _api("GET", f"/api/session/{sid}/message?order={order}&limit={limit}")
-    if latest and isinstance(response, dict) and isinstance(response.get("data"), list):
-        response = {**response, "data": list(reversed(response["data"]))}
-    return status, response
-
-
 HISTORY_OVERFETCH = 4
 HISTORY_RAW_MIN = 20
 # opencode rejects message requests with limit > 200.
 HISTORY_RAW_MAX = min(OPENCODE_MESSAGE_LIMIT_MAX, 200)
-
-
-def _recent_turns(sid: str, limit: int = 50):
-    """Visible messages of one bounded raw window, oldest first.
-
-    Returns `(status, response, messages, complete)`. `messages` is the whole
-    visible window, not cut to `limit`, so callers can cache it and serve a
-    later larger limit from the same fetch. `complete` is true when the raw
-    window was not truncated, so `messages` is the session's full history.
-    """
-    wanted = max(1, limit)
-    raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
-    page_scope = SESSION_PAGES.scope(sid)
-    while True:
-        status, response = session_history(sid, raw_limit, latest=True)
-        if status != 200 or not isinstance(response, dict):
-            return status, response, [], False
-        raw = response.get("data")
-        raw = raw if isinstance(raw, list) else []
-        truncated = len(raw) >= raw_limit
-        messages = chat_turns(raw)
-        # A window cut inside a multi-step answer starts with an incomplete assistant turn.
-        if truncated:
-            while messages and messages[0].get("role") == "assistant":
-                messages.pop(0)
-        if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
-            page_scope.remember(pages_from_messages(messages))
-            return 200, response, messages, not truncated
-        raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
-
-
-def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
-    """Latest `limit` visible chat messages, oldest first.
-
-    opencode counts raw history entries, including blank assistant steps and idle
-    messages, so fetch a bounded window and grow it only while fewer visible
-    messages than requested were found.
-    """
-    status, response, messages, _ = _recent_turns(sid, limit)
-    if status != 200:
-        return status, response
-    return 200, {"messages": messages[-max(1, limit):]}
-
-
-def _message_page(sid: str, limit: int, cursor: str | None = None):
-    limit = min(max(1, limit), HISTORY_RAW_MAX)
-    if cursor:
-        path = (f"/api/session/{sid}/message?limit={limit}"
-                f"&cursor={quote(cursor, safe='')}")
-    else:
-        path = f"/api/session/{sid}/message?order=desc&limit={limit}"
-    return _api("GET", path)
-
-
-def history_page(sid: str, limit: int = 50, before: str | None = None):
-    """Older page of visible chat turns, following opencode's backward cursor.
-
-    `before` is the opaque cursor from the previous page's `next`; an empty
-    value starts at the newest page. Raw pages are consumed whole so `next`
-    stays aligned. If a page starts inside a multi-step assistant turn, older
-    pages are joined until that turn is whole. Duplicate raw ids across pages
-    are dropped so overlapping page boundaries never repeat visible messages.
-    """
-    wanted = max(1, limit)
-    raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
-    page_scope = SESSION_PAGES.scope(sid)
-    cursor = before or None
-    raw: list = []
-    seen_ids: set[str] = set()
-    next_cursor = None
-    turns: list[dict] = []
-    while True:
-        status, response = _message_page(sid, raw_limit, cursor)
-        if status != 200 or not isinstance(response, dict):
-            return status, response
-        data = response.get("data")
-        page = data if isinstance(data, list) else []
-        cursor_info = response.get("cursor")
-        page_next = cursor_info.get("next") if isinstance(cursor_info, dict) else None
-        next_cursor = page_next if isinstance(page_next, str) and page_next else None
-        oldest_first = []
-        for msg in reversed(page):
-            if isinstance(msg, dict):
-                mid = msg.get("id")
-                if isinstance(mid, str) and mid:
-                    if mid in seen_ids:
-                        continue
-                    seen_ids.add(mid)
-            oldest_first.append(msg)
-        raw = oldest_first + raw
-        turns = chat_turns(raw)
-        if not page:
-            next_cursor = None
-            break
-        if not next_cursor:
-            break
-        if (raw and _is_assistant(raw[0])) or len(turns) < wanted:
-            cursor = next_cursor
-            continue
-        break
-    page_scope.remember(pages_from_messages(turns))
-    return 200, {"messages": turns, "next": next_cursor,
-                 "has_more": next_cursor is not None}
-
-
-def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
-    return _api("POST", f"/api/experimental/session/{sid}/wait", timeout=WAIT_TIMEOUT)
 
 
 def _message_time(msg: dict):
@@ -840,37 +421,6 @@ class HistoryWindow:
             return {"changed": True, "hash": current, "reset": False, "messages": tail}
         window = _visible_history(self.raw, limit, truncated=truncated)
         return {"changed": True, "hash": current, "reset": True, "messages": window}
-
-
-def _is_assistant(msg) -> bool:
-    return isinstance(msg, dict) and msg.get("type") == "assistant"
-
-def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
-    page_scope = SESSION_PAGES.scope(sid)
-    status, response = session_history(sid, limit, latest=True)
-    if status != 200:
-        return status, response, None
-    raw = response.get("data") if isinstance(response, dict) else []
-    raw = raw if isinstance(raw, list) else []
-    page_scope.remember(pages_from_messages(chat_turns(raw)))
-    return 200, response, raw
-
-
-def history_hash_document(sid: str) -> tuple[int, dict]:
-    status, response, raw = history_window(sid)
-    if status != 200:
-        return status, response
-    return 200, {"hash": HistoryWindow(raw).window_hash()}
-
-
-def history_delta(sid: str, after: str, limit: int = 50) -> tuple[int, dict]:
-    fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
-    status, response, raw = history_window(sid, fetch_limit)
-    if status != 200:
-        return status, response
-    document = HistoryWindow(raw).delta(
-        after, limit, truncated=len(raw) >= fetch_limit)
-    return 200, document
 
 
 def _anchored_messages(raw: list, since: int | None = None,
@@ -1108,71 +658,6 @@ def _tool_call_output(state: dict) -> str:
     return ""
 
 
-def session_tool_calls(sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
-    """Long-running or still running shell calls from the history, oldest first."""
-    status, response = session_history(sid, limit=limit, latest=True)
-    if status != 200 or not isinstance(response, dict):
-        return []
-    raw = response.get("data")
-    raw = raw if isinstance(raw, list) else []
-    calls: list[dict] = []
-    for msg in raw:
-        if not isinstance(msg, dict) or msg.get("type") != "assistant":
-            continue
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        turn_time = _message_time(msg)
-        for part in content:
-            if not isinstance(part, dict) or part.get("type") != "tool":
-                continue
-            name = part.get("name")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            if name.strip().lower() not in ("shell", "bash"):
-                continue
-            state = part.get("state")
-            if not isinstance(state, dict):
-                continue
-            status_name = state.get("status")
-            if not isinstance(status_name, str) or not status_name.strip():
-                continue
-            status_name = status_name.strip()
-            part_time = part.get("time") if isinstance(part.get("time"), dict) else {}
-            ran = part_time.get("ran")
-            completed = part_time.get("completed")
-            active = status_name.lower() in ("running", "streaming")
-            long_running = (
-                isinstance(ran, (int, float)) and isinstance(completed, (int, float))
-                and completed - ran >= SHELL_LONG_RUNNING_MS
-            )
-            if not active and not long_running:
-                continue
-            inp = state.get("input")
-            command = ""
-            if isinstance(inp, dict):
-                raw_cmd = inp.get("command")
-                if isinstance(raw_cmd, str):
-                    command = raw_cmd
-            elif isinstance(inp, str):
-                command = inp
-            call_id = part.get("id")
-            if not isinstance(call_id, str) or not call_id.strip():
-                call_id = part.get("callID")
-            if not isinstance(call_id, str):
-                call_id = ""
-            created = part_time.get("created")
-            calls.append({
-                "id": call_id,
-                "tool": name.strip().lower(),
-                "command": command,
-                "status": status_name,
-                "output": _tool_call_output(state),
-                "time": created if isinstance(created, (int, float)) else turn_time,
-            })
-    return calls
-
-
 def chat_turns(raw: list) -> list[dict]:
     """User and assistant turns oldest first: role, text, time, assistant agent.
 
@@ -1281,10 +766,6 @@ def message_page(text) -> str | None:
     return urls[-1] if urls else None
 
 
-def _page_path(sid: str) -> Path:
-    return PAGES / f"{_safe_sid(sid)}.json"
-
-
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -1327,117 +808,6 @@ def _merge_pages(stored, entries) -> list[dict]:
         {"url": p["url"], "title": p["title"], "updated": p["updated"]}
         for p in pages
     ]
-
-
-class _PageScope:
-    def __init__(self, pages: "SessionPages", sid: str, generation: int):
-        self._pages = pages
-        self._sid = sid
-        self._generation = generation
-
-    def remember(self, entries) -> None:
-        self._pages._remember(self._sid, entries, self._generation)
-
-    def remember_urls(self, urls: list[str], timestamp=None) -> None:
-        if not urls:
-            return
-        updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
-        self.remember([{"url": url, "updated": updated} for url in urls])
-
-
-class SessionPages:
-    """Owns page files, the delete generation and the page lock.
-
-    Callers capture a scope before a long operation and remember through it;
-    a delete invalidates scopes so an in-flight operation cannot recreate the
-    file after the session is gone.
-    """
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._generations: dict[str, int] = {}
-
-    def _generation(self, sid: str) -> int:
-        with self._lock:
-            return self._generations.get(sid, 0)
-
-    def scope(self, sid: str) -> _PageScope:
-        return _PageScope(self, sid, self._generation(sid))
-
-    def pages(self, sid: str) -> list[dict]:
-        with _session_lock(sid, "page"):
-            return self._read(sid)
-
-    def _read(self, sid: str) -> list[dict]:
-        path = _page_path(sid)
-        if not path.exists():
-            return []
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError):
-            return []
-        if not isinstance(data, list):
-            return []
-        return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
-
-    def add(self, sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
-        url = url.strip()
-        with _session_lock(sid, "page"):
-            pages = self._read(sid)
-            existing = next((p for p in pages if p.get("url") == url), None)
-            if title is None:
-                title = existing.get("title", "") if existing else ""
-            pages = [p for p in pages if p.get("url") != url]
-            entry = {"url": url, "title": title, "updated": _now_ms()}
-            pages.append(entry)
-            _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
-        return entry, pages
-
-    def remember(self, sid: str, entries) -> None:
-        """Remember entries now; in-flight callers should capture scope() first."""
-        self.scope(sid).remember(entries)
-
-    def delete(self, sid: str) -> None:
-        """Remove a session's page file and invalidate in-flight scopes."""
-        with _session_lock(sid, "page"):
-            with self._lock:
-                self._generations[sid] = self._generations.get(sid, 0) + 1
-            try:
-                _page_path(sid).unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    def _remember(self, sid: str, entries, generation: int) -> None:
-        if not entries:
-            return
-        with _session_lock(sid, "page"):
-            with self._lock:
-                if self._generations.get(sid, 0) != generation:
-                    return
-            stored = self._read(sid)
-            pages = _merge_pages(stored, entries)
-            if pages != stored:
-                _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
-
-
-SESSION_PAGES = SessionPages()
-
-
-def get_pages(sid: str) -> list[dict]:
-    return SESSION_PAGES.pages(sid)
-
-
-def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
-    return SESSION_PAGES.add(sid, url, title)
-
-
-def remember_page_entries(sid: str, entries) -> None:
-    """Keep Lavish URLs found in messages without overwriting stored titles."""
-    SESSION_PAGES.scope(sid).remember(entries)
-
-
-def remember_pages(sid: str, urls: list[str], timestamp=None) -> None:
-    SESSION_PAGES.scope(sid).remember_urls(urls, timestamp)
 
 
 def pages_from_messages(messages) -> list[dict]:
@@ -2631,10 +2001,6 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
-def _session_lock(sid: str, kind: str):
-    return _default_bridge()._session_lock(sid, kind)
-
-
 class Bridge:
     """The bridge's state and use cases in one object.
 
@@ -2660,9 +2026,18 @@ class Bridge:
         self.TURN_GRACE = TURN_GRACE
         self.WAIT_RETRY = WAIT_RETRY
         self.PARTIAL_POLL = PARTIAL_POLL
+        # Per-session message previews keyed by (session updated, limit). The
+        # updated timestamp comes from opencode, so a new turn makes the key miss.
         self._HISTORY_CACHE: dict = {}
+        # Derived titles for blank/generic opencode titles, keyed by updated.
         self._TITLE_CACHE: dict = {}
+        # Title state per session:
+        #   pending  opencode title is blank/generic, so a prompt may supply the title
+        #   settled  title is final (written by the bridge or passed on create)
+        #   title    title to show from GET /sessions while opencode still reports blank
         self._TITLE_STATE: dict = {}
+        # Bumped on every invalidation so an in-flight fetch cannot repopulate a
+        # preview after a say, decision or delete landed.
         self._HISTORY_CACHE_GEN: dict = {}
         self._HISTORY_CACHE_LOCK = threading.Lock()
         self._PAGE_GEN: dict = {}
@@ -2673,8 +2048,8 @@ class Bridge:
         self._TURN_LOCK = threading.Lock()
         self._ACTIVE_LOCK = threading.Lock()
         self._ACTIVE_TURNS: set = set()
-        self._SESSION_SNAPSHOT = None
-        self._SESSION_SNAPSHOT_SET = False
+        self._SESSION_SNAPSHOT: tuple[float, list[dict]] | None = None
+        self._SESSION_SNAPSHOT_LOCK = threading.Lock()
         self._GO_KEY: str | None = None
 
     def __getattr__(self, name):
@@ -2790,7 +2165,7 @@ class Bridge:
         page_generation = self._page_generation(sid)
         card = self.context_card(sid)
         prompt = f"{card}\n\n{text}" if card else text
-        status, response = send_sentence(sid, prompt)
+        status, response = self.send_sentence(sid, prompt)
         if status not in (200, 201):
             return status, {
                 "accepted": False,
@@ -2925,7 +2300,7 @@ class Bridge:
                                 f"{option.get('label') or option_id}")
                     context = self.context_card(sid)
                     prompt = f"{context}\n\n{sentence}" if context else sentence
-                    status, response = send_sentence(sid, prompt)
+                    status, response = self.send_sentence(sid, prompt)
                     if status not in (200, 201):
                         return status, {
                             "accepted": False,
@@ -2946,7 +2321,7 @@ class Bridge:
         return 200, card
 
     def delete(self, sid: str) -> tuple[int, dict]:
-        status, response = delete_session(sid)
+        status, response = self.delete_session(sid)
         self._history_cache_invalidate(sid)
         self._title_state_forget(sid)
         for path in (self._meta_path(sid), self._card_path(sid), self._turn_path(sid)):
@@ -3145,13 +2520,29 @@ class Bridge:
             cursor = nxt
         return raw
 
+    def _session_snapshot_get(self) -> list[dict] | None:
+        with self._SESSION_SNAPSHOT_LOCK:
+            if self._SESSION_SNAPSHOT is None:
+                return None
+            stamped, raw = self._SESSION_SNAPSHOT
+            if time.monotonic() - stamped > SESSION_SNAPSHOT_TTL:
+                return None
+            return raw
+
+    def _session_snapshot_set(self, raw: list[dict]) -> None:
+        with self._SESSION_SNAPSHOT_LOCK:
+            self._SESSION_SNAPSHOT = (time.monotonic(), raw)
+
+    def _session_snapshot_clear(self) -> None:
+        with self._SESSION_SNAPSHOT_LOCK:
+            self._SESSION_SNAPSHOT = None
+
     def list_sessions(self, limit: int = 20, reuse_snapshot: bool = False) -> list[dict]:
-        raw = self._SESSION_SNAPSHOT if (reuse_snapshot and self._SESSION_SNAPSHOT_SET) else None
+        raw = self._session_snapshot_get() if reuse_snapshot else None
         if raw is None:
             raw = self._fetch_all_sessions()
             if not reuse_snapshot:
-                self._SESSION_SNAPSHOT = raw
-                self._SESSION_SNAPSHOT_SET = True
+                self._session_snapshot_set(raw)
         if not raw:
             return []
         by_parent = _children_by_parent(raw)
@@ -3371,8 +2762,7 @@ class Bridge:
             self._HISTORY_CACHE.pop(sid, None)
             self._TITLE_CACHE.pop(sid, None)
             self._HISTORY_CACHE_GEN[sid] = self._HISTORY_CACHE_GEN.get(sid, 0) + 1
-        self._SESSION_SNAPSHOT = None
-        self._SESSION_SNAPSHOT_SET = False
+        self._session_snapshot_clear()
 
     def _history_cache_prune(self, ids: set[str]) -> None:
         with self._HISTORY_CACHE_LOCK:
@@ -3454,6 +2844,16 @@ class Bridge:
     def create_session(self, title: str, agent: str = "general") -> tuple[int, dict]:
         body = {"title": title, "agent": agent, "location": {"directory": self.session_directory}}
         return self._api("POST", "/api/session", body=body)
+
+    def send_sentence(self, sid: str, text: str) -> tuple[int, dict]:
+        return self._api("POST", f"/api/session/{sid}/prompt", body={"text": text})
+
+    def delete_session(self, sid: str) -> tuple[int, dict]:
+        return self._api("DELETE", f"/api/session/{sid}")
+
+    def wait_for_turn(self, sid: str) -> tuple[int, dict | list | str]:
+        return self._api("POST", f"/api/experimental/session/{sid}/wait",
+                         timeout=WAIT_TIMEOUT)
 
     def list_models(self, directory: str | None = None) -> tuple[int, dict]:
         """Chat models for the session directory, cached briefly in memory."""
@@ -3588,6 +2988,15 @@ class Bridge:
             return status, response
         return 200, {"messages": messages[-max(1, limit):]}
 
+    def _message_page(self, sid: str, limit: int, cursor: str | None = None):
+        limit = min(max(1, limit), HISTORY_RAW_MAX)
+        if cursor:
+            path = (f"/api/session/{sid}/message?limit={limit}"
+                    f"&cursor={quote(cursor, safe='')}")
+        else:
+            path = f"/api/session/{sid}/message?order=desc&limit={limit}"
+        return self._api("GET", path)
+
     def history_page(self, sid: str, limit: int = 50, before: str | None = None):
         """Older page of visible chat turns, following opencode's backward cursor.
 
@@ -3606,7 +3015,7 @@ class Bridge:
         next_cursor = None
         turns: list[dict] = []
         while True:
-            status, response = _message_page(sid, raw_limit, cursor)
+            status, response = self._message_page(sid, raw_limit, cursor)
             if status != 200 or not isinstance(response, dict):
                 return status, response
             data = response.get("data")
@@ -3950,7 +3359,7 @@ class Bridge:
                 turn = self.get_turn(sid)
                 if not turn or turn.get("id") != turn_id:
                     return
-                status, response = wait_for_turn(sid)
+                status, response = self.wait_for_turn(sid)
                 if status in (200, 204):
                     break
                 if status == 504:
@@ -4209,7 +3618,6 @@ def clean_transcript(text: str) -> str:
     return _TRANSCRIPT_LABEL.sub("", text.strip()).strip()
 
 
-
 # ---------------------------------------------------------------- HTTP
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
@@ -4436,11 +3844,6 @@ def _default_bridge() -> Bridge:
 
 
 _DEFAULT_BRIDGE = Bridge()
-STATE = _DEFAULT_BRIDGE.state
-META = _DEFAULT_BRIDGE.meta_dir
-CARDS = _DEFAULT_BRIDGE.cards_dir
-TURNS = _DEFAULT_BRIDGE.turns_dir
-PAGES = _DEFAULT_BRIDGE.pages_dir
 
 
 def __getattr__(name):

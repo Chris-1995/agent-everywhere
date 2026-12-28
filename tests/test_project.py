@@ -4114,10 +4114,10 @@ class BridgeHttpTest(unittest.TestCase):
     def test_deleting_session_with_pending_turn_keeps_pages_gone(self):
         sid = "ses_x"
         url = "https://example.test:4387/session/deleted"
-        page_scope = self.bridge.SESSION_PAGES.scope(sid)
+        generation = self.bridge._page_generation(sid)
 
-        self.bridge.SESSION_PAGES.delete(sid)
-        page_scope.remember_urls([url], 2000)
+        self.bridge._delete_pages(sid)
+        self.bridge.remember_pages(sid, [url], 2000, generation)
 
         self.assertEqual(self.bridge.get_pages(sid), [])
         self.assertFalse((Path(self.tmp.name) / "pages" / "ses_x.json").exists())
@@ -5325,6 +5325,37 @@ class SessionTreeApiTest(unittest.TestCase):
         self.assertEqual(len(first), 2)
         self.assertEqual([s["id"] for s in first], [s["id"] for s in second])
         self.assertEqual(second[0]["children_running"], 1)
+
+    def test_list_snapshot_expires_after_ttl(self):
+        calls = []
+        raw = [{"id": "ses_x", "title": "Run", "agent": "general",
+                "time": {"updated": 100}}]
+
+        def fake_api(method, path, body=None, timeout=5):
+            calls.append(path)
+            if path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if "/message" in path:
+                return 200, {"data": []}
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        self.bridge._api = fake_api
+        self.bridge.list_sessions(limit=20)
+        self.bridge.session_overview(limit=20, history_limit=1)
+        list_calls = [
+            p for p in calls if p.split("?")[0] == "/api/session"
+        ]
+        self.assertEqual(len(list_calls), 1)
+
+        with self.bridge._SESSION_SNAPSHOT_LOCK:
+            stamp, cached = self.bridge._SESSION_SNAPSHOT
+            self.bridge._SESSION_SNAPSHOT = (
+                stamp - self.bridge.SESSION_SNAPSHOT_TTL - 1, cached)
+        self.bridge.session_overview(limit=20, history_limit=1)
+        list_calls = [
+            p for p in calls if p.split("?")[0] == "/api/session"
+        ]
+        self.assertEqual(len(list_calls), 2)
 
     def test_session_tool_calls_keeps_only_active_or_long_shell_calls(self):
         # opencode returns desc when latest=True; session_history reverses to oldest-first.
