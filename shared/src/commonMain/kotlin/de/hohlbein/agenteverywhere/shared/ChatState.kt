@@ -394,8 +394,14 @@ class ChatState(
             messages = appendSent(
                 confirmed,
                 listOf(
-                    reply.user,
-                    Message("assistant", reply.answer, reply.time, page = reply.page),
+                    reply.user.copy(state = MessageState.Delivered),
+                    Message(
+                        role = "assistant",
+                        text = reply.answer,
+                        time = reply.time,
+                        page = reply.page,
+                        state = MessageState.Delivered,
+                    ),
                 ),
             )
             unreachable = false

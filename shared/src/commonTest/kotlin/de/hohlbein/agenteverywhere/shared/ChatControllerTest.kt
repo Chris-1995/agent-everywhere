@@ -240,11 +240,12 @@ class ChatControllerTest {
         controller.send("Question") { handled = it }
         awaitControllerUntil { handled != null }
 
-        assertEquals(true, handled)
+        assertEquals(false, handled)
         assertEquals("turn failed", controller.state.error)
         assertFalse(controller.state.waiting)
         assertFalse(controller.state.unreachable)
-        assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+        assertEquals(listOf("Hello", "Question"), controller.state.messages!!.map { it.text })
+        assertEquals(MessageState.Failed, controller.state.messages!!.last().state)
         assertTrue(answers.isEmpty())
     }
 
