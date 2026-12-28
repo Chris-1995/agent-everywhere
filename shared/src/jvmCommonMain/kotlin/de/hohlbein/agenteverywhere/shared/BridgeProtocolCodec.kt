@@ -421,7 +421,7 @@ object BridgeProtocolCodec {
                     element = item.optString("element"),
                     option = item.optString("option"),
                     enabled = item.optBoolean("enabled", true),
-                    imageUrl = item.optString("image_url"),
+                    imageUrl = item.optString("image"),
                     mic = item.optBoolean("mic", false),
                 )
             }
@@ -438,7 +438,7 @@ object BridgeProtocolCodec {
                 if (row.element.isNotEmpty()) obj.put("element", row.element)
                 if (row.option.isNotEmpty()) obj.put("option", row.option)
                 if (!row.enabled) obj.put("enabled", row.enabled)
-                if (row.imageUrl.isNotEmpty()) obj.put("image_url", row.imageUrl)
+                if (row.imageUrl.isNotEmpty()) obj.put("image", row.imageUrl)
                 if (row.mic) obj.put("mic", row.mic)
                 put(obj)
             }

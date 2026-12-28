@@ -1225,7 +1225,7 @@ class HttpBridgeClientTest {
         )
         assertEquals("Choose a plan", page.title)
         assertEquals(8, page.blocks.size)
-        assertEquals("Send answer", (page.blocks[5] as CarPageBlock.Buttons).items.single().label)
+        assertEquals("Send answer", (page.blocks[6] as CarPageBlock.Buttons).items.single().label)
     }
 
     @Test

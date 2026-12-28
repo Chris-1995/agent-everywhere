@@ -1,10 +1,16 @@
 {
-  "html": "<h1>Choose a plan</h1><p>Pick one option.</p><form><fieldset><legend>Plan</legend><label><input type=\"radio\" name=\"plan\" value=\"starter\" checked> Starter</label><label><input type=\"radio\" name=\"plan\" value=\"pro\"> Pro</label></fieldset><label>Note <textarea name=\"note\" placeholder=\"Write here\">hello</textarea></label><button id=\"go\">Send answer</button></form><ul><li>First item</li><li>Second item</li></ul><img src=\"https://example.test/diagram.png\" alt=\"Diagram\">",
+  "html": "<img src=\"https://example.test/diagram.png\" alt=\"Diagram\"><h1>Choose a plan</h1><p>Pick one option.</p><form><fieldset><legend>Plan</legend><label><input type=\"radio\" name=\"plan\" value=\"starter\" checked> Starter</label><label><input type=\"radio\" name=\"plan\" value=\"pro\"> Pro</label></fieldset><label>Note <textarea name=\"note\" placeholder=\"Write here\">hello</textarea></label><button id=\"go\">Send answer</button></form><ul><li>First item</li><li>Second item</li></ul>",
   "url": "https://example.test:4387/session/abc",
   "page": {
     "url": "https://example.test:4387/session/abc",
     "title": "Choose a plan",
     "blocks": [
+      {
+        "type": "image",
+        "id": "image-2",
+        "url": "https://example.test/diagram.png",
+        "alt": "Diagram"
+      },
       {
         "type": "text",
         "id": "text-1",
@@ -77,19 +83,14 @@
             "title": "Second item"
           }
         ]
-      },
-      {
-        "type": "image",
-        "id": "image-2",
-        "url": "https://example.test/diagram.png",
-        "alt": "Diagram"
       }
     ],
     "fallback": "",
     "phone_hint": "Full page on the phone",
     "rows": [
       {
-        "title": "Choose a plan Pick one option. Plan"
+        "title": "Diagram",
+        "image": "https://example.test/diagram.png"
       },
       {
         "title": "More on the phone",
