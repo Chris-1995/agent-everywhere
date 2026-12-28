@@ -1700,7 +1700,7 @@ class ChatStateTest {
         assertEquals("Optimistic", last.text)
         assertEquals(MessageState.Delivered, last.state)
         assertEquals(
-            listOf(MessageState.Sending, MessageState.Queued, MessageState.Delivered),
+            listOf<MessageState?>(MessageState.Sending, MessageState.Queued, MessageState.Delivered),
             states,
         )
         assertTrue(state.messages!!.none { it.state == MessageState.Sending })
