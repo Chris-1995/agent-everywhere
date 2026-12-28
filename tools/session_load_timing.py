@@ -120,27 +120,28 @@ def _clear_caches(bridge) -> None:
         bridge._HISTORY_CACHE.clear()
         bridge._TITLE_CACHE.clear()
         bridge._TITLE_STATE.clear()
-    with bridge._SESSION_SNAPSHOT_LOCK:
-        bridge._SESSION_SNAPSHOT = None
+    bridge._session_snapshot_clear()
 
 
 def benchmark(sessions: int = 10, latency: float = 0.47, messages: int = 5,
               blank_titles: bool = False) -> dict[str, float]:
     with tempfile.TemporaryDirectory() as tmp:
-        bridge = _load_bridge(Path(tmp))
+        module = _load_bridge(Path(tmp))
+        bridge = module.Bridge(Path(tmp))
 
-        class QuietHandler(bridge.Handler):
+        class QuietHandler(module.Handler):
             def log_message(self, fmt, *args):
                 pass
 
-        server = bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        server = module.ThreadingHTTPServer(
+            ("127.0.0.1", 0), QuietHandler, bridge=bridge)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             fake = _fake_opencode(sessions, latency, messages, blank_titles)
             with unittest.mock.patch.object(
-                bridge.subprocess, "run", side_effect=fake,
+                module.subprocess, "run", side_effect=fake,
             ):
                 legacy_start = time.perf_counter()
                 _, listing = _get(port, f"/sessions?limit={sessions}")
