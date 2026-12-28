@@ -9,6 +9,8 @@ data class CarPage(
     val blocks: List<CarPageBlock> = emptyList(),
     val fallback: String = "",
     val phoneHint: String = CAR_PAGE_PHONE_HINT,
+    /** Final host-safe rows delivered by the bridge; the car only lays them out. */
+    val rows: List<CarPageRow> = emptyList(),
 ) {
     val inputs: List<CarPageBlock.Input>
         get() = blocks.filterIsInstance<CarPageBlock.Input>()
@@ -41,6 +43,7 @@ sealed interface CarPageBlock {
         override val id: String,
         val label: String = "",
         val options: List<CarPageOption> = emptyList(),
+        val context: String = "",
     ) : CarPageBlock
 
     data class Buttons(
@@ -54,6 +57,8 @@ sealed interface CarPageBlock {
         val value: String = "",
         val placeholder: String = "",
         val multiline: Boolean = false,
+        val context: String = "",
+        val selector: String = "",
     ) : CarPageBlock
 
     data class Image(
@@ -67,6 +72,12 @@ data class CarPageRow(
     val id: String = "",
     val title: String = "",
     val text: String = "",
+    val action: String = "",
+    val element: String = "",
+    val option: String = "",
+    val enabled: Boolean = true,
+    val imageUrl: String = "",
+    val mic: Boolean = false,
 )
 
 data class CarPageOption(
@@ -74,10 +85,13 @@ data class CarPageOption(
     val label: String = "",
     val text: String = "",
     val selected: Boolean = false,
+    val selector: String = "",
 )
 
 data class CarPageButton(
     val id: String,
     val label: String = "",
     val enabled: Boolean = true,
+    val context: String = "",
+    val selector: String = "",
 )

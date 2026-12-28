@@ -1,0 +1,173 @@
+package de.hohlbein.agenteverywhere.shared
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/**
+ * Chat behaviour for one session: conversation state, pending-turn refresh, sending,
+ * control-event prompts and model choice. It composes [ChatState] and [ModelPickerFlow]
+ * and stays free of Compose, so the behaviour can be unit-tested. State changes from
+ * both are forwarded to [addOnChangeListener] callers; there is no revision counter.
+ */
+class ChatController(
+    chat: ChatApi,
+    models: ModelApi,
+    private val sessionId: String,
+    private val scope: CoroutineScope,
+    cache: ChatCacheStore? = null,
+    modelRecents: ModelRecentsStore? = null,
+    private val onAssistantAnswer: (Message) -> Unit = {},
+    private val onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
+    onChange: () -> Unit = {},
+) {
+    private val listeners = mutableListOf(onChange)
+
+    val state: ChatState = ChatState(chat, sessionId, cache)
+
+    private val modelPicker: ModelPickerFlow = ModelPickerFlow(
+        client = models,
+        sessionId = sessionId,
+        scope = scope,
+        recents = modelRecents ?: InMemoryModelRecentsStore(),
+        onChange = { notifyChanged() },
+    )
+
+    val modelState: ModelPickerState get() = modelPicker.state
+
+    private var loadInFlight = false
+    private var loadOlderInFlight = false
+    private var refreshInFlight = false
+    private var lastVpnConnected: Boolean? = null
+
+    init {
+        state.addOnChangeListener { notifyChanged() }
+    }
+
+    fun addOnChangeListener(listener: () -> Unit) {
+        listeners += listener
+    }
+
+    fun removeOnChangeListener(listener: () -> Unit) {
+        listeners -= listener
+    }
+
+    private fun notifyChanged() {
+        listeners.toList().forEach { it() }
+    }
+
+    /** Loads the chat history; a load already in flight wins. */
+    fun load() {
+        if (loadInFlight) return
+        loadInFlight = true
+        state.beginLoad()
+        scope.launch {
+            try {
+                state.load()
+            } finally {
+                loadInFlight = false
+            }
+        }
+    }
+
+    /** Loads the next older page and reports whether a page arrived. */
+    fun loadOlder(onFinished: (Boolean) -> Unit = {}) {
+        if (loadOlderInFlight) {
+            onFinished(false)
+            return
+        }
+        loadOlderInFlight = true
+        scope.launch {
+            val loaded = try {
+                state.loadOlder()
+            } finally {
+                loadOlderInFlight = false
+            }
+            onFinished(loaded)
+        }
+    }
+
+    /**
+     * Sends one user message and calls [onResult] when the attempt is handled. A successful
+     * turn reports its assistant answer through [onAssistantAnswer]; a failed send leaves
+     * the error on [state] and does not report an answer.
+     */
+    fun send(text: String, onResult: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val handled = state.send(text)
+            if (handled && state.error == null) {
+                state.messages?.lastOrNull()
+                    ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
+                    ?.let(onAssistantAnswer)
+            }
+            onResult(handled)
+        }
+    }
+
+    /** Re-checks a turn started elsewhere; one check at a time. */
+    fun refreshPending() {
+        if (refreshInFlight) return
+        refreshInFlight = true
+        scope.launch {
+            try {
+                state.refreshPending()
+            } finally {
+                refreshInFlight = false
+            }
+        }
+    }
+
+    /**
+     * Routes an inline control event. A host handler receives it as is; otherwise a button
+     * press becomes a chat message carrying the form state and the button label.
+     */
+    fun handleControlEvent(
+        event: MarkdownControlEvent,
+        message: Message,
+        controlState: MarkdownControlState,
+    ) {
+        val handler = onControlEvent
+        if (handler != null) {
+            handler(event)
+            return
+        }
+        if (event !is MarkdownControlEvent.ButtonPressed) return
+        val text = markdownControlPrompt(message.text, controlState, event.label).trim()
+        if (text.isEmpty() || state.messages == null) return
+        send(text)
+    }
+
+    fun loadModels() {
+        modelPicker.load()
+    }
+
+    fun reloadModelsIfNeeded() {
+        modelPicker.reloadIfNeeded()
+    }
+
+    fun selectModel(
+        model: ModelInfo,
+        variant: String? = null,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        modelPicker.select(model, variant, onResult)
+    }
+
+    /**
+     * Reacts to VPN state changes: the first value only arms the check, a change back to
+     * connected retries an unfinished or unreachable chat and a failed model load.
+     */
+    fun onVpnChanged(vpnConnected: Boolean) {
+        val previous = lastVpnConnected
+        lastVpnConnected = vpnConnected
+        if (previous == null) {
+            if (vpnConnected) modelPicker.reloadIfNeeded()
+            return
+        }
+        if (previous == vpnConnected) return
+        val unreachable = state.unreachable || modelPicker.state.unreachable
+        if (shouldReloadOnVpnReconnect(vpnConnected, state.loaded, unreachable)) {
+            load()
+        }
+        if (vpnConnected) modelPicker.reloadIfNeeded()
+    }
+}

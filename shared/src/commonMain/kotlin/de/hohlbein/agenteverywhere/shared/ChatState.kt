@@ -37,7 +37,7 @@ private data class OlderPage(
 )
 
 class ChatState(
-    private val client: BridgeClient,
+    private val client: ChatApi,
     private val sessionId: String,
     private val cache: ChatCacheStore? = null,
     private val historyLimit: Int = CHAT_HISTORY_LIMIT,
@@ -123,18 +123,11 @@ class ChatState(
             runCatching { fetchUpdate() }
         }
         result.onSuccess { update ->
-            val incoming = update.messages.filter { it.text.isNotBlank() }
-            val cleared = update.reset && incoming.isEmpty()
-            messages = when {
-                cleared -> emptyList()
-                update.changed -> mergeChatMessages(messages.orEmpty(), incoming)
-                else -> messages ?: emptyList()
-            }
-            update.hash?.let { historyHash = it }
-            if (cleared) {
-                olderNext = null
-                olderExhausted = true
-            }
+            val synced = HistorySync.apply(update, currentCache())
+            messages = synced.messages
+            historyHash = synced.cache.hash
+            olderNext = synced.cache.olderNext
+            olderExhausted = synced.cache.olderExhausted
             hasMoreOlder = !olderExhausted
             error = null
             unreachable = false
@@ -153,6 +146,9 @@ class ChatState(
             applyPending(null)
         }
     }
+
+    private fun currentCache(): ChatCache =
+        ChatCache(historyHash, messages.orEmpty(), olderNext, olderExhausted)
 
     /** Loads the next older page, prepends it without duplicates, and saves the cache. */
     suspend fun loadOlder(): Boolean {
@@ -212,7 +208,7 @@ class ChatState(
         val seenCursors = mutableSetOf<String>()
         while (true) {
             val page = client.historyPage(sessionId, cursor, CHAT_OLDER_PAGE) ?: return null
-            accumulated.addAll(0, newPageMessages(page.messages, accumulated))
+            accumulated.addAll(0, HistorySync.newPageMessages(page.messages, accumulated))
             val hasMore = page.hasMore && page.next != null
             val split = splitOlderMessages(current, accumulated)
             if (split.older.isNotEmpty() || !hasMore) {
@@ -470,22 +466,6 @@ class ChatState(
             } + message
         }
         return result
-    }
-
-    /**
-     * Drops the boundary messages an older raw page repeats from the accumulated window.
-     * Pages are oldest first, so the older page's tail matches the accumulated head.
-     */
-    private fun newPageMessages(page: List<Message>, accumulated: List<Message>): List<Message> {
-        val messages = page.filter { it.text.isNotBlank() }
-        val maxOverlap = minOf(messages.size, accumulated.size)
-        for (overlap in maxOverlap downTo 1) {
-            val start = messages.size - overlap
-            if ((0 until overlap).all { messages[start + it] == accumulated[it] }) {
-                return messages.dropLast(overlap)
-            }
-        }
-        return messages
     }
 
     private fun saveCache() {

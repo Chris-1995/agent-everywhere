@@ -1,0 +1,11 @@
+{
+  "accepted": true,
+  "answer": "Review ready: https://opencode-server.tail310833.ts.net:4387/session/abc",
+  "time": 3000,
+  "page": "https://opencode-server.tail310833.ts.net:4387/session/abc",
+  "user": {
+    "text": "Show the review at https://opencode-server.tail310833.ts.net:4387/session/abc",
+    "time": 1000,
+    "page": "https://opencode-server.tail310833.ts.net:4387/session/abc"
+  }
+}

@@ -11,7 +11,10 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   phone: sessions, history, create, say, card, decision, delete and turn polling. It
   records every request so assertions can check method, path and JSON body. With
   `streamingSay` it answers `/say` with a 202 pending turn and serves the growing
-  `partial` and final answer through `/sessions/<id>/turn`.
+  `partial` and final answer through `/sessions/<id>/turn`. It reads the shared wire
+  fixtures `fixtures/bridge/models.json` and `fixtures/bridge/session-with-pages.json`
+  through the androidTest assets (wired in `app/build.gradle.kts`) and encodes dynamic
+  responses with the shared `BridgeProtocolCodec`.
 - Debug builds accept the intent extras `bridge_url` (`MainActivity.EXTRA_BRIDGE_URL`)
   and `vpn_connected` (`MainActivity.EXTRA_VPN_CONNECTED`, to pin the VPN/bridge status
   in status-pill assertions); release builds ignore both. `app/src/debug/AndroidManifest.xml`
@@ -24,6 +27,8 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `add_existing_dialog`, `add_existing_close`, `add_existing_search`, `add_existing_list`,
   `add_existing_row_<id>`, `add_existing_loading`, `add_existing_loading_more`,
   `add_existing_empty`, `add_existing_error`,
+  `battery_banner`, `battery_dialog`, `battery_title`, `battery_body`,
+  `battery_later`, `battery_open_settings`,
   `status_bridge`, `status_vpn`,
   `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `chat_pending`,
   `pending_row_<id>`, `pending_edit_<id>`, `pending_cancel_<id>`, `message_page_<url>`,
@@ -83,6 +88,7 @@ Cases in `PhoneE2ETest`:
 | `pullDown_refreshesAndShowsTheContentIndicator` | An explicit pull shows the `sessions_reloading` content row while the list fetch is gated, loads the new row, clears the row, and a second fast pull finishes without leaving it visible |
 | `deleteDialog_fitsLargerAccessibilityFontScale` | Remove-from-list dialog at a 1.5x system font scale: title and body wrap inside the surface padding, both actions stay visible, and the previous scale is restored and verified |
 | `emptyList_createsPhoneSession_andOpensChat` | A fresh install's empty local list shows `+ New Session` without creating automatically; tapping it posts a phone session with blank title, opens its chat without a placeholder title, then shows the content title after the first message |
+| `addExisting_showsFixtureSessionFromSharedFixtures` | A fresh install's Add Existing lists the session from `fixtures/bridge/session-with-pages.json` (id, title and first message read from the androidTest asset), opens its chat and loads the fixture history, so a fixture change shows up without touching the fake |
 | `listFailure_showsError_andRetryLoadsSessions` | First list call fails with 503, error and Retry appear, retry loads sessions |
 | `reload_usesContentIndicator_andKeepsStatusPillDistinct` | A held list reload shows the in-content `Reloading sessions` row below the header and above `+ New Session`; exactly one progress indicator sits between them and intersects neither, alongside the amber `Bridge checking` pill |
 | `bridgeOffline_showsOfflinePillWithoutReloadIndicator` | A stopped bridge with an empty local list shows the `Bridge offline` pill, the empty list with disabled `+ New Session` and `Add Existing` and Retry without any reload indicator |
@@ -92,6 +98,8 @@ Cases in `PhoneE2ETest`:
 | `statusIcons_stayVisibleWithSuccessTone_onListChatAndDecision` | Connected session list, chat and decision screens show both status icons without state labels and capture screenshots |
 | `statusIcons_stayVisibleInPlace_duringCheckingAndOfflineOnChatAndDecision` | Gated history and card requests show `Bridge checking` on chat and decision, then connected and offline, with both icons visible and the same icon bounds in every state |
 | `notificationIntent_opensChat_andNewIntentSwitchesToDecision` | Notification-style extras open chat directly; a later intent switches to a decision |
+| `watchService_showsStandingNotification_withStopAction` | Launching the app shows the standing watch notification with its Stop action; sending Stop removes it |
+| `backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt` | The background answer watch seeds on its first poll, then an answer appended on the bridge posts one `MessagingStyle` card with the answer text, a reply action, a content intent that opens the session (`FLAG_ONLY_ALERT_ONCE`); an unchanged poll posts nothing, and an answer whose chat is open uses the quiet channel |
 | `answerNotification_onePerSession_keepsTheText_andStopsWhileItsChatIsOpen` | Two answers for one session stay one lock-screen-public card with the session title and plain-text answer, re-alert and carry a reply input; opening the chat cancels it and suppresses the next answer, closing the chat posts again |
 | `sessionLoadTiming_comparesLegacySerialWithAggregate` | Compares legacy serial list/history with the aggregate load and records emulator/phone timings to `session-load-timings.txt` |
 | `chatReopensFromCache_andFetchesOnlyNewTailAfterHashCheck` | Reopen a cached chat: cached messages show immediately, a matching hash makes no history call, and a new answer fetches only the tail without duplicates |
@@ -295,15 +303,31 @@ the DHU connection; the driver reconnects before continuing when the DHU process
 `logcat` and UI dumps are uploaded under `build/outputs/car-e2e/` as artifact
 `car-e2e-results`.
 
+The same run checks the background answer notification. It grants
+`POST_NOTIFICATIONS` with `pm grant` (the car-only path, without opening the phone
+activity), clears `answer-watch.json` with `run-as`, forces the periodic watch once with
+`cmd jobscheduler run -f de.hohlbein.agenteverywhere 165` so it remembers the current
+answers, posts an answer to `ses_car_1` through the fake bridge's `/say`, and forces it
+again. It then saves `dumpsys notification --noredact` as `dumpsys-notification.txt`,
+asserts the `MessagingStyle` extras (`android.messages`), the conversation title and the
+answer text, and takes a DHU screenshot of the heads-up notification within a few
+seconds of its first match; the run fails instead of accepting a frame from a later
+poll iteration, after the heads-up has already faded. The reply action is
+asserted on the real `Notification` object by the phone E2E test above, because the
+dumpsys format does not print the action's `RemoteInput` reliably.
+
 Debug builds take the bridge URL from the global setting `ae_debug_bridge_url`
 (`DebugBridge.kt` in `shared/androidMain`); the car `SessionsScreen` uses it when the
 build is debuggable and release builds always keep `DEFAULT_BRIDGE_URL`. The job points
 the setting at `http://127.0.0.1:8765`, runs `.github/scripts/car-fake-bridge.py` on the
 host and uses `adb reverse tcp:8765 tcp:8765`, so the car screen loads deterministic
-sessions without the tailnet bridge.
+sessions without the tailnet bridge. The car fake answers from the same shared fixtures
+(`fixtures/bridge/models.json` and `fixtures/bridge/session-with-pages.json`).
 
 Limits: the APKMirror step can break when the mirror changes or blocks requests; its
 Android Auto version is pinned so the UI automation and DHU layout stay fixed. The job
-accepts Android Auto's onboarding terms on the throwaway emulator only. A physical
-phone remains the check for MIUI/HyperOS memory management, real head units and Play
-signing.
+accepts Android Auto's onboarding terms on the throwaway emulator only. The DHU
+connection itself is the flaky part: its TLS handshake can time out on every attempt
+while the head unit server listens, so a red `car-e2e` is re-run before it is attributed
+to a change. A physical phone remains the check for MIUI/HyperOS memory management, real
+head units and Play signing.

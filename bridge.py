@@ -15,11 +15,15 @@ Start:  python3 bridge.py [--port 8787] [--host 127.0.0.1]
 from __future__ import annotations
 
 import argparse
+import base64
+import contextlib
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -28,7 +32,9 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import wave
 from concurrent.futures import ThreadPoolExecutor
+from email.parser import BytesParser
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _ThreadingHTTPServer
 from pathlib import Path
@@ -41,6 +47,23 @@ TURNS = STATE / "turns"
 PAGES = STATE / "pages"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
 SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "").strip() or "/home/pi/code"
+
+# Voice messages: the car records 16 kHz mono signed-16-bit little-endian PCM.
+# OpenCode Go transcribes them with an audio-capable chat model; Go has no
+# /audio/transcriptions endpoint (that one is Console pay-as-you-go).
+AUDIO_RATE = 16000
+AUDIO_MAX_BYTES = 16 * 1024 * 1024  # about 8 minutes of PCM, held in memory only
+AUDIO_CHUNK_SECONDS = 60            # one Go request per chunk
+AUDIO_TIMEOUT = 120
+AUDIO_MODEL = "mimo-v2.6-flash"     # catalog: opencode-go/mimo-v2.6-flash
+AUDIO_INSTRUCTION = (
+    "Transkribiere die Sprachnachricht wortgetreu auf Deutsch. "
+    "Gib nur den Text zurück."
+)
+GO_INFERENCE_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+GO_KEY_ENV = "OPENCODE_GO_API_KEY"
+GO_AUTH_DB = Path(os.environ.get(
+    "OPENCODE_AUTH_DB", Path.home() / ".local/share/opencode/opencode.db"))
 
 # Software-factory worktrees live under this root; sessions run there come from
 # `opencode run` with no agent set on the session.
@@ -1706,11 +1729,16 @@ def _cached_session_messages(sid: str, updated=None):
 
 # ------------------------------------------------------------ car pages
 
-# Limits mirror the Android Auto templates: ListTemplate defaults to six rows
-# on the host, so a page keeps at most five rows and short row texts while
-# driving. Supported blocks stay conservative; everything else is summarized
-# with a phone hint instead of trying to render arbitrary HTML/CSS/JS.
-CAR_PAGE_MAX_ROWS = 5
+# Limits for the car host: ListTemplate defaults to six rows (content_limit_list)
+# and two lines each for a row title and its secondary text. The bridge owns
+# these limits and delivers the final, host-safe rows; the car module only lays
+# them out. Rows the car appends itself are reserved here first: up to two
+# offline status rows and one interaction-error row. Microphone/input rows are
+# planned into the same budget before page content is pruned.
+CAR_PAGE_MAX_ROWS = 6
+CAR_PAGE_STATUS_RESERVE = 2
+CAR_PAGE_ERROR_RESERVE = 1
+CAR_PAGE_CAR_RESERVE = 3
 CAR_PAGE_MAX_OPTIONS = 4
 CAR_PAGE_TITLE_MAX = 64
 CAR_PAGE_TEXT_MAX = 240
@@ -1718,6 +1746,9 @@ CAR_PAGE_ROW_TITLE_MAX = 80
 CAR_PAGE_ROW_TEXT_MAX = 120
 CAR_PAGE_BUTTON_MAX = 40
 CAR_PAGE_PHONE_HINT = "Full page on the phone"
+CAR_PAGE_SPEAK_TITLE = "Speak answer"
+CAR_PAGE_MORE_TITLE = "More on the phone"
+CAR_PAGE_MORE_INPUTS_TITLE = "More fields on the phone"
 CAR_PAGE_HTML_LIMIT = 1_000_000
 LAVISH_HTTP_TIMEOUT = 4.0
 
@@ -1808,6 +1839,207 @@ def _short_text(value, limit: int) -> str:
     if limit <= 0 or len(text) <= limit:
         return text
     return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _car_page_display_row(title, text="", action="", element="",
+                          option="", enabled=True, image="", mic=False):
+    """One final row as the car ListTemplate renders it (already within limits)."""
+    title = _short_text(title, CAR_PAGE_ROW_TITLE_MAX)
+    detail = _short_text(text, CAR_PAGE_ROW_TEXT_MAX)
+    if not title:
+        title = detail or "…"
+        detail = ""
+    row = {"title": title}
+    if detail:
+        row["text"] = detail
+    if action:
+        row["action"] = action
+    if element:
+        row["element"] = element
+    if option:
+        row["option"] = option
+    if not enabled:
+        row["enabled"] = False
+    if image:
+        row["image"] = image
+    if mic:
+        row["mic"] = True
+    return row
+
+
+def _car_page_text_rows(text):
+    """Split clean prose into rows of a 80-char title and optional 120-char text."""
+    remaining = _clean_text(text)
+    rows = []
+    while remaining:
+        title = _short_text(remaining, CAR_PAGE_ROW_TITLE_MAX)
+        if len(remaining) > CAR_PAGE_ROW_TITLE_MAX:
+            rest = remaining[CAR_PAGE_ROW_TITLE_MAX - 1:]
+            detail = _short_text(rest, CAR_PAGE_ROW_TEXT_MAX)
+            consumed = CAR_PAGE_ROW_TEXT_MAX - 1 if len(rest) > CAR_PAGE_ROW_TEXT_MAX else len(rest)
+            remaining = rest[consumed:].lstrip()
+        else:
+            detail = ""
+            remaining = ""
+        rows.append(_car_page_display_row(title, detail))
+    return rows
+
+
+def _car_page_input_label(block):
+    return _clean_text(block.get("label")) or _clean_text(block.get("id")) or "Field"
+
+
+def _car_page_input_value(block):
+    value = _clean_text(block.get("value"))
+    return value or _clean_text(block.get("placeholder"))
+
+
+def _car_page_input_rows(inputs, input_budget, phone_hint):
+    """Rows for the microphone/input area within [input_budget], plus optional summary."""
+    if not inputs:
+        return [], None
+    if len(inputs) == 1:
+        block = inputs[0]
+        label = _clean_text(block.get("label"))
+        value = _car_page_input_value(block)
+        detail = ": ".join(part for part in (label, value) if part)
+        row = _car_page_display_row(
+            CAR_PAGE_SPEAK_TITLE, detail, action="speak",
+            element=_clean_text(block.get("id")), mic=True,
+        )
+        return [row], None
+
+    def input_row(block):
+        return _car_page_display_row(
+            _car_page_input_label(block), _car_page_input_value(block),
+            action="input", element=_clean_text(block.get("id")),
+        )
+
+    if len(inputs) <= input_budget:
+        rows = [input_row(block) for block in inputs]
+        if rows:
+            rows[-1]["mic"] = True
+        return rows, None
+
+    if input_budget <= 1:
+        block = inputs[0]
+        detail = _car_page_input_value(block)
+        omitted = len(inputs) - 1
+        detail = " · ".join(part for part in (detail, f"{omitted} more fields") if part)
+        row = _car_page_display_row(
+            _car_page_input_label(block), detail, action="input",
+            element=_clean_text(block.get("id")), mic=True,
+        )
+        return [row], None
+
+    shown = max(1, input_budget - 1)
+    omitted = len(inputs) - shown
+    rows = [input_row(block) for block in inputs[:shown]]
+    if rows:
+        rows[-1]["mic"] = True
+    hint = _clean_text(phone_hint) or CAR_PAGE_PHONE_HINT
+    summary = _car_page_display_row(
+        CAR_PAGE_MORE_INPUTS_TITLE,
+        f"{omitted} more fields · {hint}",
+        action="input",
+        element=_clean_text(inputs[shown].get("id")),
+    )
+    return rows, summary
+
+
+def _car_page_rows(page):
+    """Final, host-safe display rows for a CarPage dict, within the ListTemplate budget."""
+    blocks = [block for block in (page.get("blocks") or []) if isinstance(block, dict)]
+    content_rows = []
+    text_run = []
+
+    def flush_text_run():
+        if not text_run:
+            return
+        combined = _clean_text(" ".join(text_run))
+        text_run.clear()
+        if combined:
+            content_rows.extend(_car_page_text_rows(combined))
+
+    for block in blocks:
+        kind = block.get("type")
+        if kind != "text":
+            flush_text_run()
+        if kind == "text":
+            text = _clean_text(block.get("text"))
+            if text:
+                text_run.append(text)
+        elif kind == "rows":
+            label = _clean_text(block.get("label"))
+            if label:
+                content_rows.append(_car_page_display_row(label))
+            for item in block.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                title = _clean_text(item.get("title"))
+                if title:
+                    content_rows.append(_car_page_display_row(title, item.get("text", "")))
+        elif kind == "radio":
+            options = [option for option in (block.get("options") or [])
+                       if isinstance(option, dict)]
+            if options:
+                for option in options:
+                    label = _clean_text(option.get("label")) or _clean_text(option.get("id"))
+                    parts = []
+                    option_text = _clean_text(option.get("text"))
+                    if option_text:
+                        parts.append(option_text)
+                    if option.get("selected"):
+                        parts.append("Selected")
+                    content_rows.append(_car_page_display_row(
+                        label, " · ".join(parts), action="select",
+                        element=_clean_text(block.get("id")),
+                        option=_clean_text(option.get("id")),
+                    ))
+            else:
+                label = _clean_text(block.get("label"))
+                if label:
+                    content_rows.append(_car_page_display_row(label))
+        elif kind == "buttons":
+            for button in block.get("items") or []:
+                if not isinstance(button, dict):
+                    continue
+                content_rows.append(_car_page_display_row(
+                    _clean_text(button.get("label")) or "Button",
+                    action="button",
+                    element=_clean_text(button.get("id")),
+                    enabled=button.get("enabled") is not False,
+                ))
+        elif kind == "image":
+            content_rows.append(_car_page_display_row(
+                _clean_text(block.get("alt")) or "Image",
+                image=_clean_text(block.get("url")),
+            ))
+    flush_text_run()
+
+    inputs = [block for block in blocks if block.get("type") == "input"]
+    fallback = _clean_text(page.get("fallback"))
+    phone_hint = _clean_text(page.get("phone_hint")) or CAR_PAGE_PHONE_HINT
+    budget = max(1, CAR_PAGE_MAX_ROWS - CAR_PAGE_CAR_RESERVE)
+    has_content = bool(content_rows) or bool(fallback)
+    if len(inputs) <= 1:
+        input_budget = len(inputs)
+    elif has_content:
+        input_budget = max(1, min(2, budget - 1))
+    else:
+        input_budget = budget
+    input_rows, input_summary = _car_page_input_rows(inputs, input_budget, phone_hint)
+    fixed = len(input_rows) + (1 if input_summary else 0)
+    available = max(0, budget - fixed)
+    hint_needed = bool(fallback) or len(content_rows) > available
+    content_limit = available - 1 if hint_needed and available >= 1 else available
+    rows = list(content_rows[:content_limit])
+    if hint_needed and available >= 1:
+        rows.append(_car_page_display_row(fallback or CAR_PAGE_MORE_TITLE, phone_hint))
+    if input_summary:
+        rows.append(input_summary)
+    rows.extend(input_rows)
+    return rows
 
 
 def _iter_nodes(node):
@@ -2372,13 +2604,15 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
 
     page_title = (_short_text(title, CAR_PAGE_TITLE_MAX)
                   or document_title or first_heading or "Lavish page")
-    return {
+    page = {
         "url": url,
         "title": page_title,
         "blocks": ordered_blocks,
         "fallback": fallback,
         "phone_hint": CAR_PAGE_PHONE_HINT,
     }
+    page["rows"] = _car_page_rows(page)
+    return page
 
 
 def _lavish_key(url: str) -> str:
@@ -2472,7 +2706,8 @@ def latest_page_url(sid: str, messages=None) -> str | None:
     return pages[-1]["url"] if pages else None
 
 
-def car_page_for_session(sid: str, url: str | None = None) -> dict:
+def car_page_for_session(sid: str, url: str | None = None,
+                         form: dict | None = None) -> dict:
     """Fetch and convert the session's Lavish page; raises LookupError when absent."""
     raw_url = url.strip() if isinstance(url, str) else ""
     if raw_url and not is_lavish_url(raw_url):
@@ -2484,7 +2719,11 @@ def car_page_for_session(sid: str, url: str | None = None) -> dict:
     stored = {page["url"]: page for page in get_pages(sid)}
     title = stored.get(raw_url, {}).get("title", "")
     html = fetch_lavish_html(raw_url)
-    return lavish_html_to_car_page(html, raw_url, title)
+    page = lavish_html_to_car_page(html, raw_url, title)
+    if form:
+        _car_page_apply_form(page, form)
+        page["rows"] = _car_page_rows(page)
+    return page
 
 
 def post_lavish_prompt(url: str, text: str, element: str = "",
@@ -2574,6 +2813,41 @@ def _car_page_selector(page: dict, element: str, action: str,
     return ""
 
 
+def _car_page_apply_form(page: dict, data: dict) -> None:
+    """Overlay the car's local input values and radio selections on a fresh page."""
+    inputs = data.get("inputs") if isinstance(data, dict) else None
+    radios = data.get("radios") if isinstance(data, dict) else None
+    if inputs is not None:
+        if not isinstance(inputs, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in inputs.items()):
+            raise ValueError("inputs must be an object of strings")
+    if radios is not None:
+        if not isinstance(radios, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in radios.items()):
+            raise ValueError("radios must be an object of strings")
+    for block in page.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        block_id = block.get("id")
+        if kind == "input" and inputs and block_id in inputs:
+            block["value"] = inputs[block_id]
+        elif kind == "radio" and radios and block_id in radios:
+            choice = radios[block_id]
+            options = [option for option in block.get("options") or []
+                       if isinstance(option, dict)]
+            if any(option.get("id") == choice for option in options):
+                for option in options:
+                    option["selected"] = option.get("id") == choice
+
+
+def _car_page_finish(updated: dict, prompt: str, label: str):
+    updated["rows"] = _car_page_rows(updated)
+    return updated, prompt, label
+
+
 def apply_car_page_interaction(page: dict, element: str, action: str,
                                value: str = "") -> tuple[dict, str, str]:
     """Validate one car interaction against the model and return (page, prompt, label)."""
@@ -2601,13 +2875,13 @@ def apply_car_page_interaction(page: dict, element: str, action: str,
             label = _with_context(
                 block_context, _clean_text(block.get("label") or element))
             choice = _clean_text(option.get("label") or option.get("id") or value)
-            return updated, f"Lavish page: {label} = {choice}", label
+            return _car_page_finish(updated, f"Lavish page: {label} = {choice}", label)
         if kind == "input" and block.get("id") == element:
             block["value"] = value
             label = _with_context(
                 block_context, _clean_text(block.get("label") or element))
             prompt = f"Lavish page: {label} = {value.strip()}"
-            return updated, prompt, label
+            return _car_page_finish(updated, prompt, label)
         if kind == "buttons":
             button = next((item for item in block.get("items") or []
                            if item.get("id") == element), None)
@@ -2621,14 +2895,14 @@ def apply_car_page_interaction(page: dict, element: str, action: str,
                     prompt = f"Lavish page: {context}: pressed {base_label}"
                 else:
                     prompt = f"Lavish page: pressed {base_label}"
-                return updated, prompt, label
+                return _car_page_finish(updated, prompt, label)
         if kind == "rows":
             row = next((item for item in block.get("items") or []
                         if item.get("id") == element), None)
             if row is not None:
                 label = _with_context(
                     block_context, _clean_text(row.get("title") or element))
-                return updated, f"Lavish page: selected {label}", label
+                return _car_page_finish(updated, f"Lavish page: selected {label}", label)
     raise ValueError("unknown element")
 
 
@@ -2655,6 +2929,7 @@ def interact_with_car_page(sid: str, data: dict) -> dict:
     title = stored.get(raw_url, {}).get("title", "")
     html = fetch_lavish_html(raw_url)
     page = lavish_html_to_car_page(html, raw_url, title)
+    _car_page_apply_form(page, data)
     updated, prompt, label = apply_car_page_interaction(page, element, action, value)
     selector = _car_page_selector(updated, _clean_text(element),
                                   _clean_text(action).lower(), value)
@@ -3040,6 +3315,212 @@ def start_turn_monitor(sid: str, turn: dict,
     thread.start()
 
 
+# ---------------------------------------------------------------- audio
+
+_GO_KEY: str | None = None
+
+
+def go_api_key() -> str:
+    """OpenCode Go key: the environment first, then the opencode auth store."""
+    global _GO_KEY
+    key = os.environ.get(GO_KEY_ENV, "").strip()
+    if key:
+        return key
+    if _GO_KEY:
+        return _GO_KEY
+    # Only a non-empty key is cached: after a transient store error, or when the
+    # owner stores the key later, the next voice message retries the store.
+    try:
+        # shortcut: opencode keeps its logins in the SQLite credential table;
+        # upgrade this read if that schema ever changes.
+        with contextlib.closing(sqlite3.connect(
+                f"file:{GO_AUTH_DB}?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "select value from credential "
+                "where integration_id = 'opencode-go' and active = 1"
+            ).fetchone()
+        stored = json.loads(row[0]) if row else None
+        if isinstance(stored, dict):
+            _GO_KEY = str(stored.get("key") or "").strip() or None
+    except (sqlite3.Error, OSError, ValueError):
+        _GO_KEY = None
+    return _GO_KEY or ""
+
+
+def pcm_to_wav(pcm: bytes, rate: int = AUDIO_RATE) -> bytes:
+    """Wrap mono s16le PCM in a WAV container with the stdlib wave module."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def pcm_chunks(pcm: bytes) -> list[bytes]:
+    """Split PCM into AUDIO_CHUNK_SECONDS pieces, one Go request each."""
+    # shortcut: a fixed boundary can cut a word; upgrade to silence detection
+    # if long dictations show it.
+    step = AUDIO_RATE * 2 * AUDIO_CHUNK_SECONDS
+    return [pcm[start:start + step] for start in range(0, len(pcm), step)]
+
+
+# What the bridge can read: WAV or raw 16 kHz mono s16le PCM.
+_AUDIO_TYPES = {
+    "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
+    "audio/l16": "pcm", "audio/pcm": "pcm", "application/octet-stream": "pcm",
+}
+_AUDIO_SUFFIXES = ((".wav", "wav"), (".pcm", "pcm"), (".raw", "pcm"), (".l16", "pcm"))
+
+
+def _audio_kind(content_type: str, filename: str = "") -> str | None:
+    """wav or pcm for an accepted upload, None for a non-audio part.
+
+    Raises ValueError for an audio part in a format the bridge cannot read
+    (for example MP3): wrapping it as PCM would send noise to the model.
+    """
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    name = (filename or "").lower()
+    for suffix, kind in _AUDIO_SUFFIXES:
+        if name.endswith(suffix):
+            return kind
+    if ctype in _AUDIO_TYPES:
+        return _AUDIO_TYPES[ctype]
+    if ctype.startswith("audio/"):
+        raise ValueError(
+            f"unsupported audio type {ctype}: send audio/l16, audio/wav "
+            "or multipart/form-data")
+    return None
+
+
+def _audio_payload(body: bytes, content_type: str) -> tuple[str, bytes]:
+    """(kind, bytes) of a raw PCM or WAV upload; multipart is unwrapped."""
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if ctype == "multipart/form-data":
+        message = BytesParser().parsebytes(
+            b"Content-Type: " + content_type.encode("utf-8", "replace")
+            + b"\r\n\r\n" + body)
+        for part in message.walk():
+            kind = _audio_kind(part.get_content_type(), part.get_filename() or "")
+            if kind is None:
+                continue
+            payload = part.get_payload(decode=True)
+            if payload:
+                return kind, payload
+        raise ValueError("multipart body has no audio part")
+    kind = _audio_kind(ctype)
+    if kind is not None:
+        return kind, body
+    raise ValueError(
+        f"unsupported audio type {ctype or '(none)'}: send audio/l16, audio/wav "
+        "or multipart/form-data")
+
+
+def audio_pcm(body: bytes, content_type: str) -> bytes:
+    """16 kHz mono s16le PCM from a raw or WAV upload."""
+    kind, payload = _audio_payload(body, content_type)
+    if kind == "pcm":
+        if len(payload) % 2:
+            raise ValueError("PCM must be signed 16-bit samples")
+        return payload
+    try:
+        with wave.open(io.BytesIO(payload), "rb") as wav:
+            params = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
+            if params != (1, 2, AUDIO_RATE):
+                raise ValueError(
+                    f"WAV must be {AUDIO_RATE} Hz mono 16-bit, got "
+                    f"{params[2]} Hz, {params[0]} channels, {8 * params[1]}-bit")
+            return wav.readframes(wav.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"invalid WAV: {exc}") from exc
+
+
+# Models sometimes prefix the answer with a label even when the instruction
+# says to return only the text; the label is not part of what the user said.
+_TRANSCRIPT_LABEL = re.compile(
+    r"^(?:transkript|transcript|transcription)\s*:\s*", re.IGNORECASE)
+
+
+def clean_transcript(text: str) -> str:
+    """Model answer without a leading 'Transkript:' label and outer blanks."""
+    return _TRANSCRIPT_LABEL.sub("", text.strip()).strip()
+
+
+def go_transcribe(wav: bytes, key: str, session: str) -> tuple[int, str]:
+    """One transcription request; returns (status, transcript or error)."""
+    body = {
+        "model": AUDIO_MODEL,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": AUDIO_INSTRUCTION},
+                {"type": "input_audio", "input_audio": {
+                    "data": base64.b64encode(wav).decode("ascii"),
+                    "format": "wav",
+                }},
+            ],
+        }],
+    }
+    request = urllib.request.Request(
+        GO_INFERENCE_URL,
+        data=json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+            # Go rejects requests without a stable session header.
+            "x-opencode-session": session,
+            "User-Agent": "agent-everywhere/0.1",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=AUDIO_TIMEOUT) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace").strip()
+        return 502, f"OpenCode Go HTTP {exc.code}: {detail[:300] or exc.reason}"
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError):
+            return 504, f"OpenCode Go timed out after {AUDIO_TIMEOUT} s"
+        return 502, f"OpenCode Go unreachable: {reason}"
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return 502, "OpenCode Go returned no JSON"
+    message = {}
+    if isinstance(data, dict):
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message") or {}
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text") or "" for part in content
+            if isinstance(part, dict) and part.get("type") in ("text", "output_text"))
+    text = clean_transcript(content) if isinstance(content, str) else ""
+    if not text:
+        error = data.get("error") if isinstance(data, dict) else None
+        return 502, f"OpenCode Go returned no transcript: {_error_text(error, 'empty answer')}"
+    return 200, text
+
+
+def transcribe_pcm(pcm: bytes, session: str) -> tuple[int, str]:
+    """Transcript of 16 kHz mono PCM through OpenCode Go, chunk by chunk."""
+    key = go_api_key()
+    if not key:
+        return 503, (f"OpenCode Go key missing: set {GO_KEY_ENV} or store it "
+                     "with `opencode auth`")
+    texts = []
+    for chunk in pcm_chunks(pcm):
+        status, text = go_transcribe(pcm_to_wav(chunk), key, session)
+        if status != 200:
+            return status, text
+        texts.append(text)
+    return 200, " ".join(texts).strip()
+
+
 # ---------------------------------------------------------------- HTTP
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
@@ -3167,13 +3648,17 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_turn(
             current if current and current.get("id") == turn["id"] else turn)
 
-    def _read(self) -> dict:
+    def _content_length(self) -> int:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise ValueError("invalid Content-Length")
         if length < 0:
             raise ValueError("invalid Content-Length")
+        return length
+
+    def _read(self) -> dict:
+        length = self._content_length()
         if not length:
             return {}
         try:
@@ -3183,6 +3668,146 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             raise ValueError("body must be a JSON object")
         return data
+
+    def _discard(self, length: int) -> None:
+        """Consume a declared body in bounded chunks so the client can finish writing."""
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 64 * 1024))
+            if not chunk:
+                return
+            remaining -= len(chunk)
+
+    def _read_body(self, limit: int) -> bytes:
+        length = self._content_length()
+        if length > limit:
+            # Drain the body before answering; closing the connection while the
+            # client still writes turns the 413 into a broken pipe on its side.
+            self._discard(length)
+            raise OverflowError(f"body larger than {limit} bytes")
+        return self.rfile.read(length) if length else b""
+
+    def _begin_turn(self, sid: str):
+        """Take the session turn lock or send 409; None when the turn is refused."""
+        turn_lock = _session_lock(sid, "turn")
+        if not turn_lock.acquire(blocking=False):
+            self._send(409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+            return None
+        pending = get_turn(sid)
+        if pending and pending.get("state") == "pending":
+            turn_lock.release()
+            self._send(409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+            return None
+        return turn_lock
+
+    def _post_audio(self, sid: str) -> None:
+        try:
+            body = self._read_body(AUDIO_MAX_BYTES)
+        except OverflowError as exc:
+            return self._send(413, {"error": str(exc)})
+        except ValueError as exc:
+            return self._send(400, {"error": str(exc)})
+        running = get_turn(sid)
+        pending_turn = bool(running and running.get("state") == "pending")
+        turn_lock = None
+        if not pending_turn:
+            turn_lock = self._begin_turn(sid)
+            if turn_lock is None:
+                return
+        try:
+            try:
+                pcm = audio_pcm(body, self.headers.get("Content-Type") or "")
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            if not pcm:
+                return self._send(400, {"error": "audio body is empty"})
+            status, transcript = transcribe_pcm(pcm, sid)
+            if status != 200:
+                return self._send(status, {
+                    "accepted": False,
+                    "error": f"transcription failed: {transcript}",
+                })
+            # A voice message steers into a running turn like a typed prompt.
+            return (self._deliver_prompt(sid, transcript) if pending_turn
+                    else self._say_locked(sid, transcript))
+        finally:
+            if turn_lock is not None:
+                turn_lock.release()
+
+    def _post_say(self, sid: str, text: str) -> None:
+        return self._deliver_prompt(sid, text)
+
+    def _deliver_prompt(self, sid: str, text: str) -> None:
+        """Post a prompt; a running turn steers instead of blocking the composer."""
+        page_scope = SESSION_PAGES.scope(sid)
+        card = context_card(sid)
+        prompt = f"{card}\n\n{text}" if card else text
+        turn_lock = _session_lock(sid, "turn")
+        if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
+            return self._send(409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+        running = get_turn(sid)
+        running_pending = running if (running and running.get("state") == "pending") else None
+        if running_pending:
+            # Steer into the running turn without holding the lock across the
+            # opencode call, so several prompts can be in flight at once.
+            turn_lock.release()
+            status, response = send_sentence(sid, prompt)
+            if status not in (200, 201):
+                return self._send(status, {
+                    "accepted": False,
+                    "error": _error_text(response, "prompt failed"),
+                })
+            current = get_turn(sid)
+            if current and current.get("id") == running_pending["id"] \
+                    and current.get("state") == "pending":
+                _history_cache_invalidate(sid)
+                return self._send_steered_turn(current, response, prompt, page_scope)
+            # Turn ended while the prompt was in flight: create a turn for it.
+            if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
+                current = get_turn(sid)
+                if current and current.get("state") == "pending":
+                    _history_cache_invalidate(sid)
+                    return self._send_steered_turn(
+                        current, response, prompt, page_scope)
+                # Prompt already accepted by opencode: never 409 the client, that
+                # would make it retry and submit the same prompt again.
+                turn_lock.acquire()
+            try:
+                current = get_turn(sid)
+                if current and current.get("state") == "pending":
+                    _history_cache_invalidate(sid)
+                    return self._send_steered_turn(
+                        current, response, prompt, page_scope)
+                return self._start_turn(sid, response, prompt, page_scope)
+            finally:
+                turn_lock.release()
+        # No pending turn: hold lock across send+create to avoid double-create.
+        try:
+            return self._say_locked(sid, text)
+        finally:
+            turn_lock.release()
+
+    def _say_locked(self, sid: str, text: str) -> None:
+        """Post a sentence as a turn; the caller holds the session turn lock."""
+        page_scope = SESSION_PAGES.scope(sid)
+        card = context_card(sid)
+        prompt = f"{card}\n\n{text}" if card else text
+        status, response = send_sentence(sid, prompt)
+        if status not in (200, 201):
+            return self._send(status, {
+                "accepted": False,
+                "error": _error_text(response, "prompt failed"),
+            })
+        return self._start_turn(sid, response, prompt, page_scope)
 
     def log_message(self, fmt, *args):  # stay quiet
         sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
@@ -3309,6 +3934,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "audio":
+            return self._post_audio(parts[1])
         try:
             data = self._read()
         except ValueError as exc:
@@ -3334,63 +3961,7 @@ class Handler(BaseHTTPRequestHandler):
             sid, text = parts[1], (data.get("text") or "").strip()
             if not text:
                 return self._send(400, {"error": "text missing"})
-            turn_lock = _session_lock(sid, "turn")
-            if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
-                return self._send(409, {
-                    "accepted": False,
-                    "error": "a turn is already running in this session",
-                })
-            page_scope = SESSION_PAGES.scope(sid)
-            running = get_turn(sid)
-            card = context_card(sid)
-            prompt = f"{card}\n\n{text}" if card else text
-            running_pending = running if (running and running.get("state") == "pending") else None
-            if running_pending:
-                # Steer into the running turn without holding the lock across the
-                # opencode call, so several prompts can be in flight at once.
-                turn_lock.release()
-                status, response = send_sentence(sid, prompt)
-                if status not in (200, 201):
-                    return self._send(status, {
-                        "accepted": False,
-                        "error": _error_text(response, "prompt failed"),
-                    })
-                current = get_turn(sid)
-                if current and current.get("id") == running_pending["id"] \
-                        and current.get("state") == "pending":
-                    _history_cache_invalidate(sid)
-                    return self._send_steered_turn(
-                        current, response, prompt, page_scope)
-                # Turn ended while the prompt was in flight: create a turn for it.
-                if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
-                    current = get_turn(sid)
-                    if current and current.get("state") == "pending":
-                        _history_cache_invalidate(sid)
-                        return self._send_steered_turn(
-                            current, response, prompt, page_scope)
-                    # Prompt already accepted by opencode: never 409 the client, that
-                    # would make it retry and submit the same prompt again.
-                    turn_lock.acquire()
-                try:
-                    current = get_turn(sid)
-                    if current and current.get("state") == "pending":
-                        _history_cache_invalidate(sid)
-                        return self._send_steered_turn(
-                            current, response, prompt, page_scope)
-                    return self._start_turn(sid, response, prompt, page_scope)
-                finally:
-                    turn_lock.release()
-            # No pending turn: hold lock across send+create to avoid double-create.
-            try:
-                status, response = send_sentence(sid, prompt)
-                if status not in (200, 201):
-                    return self._send(status, {
-                        "accepted": False,
-                        "error": _error_text(response, "prompt failed"),
-                    })
-                return self._start_turn(sid, response, prompt, page_scope)
-            finally:
-                turn_lock.release()
+            return self._post_say(sid, text)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
             return self._send(200, set_channel(parts[1], data))
@@ -3403,6 +3974,21 @@ class Handler(BaseHTTPRequestHandler):
                 and parts[3] in ("interaction", "interact"):
             try:
                 page = interact_with_car_page(parts[1], data)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._send(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                return self._send(502, {"error": str(exc)})
+            return self._send(200, page)
+
+        if len(parts) == 3 and parts[0] == "sessions" \
+                and parts[2] in ("car-page", "carpage", "car_page"):
+            url = data.get("url")
+            if url is not None and not isinstance(url, str):
+                return self._send(400, {"error": "url must be a string"})
+            try:
+                page = car_page_for_session(parts[1], url, data)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             except LookupError as exc:

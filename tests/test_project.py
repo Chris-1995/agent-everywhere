@@ -1,4 +1,5 @@
 import contextlib
+import base64
 import gzip
 import importlib.util
 import io
@@ -7,6 +8,7 @@ import os
 import re
 import shlex
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ import unittest
 import unittest.mock
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -500,6 +503,133 @@ class CarPageHtmlTest(unittest.TestCase):
         self.assertIn("more list items", page["fallback"])
         self.assertEqual(page["phone_hint"], "Full page on the phone")
 
+    def test_delivers_host_safe_truncated_rows_with_more_on_the_phone(self):
+        paragraphs = "".join(
+            f"<p>{('W' * 200)} {index}</p>" for index in range(10)
+        )
+        page = self.bridge.lavish_html_to_car_page(paragraphs)
+        rows = page["rows"]
+
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+        for row in rows:
+            self.assertLessEqual(len(row["title"]), self.bridge.CAR_PAGE_ROW_TITLE_MAX)
+            self.assertLessEqual(
+                len(row.get("text", "")), self.bridge.CAR_PAGE_ROW_TEXT_MAX
+            )
+        self.assertEqual(rows[-1]["title"], "More on the phone")
+        self.assertEqual(rows[-1]["text"], "Full page on the phone")
+
+    def test_single_input_emits_truncated_speak_row_within_the_budget(self):
+        html = ("<p>Intro</p><label>Notiz <textarea name='note'>"
+                + "x" * 300 + "</textarea></label>")
+        page = self.bridge.lavish_html_to_car_page(html)
+        rows = page["rows"]
+
+        speak = next(row for row in rows if row.get("action") == "speak")
+        self.assertEqual(speak["title"], "Speak answer")
+        self.assertEqual(speak["element"], "note")
+        self.assertTrue(speak.get("mic"))
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+
+    def test_many_inputs_emit_microphone_rows_and_more_fields_summary(self):
+        fields = "".join(
+            f"<label>Field {index}<input name='f{index}' value='v{index}'></label>"
+            for index in range(7)
+        )
+        page = self.bridge.lavish_html_to_car_page(f"<form>{fields}</form>")
+        rows = page["rows"]
+
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+        summary = next(row for row in rows if row["title"] == "More fields on the phone")
+        self.assertIn("more fields", summary["text"])
+        self.assertIn("Full page on the phone", summary["text"])
+        input_rows = [row for row in rows if row.get("action") == "input"]
+        self.assertGreaterEqual(len(input_rows), 1)
+        self.assertTrue(rows[-1].get("mic"))
+        for row in rows:
+            self.assertLessEqual(len(row["title"]), self.bridge.CAR_PAGE_ROW_TITLE_MAX)
+            self.assertLessEqual(
+                len(row.get("text", "")), self.bridge.CAR_PAGE_ROW_TEXT_MAX
+            )
+
+    def test_unsupported_blocks_keep_fallback_row_and_phone_hint(self):
+        html = "<p>Intro</p><table><tr><td>x</td></tr></table>"
+        page = self.bridge.lavish_html_to_car_page(html)
+        rows = page["rows"]
+
+        self.assertEqual(rows[-1]["title"], "Not shown here: table.")
+        self.assertEqual(rows[-1]["text"], "Full page on the phone")
+        self.assertLessEqual(
+            len(rows),
+            self.bridge.CAR_PAGE_MAX_ROWS - self.bridge.CAR_PAGE_CAR_RESERVE,
+        )
+
+    def test_interaction_recomputes_the_delivered_rows(self):
+        radio_html = """<form><fieldset><legend>Plan</legend>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            </fieldset></form>"""
+        page = self.bridge.lavish_html_to_car_page(radio_html)
+        updated, _, _ = self.bridge.apply_car_page_interaction(
+            page, "plan", "select", "b")
+        row_b = next(row for row in updated["rows"] if row.get("option") == "b")
+        self.assertIn("Selected", row_b["text"])
+
+        input_html = """<label>Note <textarea name="note">hi</textarea></label>"""
+        page = self.bridge.lavish_html_to_car_page(input_html)
+        updated, _, _ = self.bridge.apply_car_page_interaction(
+            page, "note", "input", "new text")
+        speak = next(row for row in updated["rows"] if row.get("action") == "speak")
+        self.assertIn("new text", speak["text"])
+
+    def test_form_overlay_recomputes_rows_with_bridge_truncation(self):
+        html = """<form>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            <label>Note <textarea name="note">old</textarea></label></form>"""
+        page = self.bridge.lavish_html_to_car_page(html)
+        long_value = "n" * 300
+        self.bridge._car_page_apply_form(page, {
+            "inputs": {"note": long_value},
+            "radios": {"plan": "b"},
+        })
+        page["rows"] = self.bridge._car_page_rows(page)
+
+        note = next(block for block in page["blocks"]
+                    if block["type"] == "input" and block["id"] == "note")
+        radio = next(block for block in page["blocks"]
+                     if block["type"] == "radio" and block["id"] == "plan")
+        self.assertEqual(note["value"], long_value)
+        self.assertEqual(
+            [option["id"] for option in radio["options"] if option["selected"]],
+            ["b"],
+        )
+        speak = next(row for row in page["rows"] if row.get("action") == "speak")
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
+        selected = next(row for row in page["rows"] if row.get("option") == "b")
+        self.assertIn("Selected", selected["text"])
+        unselected = next(row for row in page["rows"] if row.get("option") == "a")
+        self.assertNotIn("Selected", unselected.get("text", ""))
+
+    def test_car_reserved_rows_cover_status_and_error_rows(self):
+        self.assertEqual(self.bridge.CAR_PAGE_MAX_ROWS, 6)
+        self.assertGreaterEqual(
+            self.bridge.CAR_PAGE_CAR_RESERVE,
+            self.bridge.CAR_PAGE_STATUS_RESERVE + self.bridge.CAR_PAGE_ERROR_RESERVE,
+        )
+
     def test_fetch_reads_local_lavish_state_file(self):
         artefact = Path(self.tmp.name) / "page.html"
         artefact.write_text("<h1>Local page</h1>", encoding="utf-8")
@@ -717,6 +847,202 @@ class CarPageHtmlTest(unittest.TestCase):
                     self.bridge.fetch_lavish_html(url)
 
 
+class AudioHelpersTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+    def test_pcm_to_wav_wraps_the_frames(self):
+        pcm = b"\x01\x00\x02\x00"
+        with wave.open(io.BytesIO(self.bridge.pcm_to_wav(pcm)), "rb") as wav:
+            self.assertEqual(
+                (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()),
+                (1, 2, 16000))
+            self.assertEqual(wav.readframes(wav.getnframes()), pcm)
+
+    def test_pcm_chunks_split_at_the_configured_seconds(self):
+        with unittest.mock.patch.object(self.bridge, "AUDIO_CHUNK_SECONDS", 1):
+            chunks = self.bridge.pcm_chunks(b"\x00\x00" * 40000)
+        self.assertEqual([len(chunk) for chunk in chunks], [32000, 32000, 16000])
+
+    def test_audio_pcm_reads_wav_and_rejects_other_formats(self):
+        pcm = b"\x00\x00" * 100
+        self.assertEqual(
+            self.bridge.audio_pcm(self.bridge.pcm_to_wav(pcm), "audio/wav"), pcm)
+
+        stereo = io.BytesIO()
+        with wave.open(stereo, "wb") as wav:
+            wav.setnchannels(2)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(pcm)
+        with self.assertRaises(ValueError):
+            self.bridge.audio_pcm(stereo.getvalue(), "audio/wav")
+        with self.assertRaises(ValueError):
+            self.bridge.audio_pcm(b"\x00", "audio/l16")
+        with self.assertRaises(ValueError):
+            self.bridge.audio_pcm(b"\x00\x00", "audio/mpeg")
+
+    def test_go_transcribe_reads_content_parts(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return json.dumps({"choices": [{"message": {"content": [
+                    {"type": "text", "text": "Hallo "},
+                    {"type": "text", "text": "Welt"},
+                ]}}]}).encode()
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", return_value=Response()):
+            status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
+        self.assertEqual((status, text), (200, "Hallo Welt"))
+
+    def test_go_transcribe_strips_a_transcript_label(self):
+        # The model sometimes answers "Transkript: ..." despite the instruction;
+        # the label must not become part of the user's message.
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return json.dumps(
+                    {"choices": [{"message": {"content": "Transkript: Hallo Welt"}}]}).encode()
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", return_value=Response()):
+            status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
+        self.assertEqual((status, text), (200, "Hallo Welt"))
+        self.assertEqual(
+            self.bridge.clean_transcript("Das Transkript: bleibt"),
+            "Das Transkript: bleibt")
+        self.assertEqual(
+            self.bridge.clean_transcript("  TRANSCRIPTION:  Hallo  "), "Hallo")
+
+    def test_go_transcribe_sends_audio_with_session_header(self):
+        calls = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, *args):
+                return json.dumps(
+                    {"choices": [{"message": {"content": "Hallo Welt"}}]}).encode()
+
+        def fake_urlopen(request, timeout=0):
+            calls.append(request)
+            return Response()
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            status, text = self.bridge.go_transcribe(b"RIFF", "sk-test", "ses_x")
+
+        self.assertEqual((status, text), (200, "Hallo Welt"))
+        request = calls[0]
+        self.assertEqual(request.full_url, self.bridge.GO_INFERENCE_URL)
+        self.assertEqual(request.get_header("Authorization"), "Bearer sk-test")
+        self.assertEqual(request.get_header("X-opencode-session"), "ses_x")
+        sent = json.loads(request.data.decode())
+        self.assertEqual(sent["model"], self.bridge.AUDIO_MODEL)
+        self.assertIn("Transkribiere", sent["messages"][0]["content"][0]["text"])
+        audio = sent["messages"][0]["content"][1]["input_audio"]
+        self.assertEqual(audio, {"data": base64.b64encode(b"RIFF").decode(),
+                                 "format": "wav"})
+
+    def test_go_transcribe_reports_http_error(self):
+        def fake_urlopen(request, timeout=0):
+            raise urllib.error.HTTPError(
+                request.full_url, 429, "slow down", {},
+                io.BytesIO(b'{"error":"rate limited"}'))
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
+        self.assertEqual(status, 502)
+        self.assertIn("HTTP 429", text)
+        self.assertIn("rate limited", text)
+
+    def test_go_transcribe_reports_timeout(self):
+        def fake_urlopen(request, timeout=0):
+            raise TimeoutError("timed out")
+
+        with unittest.mock.patch.object(
+                self.bridge.urllib.request, "urlopen", side_effect=fake_urlopen):
+            status, text = self.bridge.go_transcribe(b"wav", "key", "ses_x")
+        self.assertEqual(status, 504)
+        self.assertIn("timed out", text)
+
+    def test_transcribe_pcm_sends_one_request_per_chunk(self):
+        sent = []
+
+        def fake(wav, key, session):
+            sent.append(session)
+            return 200, f"teil{len(sent)}"
+
+        with unittest.mock.patch.dict(
+                os.environ, {"OPENCODE_GO_API_KEY": "key"}), \
+                unittest.mock.patch.object(self.bridge, "AUDIO_CHUNK_SECONDS", 1), \
+                unittest.mock.patch.object(
+                    self.bridge, "go_transcribe", side_effect=fake):
+            status, text = self.bridge.transcribe_pcm(b"\x00\x00" * 40000, "ses_x")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(sent, ["ses_x", "ses_x", "ses_x"])
+        self.assertEqual(text, "teil1 teil2 teil3")
+
+    def test_go_api_key_reads_the_auth_store(self):
+        db = Path(self.tmp.name) / "auth.db"
+        con = sqlite3.connect(db)
+        try:
+            con.execute(
+                "create table credential (integration_id text, value text, active integer)")
+            con.execute(
+                "insert into credential values ('opencode-go', ?, 1)",
+                (json.dumps({"type": "api", "key": "stored-key"}),))
+            con.commit()
+        finally:
+            con.close()
+        env = {k: v for k, v in os.environ.items() if k != "OPENCODE_GO_API_KEY"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(self.bridge, "GO_AUTH_DB", db), \
+                unittest.mock.patch.object(self.bridge, "_GO_KEY", None):
+            self.assertEqual(self.bridge.go_api_key(), "stored-key")
+
+    def test_go_api_key_retries_after_a_missing_store(self):
+        db = Path(self.tmp.name) / "auth.db"
+        env = {k: v for k, v in os.environ.items() if k != "OPENCODE_GO_API_KEY"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(self.bridge, "GO_AUTH_DB", db), \
+                unittest.mock.patch.object(self.bridge, "_GO_KEY", None):
+            self.assertEqual(self.bridge.go_api_key(), "")
+            con = sqlite3.connect(db)
+            try:
+                con.execute(
+                    "create table credential "
+                    "(integration_id text, value text, active integer)")
+                con.execute(
+                    "insert into credential values ('opencode-go', ?, 1)",
+                    (json.dumps({"type": "api", "key": "later-key"}),))
+                con.commit()
+            finally:
+                con.close()
+            self.assertEqual(self.bridge.go_api_key(), "later-key")
+
 HISTORY_WINDOW_FIXTURE = ROOT / "tests" / "fixtures" / "history_window.json"
 
 
@@ -817,6 +1143,42 @@ class BridgeHttpTest(unittest.TestCase):
                 return res.status, json.loads(res.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def _post_raw(self, path: str, body: bytes, content_type: str):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=body,
+            headers={"Content-Type": content_type},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def _turn_run(self, answer: str = "Hi"):
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                user = {
+                    "id": "msg_u", "type": "user", "time": {"created": 1000},
+                    "payload": {"text": json.loads(cmd[-1])["text"]},
+                }
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_u", "type": "user", "payload": {"text": "voice"},
+                 "time": {"created": 1000}},
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": answer}]},
+                {"id": "msg_idle", "type": "idle", "outcome": "succeeded",
+                 "time": {"created": 2001}},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        return run
 
     def test_say_waits_and_returns_answer(self):
         self.bridge.set_channel("ses_x", {"channel": "car"})
@@ -2382,6 +2744,46 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertIn("new text", sent.args[1])
         self.assertEqual(sent.args[2], "note")
 
+        form_html = """<form>
+            <label><input type="radio" name="plan" value="a" checked>A</label>
+            <label><input type="radio" name="plan" value="b">B</label>
+            <label>Note <textarea name="note">old</textarea></label></form>"""
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=form_html), \
+                unittest.mock.patch.object(
+                    self.bridge, "post_lavish_prompt", return_value={}):
+            code, interacted = self._post_json(
+                "/sessions/ses_x/page/interaction",
+                {"element": "plan", "action": "select", "value": "b",
+                 "inputs": {"note": "previous answer"}},
+            )
+        self.assertEqual(code, 200)
+        note = next(b for b in interacted["blocks"] if b.get("id") == "note")
+        self.assertEqual(note["value"], "previous answer")
+        radio = next(b for b in interacted["blocks"] if b.get("type") == "radio")
+        self.assertEqual(
+            [o["id"] for o in radio["options"] if o["selected"]], ["b"])
+        speak = next(r for r in interacted["rows"] if r.get("action") == "speak")
+        self.assertIn("previous answer", speak["text"])
+        option_b = next(r for r in interacted["rows"] if r.get("option") == "b")
+        self.assertIn("Selected", option_b["text"])
+
+        with unittest.mock.patch.object(
+                self.bridge, "fetch_lavish_html", return_value=form_html):
+            code, refreshed = self._post_json(
+                "/sessions/ses_x/car-page",
+                {"inputs": {"note": "x" * 300}, "radios": {"plan": "b"}},
+            )
+        self.assertEqual(code, 200)
+        note = next(b for b in refreshed["blocks"] if b.get("id") == "note")
+        self.assertEqual(note["value"], "x" * 300)
+        radio = next(b for b in refreshed["blocks"] if b.get("type") == "radio")
+        self.assertEqual(
+            [o["id"] for o in radio["options"] if o["selected"]], ["b"])
+        speak = next(r for r in refreshed["rows"] if r.get("action") == "speak")
+        self.assertLessEqual(len(speak["text"]), self.bridge.CAR_PAGE_ROW_TEXT_MAX)
+        self.assertTrue(speak["text"].endswith("…"))
+
         with unittest.mock.patch.object(
                 self.bridge, "fetch_lavish_html", return_value=html):
             code, error = self._post_json(
@@ -3835,6 +4237,177 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(self.bridge.get_pages(sid), [])
         self.assertFalse((Path(self.tmp.name) / "pages" / "ses_x.json").exists())
 
+    def test_audio_route_transcribes_pcm_and_starts_turn(self):
+        pcm = b"\x01\x00" * 16000
+        seen, prompts = [], []
+        turn_run = self._turn_run()
+
+        def run(cmd, **kwargs):
+            if cmd[3].endswith("/prompt"):
+                prompts.append(json.loads(cmd[-1])["text"])
+            return turn_run(cmd, **kwargs)
+
+        def transcribe(data, session):
+            seen.append((data, session))
+            return 200, "Hallo Welt"
+
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm", side_effect=transcribe), \
+                unittest.mock.patch.object(
+                    self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post_raw("/sessions/ses_x/audio", pcm, "audio/l16")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body["answer"], "Hi")
+        self.assertEqual(body["user"]["text"], "Hallo Welt")
+        self.assertEqual(seen, [(pcm, "ses_x")])
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("Hallo Welt", prompts[0])
+        self.assertNotIn(base64.b64encode(pcm).decode(), prompts[0])
+        self.assertNotIn(pcm.decode("latin-1"), prompts[0])
+
+    def test_audio_route_accepts_multipart_wav(self):
+        pcm = b"\x02\x00" * 800
+        wav = self.bridge.pcm_to_wav(pcm)
+        boundary = "ae-boundary"
+        body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="voice.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode() + wav + f"\r\n--{boundary}--\r\n".encode()
+        seen = []
+
+        def transcribe(data, session):
+            seen.append(data)
+            return 200, "Hallo Welt"
+
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm", side_effect=transcribe), \
+                unittest.mock.patch.object(
+                    self.bridge.subprocess, "run", side_effect=self._turn_run()):
+            code, _ = self._post_raw(
+                "/sessions/ses_x/audio", body,
+                f"multipart/form-data; boundary={boundary}")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(seen, [pcm])
+
+    def test_audio_route_rejects_multipart_mp3(self):
+        # An MP3 part must be refused, not wrapped as PCM: the model would
+        # transcribe noise and start a turn with hallucinated text.
+        boundary = "ae-boundary"
+        body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="voice.mp3"\r\n'
+            "Content-Type: audio/mpeg\r\n\r\n"
+        ).encode() + b"ID3-not-pcm" + f"\r\n--{boundary}--\r\n".encode()
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm") as transcribe:
+            code, reply = self._post_raw(
+                "/sessions/ses_x/audio", body,
+                f"multipart/form-data; boundary={boundary}")
+
+        self.assertEqual(code, 400)
+        self.assertIn("unsupported audio type", reply["error"])
+        transcribe.assert_not_called()
+
+    def test_audio_route_rejects_oversize_body(self):
+        # 16 MB is past the socket buffers on both sides, so the client cannot
+        # finish writing before it reads the answer: a 413 proves the handler
+        # drained the body instead of closing the connection under it.
+        with unittest.mock.patch.object(self.bridge, "AUDIO_MAX_BYTES", 64 * 1024):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00" * (16 * 1024 * 1024), "audio/l16")
+        self.assertEqual(code, 413)
+        self.assertIn("larger than", body["error"])
+
+    def test_audio_route_rejects_unsupported_type(self):
+        code, body = self._post_raw(
+            "/sessions/ses_x/audio", b"\x00\x00", "audio/mpeg")
+        self.assertEqual(code, 400)
+        self.assertIn("unsupported audio type", body["error"])
+
+    def test_audio_route_rejects_busy_session(self):
+        lock = self.bridge._session_lock("ses_x", "turn")
+        lock.acquire()
+        try:
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+        finally:
+            lock.release()
+        self.assertEqual(code, 409)
+        self.assertFalse(body["accepted"])
+
+    def test_audio_while_turn_runs_steers_into_the_same_turn(self):
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_1",
+            "state": "pending",
+            "created": 1,
+            "user": {"text": "first", "time": 1000},
+            "user_id": "msg_u",
+        })
+        prompts = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if not path.endswith("/prompt"):
+                raise AssertionError(path)
+            prompts.append(json.loads(cmd[-1])["text"])
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                json.dumps({"data": {"id": "msg_u2", "type": "user",
+                                     "time": {"created": 2000}, "text": "Hallo"}}),
+                "",
+            )
+
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm", return_value=(200, "Hallo")), \
+                unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        self.assertEqual(code, 202)
+        self.assertTrue(body["pending"])
+        self.assertEqual(body["turn"], "turn_1")
+        self.assertEqual(body["user"]["text"], "Hallo")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("Hallo", prompts[0])
+        self.assertEqual(self.bridge.get_turn("ses_x")["user"]["text"], "first")
+
+    def test_audio_route_reports_transcription_error(self):
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm",
+                return_value=(502, "OpenCode Go HTTP 500: model overloaded")):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        self.assertEqual(code, 502)
+        self.assertIn("transcription failed", body["error"])
+        self.assertIn("model overloaded", body["error"])
+
+    def test_audio_route_reports_timeout(self):
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm",
+                return_value=(504, "OpenCode Go timed out after 120 s")):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        self.assertEqual(code, 504)
+        self.assertIn("timed out", body["error"])
+
+    def test_audio_route_reports_missing_key(self):
+        env = {k: v for k, v in os.environ.items() if k != "OPENCODE_GO_API_KEY"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+                unittest.mock.patch.object(
+                    self.bridge, "GO_AUTH_DB",
+                    Path(self.tmp.name) / "missing.db"), \
+                unittest.mock.patch.object(self.bridge, "_GO_KEY", None):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        self.assertEqual(code, 503)
+        self.assertIn("key missing", body["error"])
+
 
 class ModelApiTest(unittest.TestCase):
     MODELS = [
@@ -4511,6 +5084,12 @@ class DeploymentConfigTest(unittest.TestCase):
         self.assertEqual(
             environment.get("AGENT_EVERYWHERE_SESSION_DIRECTORY"),
             "/home/pi/code",
+        )
+
+    def test_bridge_unit_reads_the_optional_go_key_file(self):
+        self.assertEqual(
+            self._service().get("EnvironmentFile"),
+            ["-/etc/agent-everywhere.env"],
         )
 
     def test_bridge_session_directory_works_from_unit_environment(self):

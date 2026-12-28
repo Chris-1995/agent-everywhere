@@ -178,7 +178,8 @@ Existing routes:
   (`audio/wav`) or multipart, capped at `AUDIO_MAX_BYTES` (16 MB). The bridge wraps and
   splits the PCM into 60 s chunks, transcribes each chunk (OpenCode Go, 120 s timeout
   per chunk) and then runs the joined transcript through the same turn pipeline as
-  `/say`; the response shape is identical (200 answer or 202 pending turn polled via
+  `/say`; while a turn is pending it steers into that turn, and the response shape is
+  identical (200 answer or 202 pending turn polled via
   `/sessions/<id>/turn`). Query parameters are ignored. Errors: 400 empty/invalid body
   or unsupported type, 413 oversize, 409 turn lock, 502/503/504 transcription failures.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
@@ -236,9 +237,9 @@ Existing routes:
 
 - User text returned by `say` and `history` has the internal `[context card ...]` prefix
   stripped; opencode still stores the card in front of the prompt.
-- `say` prompts share a per-session turn lock held while a prompt starts: a second
-  `POST /sessions/<id>/say` waits for it (up to 10 s) and is then forwarded into
-  opencode's inbox (opencode decides steer or queue) instead of 409, and a new
+- `say` and audio prompts share a per-session turn lock held while a prompt starts: a
+  second `POST /sessions/<id>/say` or `/audio` waits for it (up to 10 s) and is then
+  forwarded into opencode's inbox (opencode decides steer or queue) instead of 409, and a new
   `POST /sessions/<id>/decision` answer while a turn runs still returns 409
   `{"accepted": false, "error": ...}`. Every prompt
   send on a session shares the same turn lock. The answer is anchored on the prompt
@@ -295,18 +296,27 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   fetches the latest (or named) stored Lavish page, reads the artifact HTML from
   `LAVISH_STATE_FILE` (default `/mnt/oc-storage/lavish/state/state.json`, falling back
   to HTTP), and converts it with `lavish_html_to_car_page` to a conservative model:
-  `{"url","title","blocks","fallback","phone_hint"}`. Supported blocks are `text`
+  `{"url","title","blocks","rows","fallback","phone_hint"}`. `rows` are the final,
+  host-safe display rows (titles ≤80, texts ≤120, `action`/`element`/`option`,
+  `enabled`, `image`, `mic`) within the six-row `ListTemplate` budget after reserving
+  three rows for car-added status/error rows; the bridge also emits microphone/input
+  rows and `More on the phone` / phone-hint rows there. Supported blocks are `text`
   (with optional `heading`), `rows`, `radio` (options with `selected`), `buttons`
   (`items` with `enabled`), `input` (value/placeholder/multiline) and `image`
   (absolute URL + alt). Unsupported visual tags (`table`, `svg`, `canvas`, `video`,
   `audio`, `iframe`, `select`, …) are skipped and summarized in `fallback` with
   `phone_hint = "Full page on the phone"`; scripts/styles/head never render and
   long text is bounded (`CAR_PAGE_TEXT_MAX = 240`, `CAR_PAGE_HTML_LIMIT = 1000000`).
-  `POST /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
-  button|select|input|submit), "value"?}`, validates against the page, applies the
-  selected/value overlay, queues a Lavish prompt (`tag: car-interaction`, element
-  target) at `POST <lavish-origin>/api/<key>/prompts` for the
-  agent, and returns the updated model. Interactive blocks/buttons/options carry the
+  `POST /sessions/<id>/car-page` accepts `{"url"?, "inputs": {id: value},
+  "radios": {groupId: optionId}}`, overlays the car's local form values on the fresh
+  HTML before recomputing `rows`, and returns the same model (used by the refresh
+  loop so local form state and delivered rows stay in sync). `POST
+  /sessions/<id>/page/interaction` takes `{"url"?, "element", "action" (tap|
+  button|select|input|submit), "value"?, "inputs"?, "radios"?}`, validates against the
+  page, applies the local form overlay and then the selected/value overlay, queues a
+  Lavish prompt (`tag: car-interaction`, element target) at
+  `POST <lavish-origin>/api/<key>/prompts` for the agent, and returns the updated
+  model with recomputed rows. Interactive blocks/buttons/options carry the
   enclosing form/fieldset/heading as `context` and an actual CSS `selector` only when
   it identifies exactly one element in the artifact; prompts and target labels include
   the context (so repeated `name="note"` fields and `Antwort vormerken` buttons say
@@ -317,12 +327,31 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   because Lavish rejects prompt submissions without a same-origin Origin header (403).
   Unknown elements/actions/options/disabled buttons return 400; a missing page returns
   404; Lavish or fetch failure returns 502. When radio options, buttons or list items are
-  capped (`CAR_PAGE_MAX_OPTIONS = 4`, `CAR_PAGE_MAX_ROWS = 5`), the dropped items are
+  capped (`CAR_PAGE_MAX_OPTIONS = 4`, `CAR_PAGE_MAX_ROWS = 6`), the dropped items are
   named in `fallback` (`more radio options`, `more buttons`, `more list items`) so the
   car still shows the phone hint. The agent updates the artifact asynchronously; the car
   input screen shares the page state with its parent, hands the updated model back and
   the parent skips the immediate ON_START reload so the submitted value is not
   overwritten by the old artifact HTML.
+
+- Voice messages (#166): `POST /sessions/<id>/audio` takes raw 16 kHz mono signed-16-bit
+  little-endian PCM (`audio/l16`), WAV (`audio/wav`) or multipart, capped at
+  `AUDIO_MAX_BYTES` (16 MB). It wraps and splits the PCM with `wave`
+  (`AUDIO_CHUNK_SECONDS`, 60 s), transcribes each chunk through OpenCode Go chat
+  completions (`GO_INFERENCE_URL`,
+  `https://opencode.ai/inference/go/openai/v1/chat/completions`) with the audio-capable
+  model `opencode-go/mimo-v2.6-flash` (`AUDIO_MODEL`), an `input_audio` part
+  (`format: wav`), the German transcription instruction and the Go-required
+  `x-opencode-session` header. The joined transcript runs through the same turn pipeline
+  as `/say` (`_say_locked` for a new turn, `_deliver_prompt` to steer into a pending
+  one), so the response and turn polling are identical. The key comes
+  from `OPENCODE_GO_API_KEY` or the opencode SQLite credential `opencode-go`
+  (`~/.local/share/opencode/opencode.db`); the service unit reads
+  `/etc/agent-everywhere.env` optionally (`EnvironmentFile=-`). Audio is never written to
+  state or history. The upload requires `Content-Length`; an oversize body is drained
+  before the 413 so the client is not left with a broken pipe. Errors: 503 (no key),
+  400 (empty/invalid body or unsupported content type), 413 (oversize), 409 (turn lock),
+  502 (Go error), 504 (timeout). The Go endpoint is only faked in tests.
 
 ## Session run tree (#203)
 

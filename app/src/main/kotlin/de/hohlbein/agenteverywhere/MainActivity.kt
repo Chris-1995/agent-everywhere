@@ -23,6 +23,7 @@ import de.hohlbein.agenteverywhere.car.EXTRA_SESSION_TITLE
 import de.hohlbein.agenteverywhere.car.NotificationReplyService
 import de.hohlbein.agenteverywhere.car.cancelAnswerNotification
 import de.hohlbein.agenteverywhere.car.ensureMessageChannel
+import de.hohlbein.agenteverywhere.car.scheduleAnswerWatch
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Session
@@ -38,6 +39,7 @@ class MainActivity : ComponentActivity() {
 
     private var openSession by mutableStateOf<Session?>(null)
     private var openRequest by mutableStateOf(0)
+    private var vpnOverride: Boolean? = null
 
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -57,10 +59,13 @@ class MainActivity : ComponentActivity() {
             requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         ensureMessageChannel(this)
+        scheduleAnswerWatch(this)
         applyIntent(intent)
         val bridgeUrl = debugBridgeUrl(intent)
         NotificationReplyService.bridgeUrl = bridgeUrl ?: DEFAULT_BRIDGE_URL
         val vpnConnected = debugVpnConnected(intent)
+        vpnOverride = vpnConnected
+        PhoneWatchService.start(this, bridgeUrl ?: DEFAULT_BRIDGE_URL, vpnConnected)
         setContent {
             AgentEverywhereTheme {
                 val client = remember { HttpBridgeClient(bridgeUrl ?: DEFAULT_BRIDGE_URL) }
@@ -79,6 +84,12 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         applyIntent(intent)
         debugBridgeUrl(intent)?.let { NotificationReplyService.bridgeUrl = it }
+        debugVpnConnected(intent)?.let { vpnOverride = it }
+        PhoneWatchService.start(
+            this,
+            debugBridgeUrl(intent) ?: NotificationReplyService.bridgeUrl,
+            vpnOverride,
+        )
     }
 
     private fun debugBridgeUrl(intent: Intent): String? {

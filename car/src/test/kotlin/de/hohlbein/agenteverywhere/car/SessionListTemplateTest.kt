@@ -8,6 +8,7 @@ import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -280,13 +281,13 @@ class SessionListTemplateTest {
 
     @Test
     fun failedFirstLoadShowsErrorAndRetryInsteadOfTheSpinner() {
-        val state = CarSessionsState().loadStarted()
+        val state = PhoneSessionsState().startLoad()
             .loadFailed("model unavailable", unreachable = false)
 
         val template = buildSessionListTemplate(
             sessions = state.sessions.orEmpty(),
             loading = state.sessions == null,
-            error = state.error,
+            error = state.loadError,
         )
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
 
@@ -330,6 +331,41 @@ class SessionListTemplateTest {
 
         assertTrue(byTitle.getValue("New session").isEnabled)
         assertFalse(byTitle.getValue("Add Existing").isEnabled)
+    }
+
+    @Test
+    fun notificationHintIsARowAndKeepsTheSelectionIndices() {
+        val template = buildSessionListTemplate(
+            sessions = listOf(Session("ses_one", "Nightly run")),
+            notificationsEnabled = false,
+        )
+        val items = template.singleList!!.items
+
+        assertEquals(NOTIFICATION_HINT, (items[0] as Row).title.toString())
+        assertEquals(
+            SessionSelection.Ignore,
+            sessionSelection(0, offlineRowCount = 0, hasErrorRow = false, hintRowCount = 1),
+        )
+        assertEquals(
+            SessionSelection.Create,
+            sessionSelection(1, offlineRowCount = 0, hasErrorRow = false, hintRowCount = 1),
+        )
+        assertEquals(
+            SessionSelection.AddExisting,
+            sessionSelection(2, offlineRowCount = 0, hasErrorRow = false, hintRowCount = 1),
+        )
+        assertEquals(
+            SessionSelection.Open(0),
+            sessionSelection(3, offlineRowCount = 0, hasErrorRow = false, hintRowCount = 1),
+        )
+    }
+
+    @Test
+    fun emptyListWithNotificationsOffStillOffersNewSession() {
+        val template = buildSessionListTemplate(emptyList(), notificationsEnabled = false)
+        val titles = template.singleList!!.items.map { (it as Row).title.toString() }
+
+        assertEquals(listOf(NOTIFICATION_HINT, "New session", "Add Existing"), titles)
     }
 
     @Test

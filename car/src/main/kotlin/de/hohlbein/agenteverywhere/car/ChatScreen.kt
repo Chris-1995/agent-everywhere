@@ -92,8 +92,15 @@ class ChatScreen(
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 when (event) {
-                    Lifecycle.Event.ON_START -> invalidate()
+                    Lifecycle.Event.ON_START -> {
+                        VisibleChat.carSessionId = session.id
+                        invalidate()
+                    }
+                    Lifecycle.Event.ON_STOP -> {
+                        if (VisibleChat.carSessionId == session.id) VisibleChat.carSessionId = null
+                    }
                     Lifecycle.Event.ON_DESTROY -> {
+                        if (VisibleChat.carSessionId == session.id) VisibleChat.carSessionId = null
                         stopRecordingCapture(discard = true)
                         vpn.stop()
                         scope.cancel()
@@ -160,7 +167,7 @@ class ChatScreen(
                 state.messages?.lastOrNull()
                     ?.takeIf { it.role == "assistant" }
                     ?.let {
-                        postAnswerNotification(
+                        postAnswerAndRemember(
                             carContext,
                             session.id,
                             sessionTitle(session.title),
@@ -367,7 +374,7 @@ class ChatScreen(
                     state.messages?.lastOrNull()
                         ?.takeIf { it.role == "assistant" }
                         ?.let {
-                            postAnswerNotification(
+                            postAnswerAndRemember(
                                 carContext,
                                 session.id,
                                 sessionTitle(session.title),

@@ -12,13 +12,20 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
 import org.json.JSONObject
+import de.hohlbein.agenteverywhere.shared.BridgeProtocolCodec
+import de.hohlbein.agenteverywhere.shared.DecisionCard as SharedDecisionCard
+import de.hohlbein.agenteverywhere.shared.DecisionOption as SharedDecisionOption
+import de.hohlbein.agenteverywhere.shared.DecisionQuestion as SharedDecisionQuestion
+import de.hohlbein.agenteverywhere.shared.HistoryUpdate as SharedHistoryUpdate
 import de.hohlbein.agenteverywhere.shared.Message as SharedMessage
-import de.hohlbein.agenteverywhere.shared.ModelInfo as SharedModelInfo
 import de.hohlbein.agenteverywhere.shared.ModelRef as SharedModelRef
+import de.hohlbein.agenteverywhere.shared.Reply as SharedReply
 import de.hohlbein.agenteverywhere.shared.Session as SharedSession
 import de.hohlbein.agenteverywhere.shared.SessionKind as SharedSessionKind
+import de.hohlbein.agenteverywhere.shared.SessionPage as SharedSessionPage
 
 internal data class FakeMessage(
     val role: String,
@@ -93,25 +100,10 @@ internal class FakeBridgeServer {
     private val inboxItems = mutableMapOf<String, MutableList<FakeInboxItem>>()
     private val sessionModels = mutableMapOf<String, SharedModelRef>()
     private val toolCalls = mutableMapOf<String, List<FakeToolCall>>()
-    private val models = listOf(
-        SharedModelInfo(
-            id = "deepseek-v4.1-flash",
-            providerID = "opencode-go",
-            name = "DeepSeek V4.1 Flash",
-            variants = listOf("low", "high"),
-        ),
-        SharedModelInfo(
-            id = "claude-sonnet",
-            providerID = "anthropic",
-            name = "Claude Sonnet",
-            variants = listOf("low", "high"),
-        ),
-        SharedModelInfo(
-            id = "savant-free",
-            providerID = "opencode-free",
-            name = "Savant Free",
-        ),
-    )
+    private val modelsFixture = fixtureText("models.json")
+    private val replyFixture = JSONObject(fixtureText("reply.json"))
+    private val fixtureSessions = loadFixtureSessions("session-with-pages.json").toMutableList()
+    private var fixtureSessionsActive = true
     private val nextSessionId = AtomicInteger(0)
     private val nextTurnId = AtomicInteger(0)
 
@@ -127,7 +119,7 @@ internal class FakeBridgeServer {
     @Volatile var cardGate: CountDownLatch? = null
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
-    @Volatile var answerText = "Answer from bridge"
+    @Volatile var answerText = replyFixture.getString("answer")
     @Volatile var streamingSay = false
     @Volatile var partialAnswer = ""
     @Volatile var finishStreamedTurn = false
@@ -159,8 +151,28 @@ internal class FakeBridgeServer {
         runCatching { serverSocket.close() }
     }
 
+    private fun fixtureText(name: String): String {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        return context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
+    private fun loadFixtureSessions(name: String): List<SharedSession> =
+        BridgeProtocolCodec.decodeSessions(JSONObject(fixtureText(name)))
+
+    private fun replyJson(text: String, answer: String, time: Long): String {
+        val reply = JSONObject(replyFixture.toString())
+        reply.put("answer", answer)
+        reply.put("time", time)
+        val user = reply.optJSONObject("user") ?: JSONObject()
+        user.put("text", text)
+        user.put("time", time)
+        reply.put("user", user)
+        return reply.toString()
+    }
+
     @Synchronized
     fun addSession(session: FakeSession): FakeBridgeServer {
+        fixtureSessionsActive = false
         sessions.add(session)
         previewsWarmed = false
         return this
@@ -177,6 +189,14 @@ internal class FakeBridgeServer {
         return this
     }
 
+    /** Appends an agent answer, as a turn finishing in the background would. */
+    @Synchronized
+    fun answer(sessionId: String, text: String, time: Long = System.currentTimeMillis()): FakeBridgeServer {
+        sessions.firstOrNull { it.id == sessionId }?.messages?.add(FakeMessage("assistant", text, time))
+        previewsWarmed = false
+        return this
+    }
+
     @Synchronized
     fun setToolCalls(sessionId: String, calls: List<FakeToolCall>): FakeBridgeServer {
         toolCalls[sessionId] = calls
@@ -184,10 +204,64 @@ internal class FakeBridgeServer {
     }
 
     @Synchronized
-    fun hasSession(sessionId: String): Boolean = sessions.any { it.id == sessionId }
+    fun hasSession(sessionId: String): Boolean =
+        activeSharedSessions().any { it.id == sessionId }
 
     @Synchronized
-    fun localSessions(): List<SharedSession> = sessions.map { session ->
+    fun localSessions(): List<SharedSession> = activeSharedSessions()
+
+    @Synchronized
+    fun sessionTitles(): List<String> = activeSharedSessions().map { it.title }
+
+    @Synchronized
+    private fun activeSharedSessions(): List<SharedSession> =
+        (if (fixtureSessionsActive) fixtureSessions else emptyList()) + sessions.map(::sharedSession)
+
+    @Synchronized
+    private fun activeFixtureIndex(sessionId: String): Int =
+        if (fixtureSessionsActive) fixtureSessions.indexOfFirst { it.id == sessionId } else -1
+
+    @Synchronized
+    private fun sessionMessages(sessionId: String): List<SharedMessage>? {
+        sessions.firstOrNull { it.id == sessionId }?.let { session ->
+            return session.messages.map(::toSharedMessage)
+        }
+        val index = activeFixtureIndex(sessionId)
+        return if (index >= 0) fixtureSessions[index].messages else null
+    }
+
+    @Synchronized
+    private fun hasWritableSession(sessionId: String): Boolean =
+        sessions.any { it.id == sessionId } || activeFixtureIndex(sessionId) >= 0
+
+    @Synchronized
+    private fun appendTurnMessages(sessionId: String, text: String, answer: String, time: Long): Boolean {
+        val session = sessions.firstOrNull { it.id == sessionId }
+        if (session != null) {
+            if (session.title.isBlank()) {
+                session.title = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
+            }
+            session.messages.add(FakeMessage("user", text, time))
+            session.messages.add(FakeMessage("assistant", answer, time))
+            previewsWarmed = false
+            return true
+        }
+        val index = activeFixtureIndex(sessionId)
+        if (index < 0) return false
+        val current = fixtureSessions[index]
+        fixtureSessions[index] = current.copy(
+            title = current.title.ifBlank {
+                text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
+            },
+            messages = current.messages +
+                SharedMessage("user", text, time) +
+                SharedMessage("assistant", answer, time),
+        )
+        previewsWarmed = false
+        return true
+    }
+
+    private fun sharedSession(session: FakeSession): SharedSession {
         val card = cards[session.id]
         val kind = when {
             session.kind == "decision" && card != null && !card.closed -> SharedSessionKind.DECISION
@@ -195,17 +269,15 @@ internal class FakeBridgeServer {
             else -> SharedSessionKind.fromWire(session.kind)
         }
         val children = sessions.filter { it.parentId == session.id }
-        SharedSession(
+        return SharedSession(
             id = session.id,
             title = session.title,
-            messages = session.messages.map {
-                SharedMessage(it.role, it.text, it.time)
-            },
+            messages = session.messages.map(::toSharedMessage),
             kind = kind,
             page = session.pages.lastOrNull(),
             updated = session.updated,
             pages = session.pages.map {
-                de.hohlbein.agenteverywhere.shared.SessionPage(it)
+                SharedSessionPage(it, title = "", updated = session.updated)
             },
             parentId = session.parentId,
             agent = session.agent,
@@ -215,8 +287,8 @@ internal class FakeBridgeServer {
         )
     }
 
-    @Synchronized
-    fun sessionTitles(): List<String> = sessions.map { it.title }
+    private fun toSharedMessage(message: FakeMessage): SharedMessage =
+        SharedMessage(message.role, message.text, message.time, page = message.page)
 
     private fun serve(socket: Socket) {
         socket.soTimeout = 10_000
@@ -254,20 +326,7 @@ internal class FakeBridgeServer {
         val method = request.method
         val path = request.path
         if (method == "GET" && path == "/models") {
-            val array = JSONArray()
-            models.forEach { model ->
-                val variants = JSONArray()
-                model.variants.forEach { variants.put(it) }
-                array.put(
-                    JSONObject()
-                        .put("id", model.id)
-                        .put("providerID", model.providerID)
-                        .put("name", model.name)
-                        .put("variants", variants)
-                        .put("enabled", model.enabled),
-                )
-            }
-            return 200 to JSONObject().put("models", array).toString()
+            return 200 to modelsFixture
         }
         if (method == "GET" && path == "/sessions") {
             sessionListGate?.await(15, TimeUnit.SECONDS)
@@ -391,10 +450,11 @@ internal class FakeBridgeServer {
 
     @Synchronized
     private fun sessionTree(sessionId: String): Pair<Int, String> {
-        val session = sessions.firstOrNull { it.id == sessionId }
+        val all = activeSharedSessions()
+        val session = all.firstOrNull { it.id == sessionId }
             ?: return status(404, "Unknown session")
         val children = JSONArray()
-        sessions.filter { it.parentId == sessionId }
+        all.filter { it.parentId == sessionId }
             .sortedByDescending { it.updated }
             .forEach { children.put(sessionItem(it)) }
         return 200 to JSONObject()
@@ -421,25 +481,14 @@ internal class FakeBridgeServer {
         return 200 to JSONObject().put("tool_calls", calls).toString()
     }
 
-    @Synchronized
-    private fun sessionItem(session: FakeSession): JSONObject {
-        val card = cards[session.id]
-        val kind = when {
-            session.kind == "decision" && card != null && !card.closed -> "decision"
-            session.kind == "decision" -> "general"
-            else -> session.kind
-        }
-        val children = sessions.filter { it.parentId == session.id }
-        val item = JSONObject()
-            .put("id", session.id)
-            .put("title", session.title)
-            .put("kind", kind)
-            .put("updated", session.updated)
-            .put("status", session.status)
-            .put("children_running", children.count { it.status == "running" })
-            .put("children_count", children.size)
-        session.parentId?.let { item.put("parent_id", it) }
-        session.agent?.let { item.put("agent", it) }
+    private fun sessionItem(session: SharedSession): JSONObject {
+        val item = BridgeProtocolCodec.encodeSession(session.copy(messages = emptyList()))
+        item.remove("messages")
+        item.remove("page")
+        item.remove("pages")
+        if (!item.has("status")) item.put("status", "")
+        if (!item.has("children_running")) item.put("children_running", 0)
+        if (!item.has("children_count")) item.put("children_count", 0)
         return item
     }
 
@@ -476,29 +525,24 @@ internal class FakeBridgeServer {
     }
 
     private fun historyHash(sessionId: String): Pair<Int, String> {
-        val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
-            ?: return status(404, "Unknown session")
-        val snapshot = synchronized(this) { session.messages.toList() }
+        val snapshot = sessionMessages(sessionId) ?: return status(404, "Unknown session")
         return 200 to JSONObject().put("hash", historyHashOf(snapshot)).toString()
     }
 
     private fun history(sessionId: String, query: String): Pair<Int, String> {
         historyGate?.await(15, TimeUnit.SECONDS)
-        val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
-            ?: return status(404, "Unknown session")
+        sessionMessages(sessionId) ?: return status(404, "Unknown session")
         if (historyDelayMs > 0) Thread.sleep(historyDelayMs)
-        val snapshot = synchronized(this) { session.messages.toList() }
+        val snapshot = sessionMessages(sessionId) ?: return status(404, "Unknown session")
         val after = query.split("&")
             .firstOrNull { it.startsWith("after=") }
             ?.removePrefix("after=")
         if (after != null) {
             val current = historyHashOf(snapshot)
             if (after == current) {
-                return 200 to JSONObject()
-                    .put("changed", false)
-                    .put("hash", current)
-                    .put("messages", JSONArray())
-                    .toString()
+                return 200 to BridgeProtocolCodec.encodeHistoryUpdate(
+                    SharedHistoryUpdate(changed = false, hash = current, messages = emptyList()),
+                ).toString()
             }
             val prefixes = historyPrefixHashes(snapshot)
             val index = prefixes.indexOf(after)
@@ -507,41 +551,34 @@ internal class FakeBridgeServer {
                 ?.removePrefix("limit=")
                 ?.toIntOrNull() ?: 50
             if (index >= 0) {
-                return 200 to JSONObject()
-                    .put("changed", true)
-                    .put("hash", current)
-                    .put("reset", false)
-                    .put("messages", messagesJson(snapshot.drop(index + 1)))
-                    .toString()
+                return 200 to BridgeProtocolCodec.encodeHistoryUpdate(
+                    SharedHistoryUpdate(
+                        changed = true,
+                        hash = current,
+                        messages = snapshot.drop(index + 1),
+                        reset = false,
+                    ),
+                ).toString()
             }
             val window = if (limit > 0) snapshot.takeLast(limit) else emptyList()
-            return 200 to JSONObject()
-                .put("changed", true)
-                .put("hash", current)
-                .put("reset", true)
-                .put("messages", messagesJson(window))
-                .toString()
+            return 200 to BridgeProtocolCodec.encodeHistoryUpdate(
+                SharedHistoryUpdate(
+                    changed = true,
+                    hash = current,
+                    messages = window,
+                    reset = true,
+                ),
+            ).toString()
         }
         return 200 to JSONObject()
             .put("messages", messagesJson(snapshot))
             .toString()
     }
 
-    private fun messagesJson(messages: List<FakeMessage>): JSONArray {
-        val array = JSONArray()
-        messages.forEach { message ->
-            array.put(
-                JSONObject()
-                    .put("role", message.role)
-                    .put("text", message.text)
-                    .put("time", message.time)
-                    .also { item -> message.page?.let { item.put("page", it) } },
-            )
-        }
-        return array
-    }
+    private fun messagesJson(messages: List<SharedMessage>): JSONArray =
+        BridgeProtocolCodec.encodeMessages(messages)
 
-    private fun historyPrefixHashes(messages: List<FakeMessage>): List<String> {
+    private fun historyPrefixHashes(messages: List<SharedMessage>): List<String> {
         val digest = MessageDigest.getInstance("SHA-256")
         return messages.map { message ->
             val line = "${message.role}|${message.time}|${message.text}\n"
@@ -551,7 +588,7 @@ internal class FakeBridgeServer {
         }
     }
 
-    private fun historyHashOf(messages: List<FakeMessage>): String {
+    private fun historyHashOf(messages: List<SharedMessage>): String {
         val digest = MessageDigest.getInstance("SHA-256")
         messages.forEach { message ->
             val line = "${message.role}|${message.time}|${message.text}\n"
@@ -597,8 +634,7 @@ internal class FakeBridgeServer {
             sayFailureStatus = null
             return status(failure, "Send failed")
         }
-        val session = synchronized(this) { sessions.firstOrNull { it.id == sessionId } }
-            ?: return status(404, "Unknown session")
+        if (!hasWritableSession(sessionId)) return status(404, "Unknown session")
         val time = 1_700_000_000_000L
         val answer = answerText
         if (streamingSay) {
@@ -612,22 +648,8 @@ internal class FakeBridgeServer {
             synchronized(this) { turns[sessionId] = turn }
             return 202 to pendingTurnJson(turn)
         }
-        synchronized(this) {
-            if (session.title.isBlank()) {
-                session.title = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
-            }
-            session.messages.add(FakeMessage("user", text, time))
-            session.messages.add(FakeMessage("assistant", answer, time))
-            previewsWarmed = false
-        }
-        return 200 to JSONObject()
-            .put("answer", answer)
-            .put("time", time)
-            .put(
-                "user",
-                JSONObject().put("text", text).put("time", time),
-            )
-            .toString()
+        appendTurnMessages(sessionId, text, answer, time)
+        return 200 to replyJson(text, answer, time)
     }
 
     private fun turn(sessionId: String, query: String): Pair<Int, String> {
@@ -641,24 +663,10 @@ internal class FakeBridgeServer {
         synchronized(this) {
             if (!turn.completed) {
                 turn.completed = true
-                val session = sessions.firstOrNull { it.id == sessionId }
-                if (session != null) {
-                    if (session.title.isBlank()) {
-                        session.title = turn.text.lineSequence()
-                            .firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
-                    }
-                    session.messages.add(FakeMessage("user", turn.text, turn.time))
-                    session.messages.add(FakeMessage("assistant", turn.answer, turn.time))
-                    previewsWarmed = false
-                }
+                appendTurnMessages(sessionId, turn.text, turn.answer, turn.time)
             }
         }
-        return 200 to JSONObject()
-            .put("accepted", true)
-            .put("answer", turn.answer)
-            .put("time", turn.time)
-            .put("user", JSONObject().put("text", turn.text).put("time", turn.time))
-            .toString()
+        return 200 to replyJson(turn.text, turn.answer, turn.time)
     }
 
     private fun pendingTurnJson(turn: FakeTurn): String =
@@ -667,75 +675,49 @@ internal class FakeBridgeServer {
             .put("pending", true)
             .put("turn", turn.id)
             .put("partial", partialAnswer)
-            .put("user", JSONObject().put("text", turn.text).put("time", turn.time))
+            .put("user", BridgeProtocolCodec.encodeMessage(SharedMessage("user", turn.text, turn.time)))
             .toString()
 
     private fun sessionsJson(historyLimit: Int, limit: Int = 20, offset: Int = 0): String {
         val array = JSONArray()
-        synchronized(this) {
-            sessions
-                .sortedByDescending { it.updated }
-                .drop(offset.coerceAtLeast(0))
-                .take(limit.coerceAtLeast(0))
-                .forEach { session ->
-                val item = sessionItem(session)
-                if (session.pages.isNotEmpty()) {
-                    val pages = JSONArray()
-                    session.pages.forEach { url ->
-                        pages.put(
-                            JSONObject()
-                                .put("url", url)
-                                .put("title", "")
-                                .put("updated", session.updated),
-                        )
-                    }
-                    item.put("page", session.pages.last())
-                    item.put("pages", pages)
-                }
+        activeSharedSessions()
+            .sortedByDescending { it.updated }
+            .drop(offset.coerceAtLeast(0))
+            .take(limit.coerceAtLeast(0))
+            .forEach { session ->
+                val item = BridgeProtocolCodec.encodeSession(session)
                 if (historyLimit > 0) {
-                    val messages = JSONArray()
-                    session.messages.takeLast(historyLimit).forEach { message ->
-                        messages.put(
-                            JSONObject()
-                                .put("role", message.role)
-                                .put("text", message.text)
-                                .put("time", message.time)
-                                .also { item -> message.page?.let { item.put("page", it) } },
-                        )
-                    }
-                    item.put("messages", messages)
+                    item.put(
+                        "messages",
+                        BridgeProtocolCodec.encodeMessages(session.messages.takeLast(historyLimit)),
+                    )
+                } else {
+                    item.remove("messages")
                 }
                 array.put(item)
             }
-        }
         return JSONObject().put("sessions", array).toString()
     }
 
-    private fun cardJson(card: FakeCard): JSONObject {
-        val questions = JSONArray()
-        card.questions.forEach { question ->
-            val options = JSONArray()
-            question.options.forEach { option ->
-                val item = JSONObject().put("id", option.id).put("label", option.label)
-                option.hint?.let { item.put("hint", it) }
-                options.put(item)
-            }
-            val item = JSONObject()
-                .put("id", question.id)
-                .put("label", question.label)
-                .put("options", options)
-            question.recommended?.let { item.put("recommended", it) }
-            questions.put(item)
-        }
-        val answers = JSONObject()
-        card.answers.forEach { (question, option) -> answers.put(question, option) }
-        return JSONObject()
-            .put("title", card.title)
-            .put("subtitle", card.subtitle)
-            .put("questions", questions)
-            .put("answers", answers)
-            .put("closed", card.closed)
-    }
+    private fun cardJson(card: FakeCard): JSONObject =
+        BridgeProtocolCodec.encodeDecisionCard(
+            SharedDecisionCard(
+                title = card.title,
+                subtitle = card.subtitle,
+                questions = card.questions.map { question ->
+                    SharedDecisionQuestion(
+                        id = question.id,
+                        label = question.label,
+                        options = question.options.map { option ->
+                            SharedDecisionOption(option.id, option.label, option.hint)
+                        },
+                        recommended = question.recommended,
+                    )
+                },
+                answers = card.answers.toMap(),
+                closed = card.closed,
+            ),
+        )
 
     private fun status(code: Int, message: String): Pair<Int, String> =
         code to JSONObject().put("error", message).toString()

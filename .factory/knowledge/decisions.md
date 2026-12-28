@@ -117,8 +117,8 @@ recognition, no cached answers.
   "car", device = "android-auto", agent = "general")`; the blank title lets opencode name
   the session from the context, and the new chat opens immediately while the session is
   added to the device-local list. Creation errors appear as a row and keep the list and
-  retry row usable; the existing loading, error and connection-status rows stay. Pure
-  `CarSessionsState` plus template tests cover the flow.
+  retry row usable; the existing loading, error and connection-status rows stay. Shared
+  `SessionsFlow` plus template tests cover the flow.
 
 - Phone connection status (#48, 2026-12-19): `VpnWatcher` and the `ic_status_*`
   drawables moved into `shared/androidMain` (`StatusIcons.kt`, `statusTone` in
@@ -501,8 +501,22 @@ recognition, no cached answers.
   first, using the shared `AddExistingFlow` paging/search. Picking a row adds the session
   to the same device-local list store as the phone, closes the picker and opens the chat
   or decision screen; local removal still never deletes server sessions. Rows stay within
-  the host's six-item and text limits, with a search-to-narrow hint when the list is
-  truncated.
+  the host's six-item budget, with a search-to-narrow hint when the list is truncated;
+  long titles/previews are laid out as given (the host wraps/clips).
+
+- Phone foreground bridge watch (#199, 2026-12-23): a persistent foreground service
+  (`PhoneWatchService`, special-use type, low-importance notification with stop action)
+  owns the watch loop in its own scope, polls idle sessions every 10 s and pending ones
+  every 1 s, and holds the partial wake lock only while a turn is pending, not timed out,
+  and the bridge is reachable. It polls `pendingTurn` for the device-local sessions and
+  compares the latest history answer on every poll without a pending turn, so a turn that
+  finishes between two idle polls is still noticed; a 5xx history response keeps the
+  pending turn for the next poll. Answers are deduped by session/time/text in a durable
+  `postAnswerNotification` ledger so chat, notification reply and service paths never
+  notify twice. Bridge/VPN outages and a pending turn older than 5 minutes are visible
+  states/notifications. Battery exemption is explained in an in-app dialog reached from a
+  banner below the sessions header only when not granted; `POST_NOTIFICATIONS` stays
+  requested only when missing.
 
 - Non-blocking composer (#201, 2026-12-23): decision #195 chose option C, every message
   goes to opencode immediately and opencode decides. `ChatState.send` no longer refuses
@@ -511,7 +525,7 @@ recognition, no cached answers.
   keeps its one turn per session: a prompt during a pending turn is forwarded to
   `/api/session/<id>/prompt` and answered 202 with that turn (opencode steers by default
   or queues). A second prompt waits up to 10 s for the turn lock instead of failing; the
-  app still retries a 409 twice without an error row. The pending list is opencode's inbox mirrored
+  app retries a 409 up to 20 times (10 s) without an error row. The pending list is opencode's inbox mirrored
   through `GET /sessions/<id>/inbox`: `ChatState.pending` refreshes on chat open and every
   second while a turn runs, Edit cancels the inbox item and puts its text back into the
   composer, Cancel deletes it (`DELETE /sessions/<id>/inbox/<item>`). Because the list
@@ -544,3 +558,11 @@ recognition, no cached answers.
   returns history -> chat -> session overview; every template shows `Action.BACK` and
   the root session list closes the car app via its `OnBackPressedCallback` (PR #154
   behavior).
+
+- Shared session list controller (#209, 2026-12-27): the car session list moved onto the
+  shared `SessionsFlow` in `commonMain` (channel `car`, device `android-auto`, agent
+  `general`); `SessionsScreen` contains no reload, generation or mutex logic anymore and
+  only renders templates and pushes screens. `SessionsFlow` gained an `agent` parameter
+  with default `general`. `CarSessionsState` was reduced to the car-only pending-delete
+  projection; `PhoneSessionsState` owns the rest. Shared `SessionsFlowTest` covers the
+  car load, create, Add Existing and delete path.
