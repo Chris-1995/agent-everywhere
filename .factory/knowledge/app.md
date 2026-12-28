@@ -246,10 +246,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   six-item limit, and a host-closed microphone moves the recorder to an error state.
   `sayAudio` posts to `/sessions/<id>/audio` with a 19-minute read timeout (9 chunks *
   120 s plus the turn); `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused
-  keeps the PCM). `ChatState.send` returns true for any attempted send, including a
-  failed one whose error the phone restores into the composer; false only for the early
-  blank/not-loaded/waiting guard. `CarVoiceRecorder` is the pure state machine covered
-  by car unit tests.
+  keeps the PCM). `ChatState.send` returns true when the bridge accepted the message or
+  the full turn completed, and false when the send was refused locally or the bridge
+  never accepted it (an unaccepted failed send is marked Failed and the phone restores
+  its text into the composer). `CarVoiceRecorder` is the pure state machine covered by
+  car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service

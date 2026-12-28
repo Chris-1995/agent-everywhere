@@ -32,7 +32,25 @@ fun chatMessages(state: ChatState, includePartial: Boolean = true): List<Message
     } else {
         null
     }
-    val messages = if (partial == null) state.messages.orEmpty() else state.messages.orEmpty() + partial
+    val loaded = state.messages.orEmpty()
+    val last = loaded.lastOrNull()
+    // A history refresh during a turn can already carry the streaming assistant answer.
+    // Show newer partial text on that bubble instead of adding a second copy.
+    val partialInHistory = partial != null && last != null &&
+        last.role == "assistant" && last.text.isNotBlank() &&
+        (partial.text.startsWith(last.text) || last.text.startsWith(partial.text))
+    val messages = if (partial == null) {
+        loaded
+    } else if (!partialInHistory) {
+        loaded + partial
+    } else {
+        val previous = last!!
+        if (partial.text.length > previous.text.length) {
+            loaded.dropLast(1) + previous.copy(text = partial.text)
+        } else {
+            loaded
+        }
+    }
     return messages
         .filter { it.text.isNotBlank() }
         .map { message ->

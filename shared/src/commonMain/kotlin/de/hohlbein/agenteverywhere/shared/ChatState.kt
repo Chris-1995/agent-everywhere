@@ -496,7 +496,8 @@ class ChatState(
                 result.indexOfFirst { it.id?.trim() == id }
             } else {
                 result.indexOfFirst { candidate ->
-                    sameMessage(candidate, message, exactText = true) &&
+                    (sameMessage(candidate, message, exactText = true) ||
+                        sameMessage(candidate, message, continuation = true)) &&
                         !baseline.any { sameMessage(it, candidate, exactText = true) }
                 }
             }

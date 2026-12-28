@@ -1888,6 +1888,58 @@ class ChatStateTest {
     }
 
     @Test
+    fun loadOlderDuringStreamedTurnReplacesHistoryPartialWithoutDuplicate() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val older = Message("user", "Older", 0)
+        val stored = Message("user", "Next", 10, id = "m1")
+        val partial = Message("assistant", "Long ", 11, id = "a1")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(hello) },
+            historyPageResult = {
+                HistoryPage(listOf(older, hello, stored, partial), next = null, hasMore = false)
+            },
+        )
+        val partialSeen = CompletableDeferred<Unit>()
+        val finishGate = CompletableDeferred<Unit>()
+        client.onSayAccepted = { text, onAccepted ->
+            onAccepted(Message("user", text, 10, id = "m1"))
+        }
+        client.onProgress = { text, onPartial ->
+            onPartial("Long ")
+            runBlocking { finishGate.await() }
+            Reply("Long done", Message("user", text, 10, id = "m1"), 20)
+        }
+        val state = ChatState(client, "ses_one", historyLimit = 1)
+        state.load()
+        val job = launch {
+            state.send("Next") {
+                if (state.partialAnswer == "Long ") partialSeen.complete(Unit)
+            }
+        }
+        partialSeen.await()
+
+        assertTrue(state.loadOlder())
+
+        val duringTurn = phoneChatUi(state, "").messages
+        assertEquals(
+            listOf("Older", "Hello", "Next", "Long "),
+            duringTurn.map { it.text },
+        )
+        assertEquals(1, duringTurn.count { it.text == "Long " })
+
+        finishGate.complete(Unit)
+        job.join()
+
+        val finished = phoneChatUi(state, "").messages
+        assertEquals(
+            listOf("Older", "Hello", "Next", "Long done"),
+            finished.map { it.text },
+        )
+        assertEquals(1, finished.count { it.role == "assistant" })
+        assertEquals("a1", finished.last().id)
+    }
+
+    @Test
     fun loadOlderDuringInFlightSendBeforeAcceptanceKeepsSingleBubble() = runBlocking {
         val hello = Message("user", "Hello", 1)
         val older = Message("user", "Older", 0)
