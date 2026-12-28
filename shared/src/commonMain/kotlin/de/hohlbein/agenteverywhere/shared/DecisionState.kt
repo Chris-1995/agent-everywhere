@@ -5,7 +5,7 @@ import kotlinx.coroutines.withContext
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
 class DecisionState(
-    private val client: BridgeClient,
+    private val client: DecisionApi,
     private val sessionId: String,
 ) {
     var card: DecisionCard? = null

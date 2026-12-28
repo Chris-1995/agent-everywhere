@@ -1858,9 +1858,9 @@ class PhoneE2ETest {
             "error=${hasTag("add_existing_error")} search='$query'"
     }
 
-    private fun waitForText(text: String) {
+    private fun waitForText(text: String, timeout: Long = 15_000) {
         try {
-            compose.waitUntil(timeoutMillis = 15_000) { hasText(text) }
+            compose.waitUntil(timeoutMillis = timeout) { hasText(text) }
         } catch (error: Throwable) {
             val tree = runCatching {
                 compose.onRoot().printToString(maxDepth = 30)

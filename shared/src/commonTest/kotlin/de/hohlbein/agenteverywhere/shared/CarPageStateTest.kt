@@ -32,33 +32,8 @@ private class CarPageFakeClient(
         { _, _, _, _ -> testPage },
     private val refreshResult:
         ((String?, Map<String, String>, Map<String, String>) -> CarPage?)? = null,
-) : BridgeClient {
+) : CarPageApi {
     val interactions = mutableListOf<List<Any?>>()
-
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = "ses_new"
-
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text), 0)
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean = true
 
     override fun carPage(sessionId: String, url: String?): CarPage? = pageResult()
 

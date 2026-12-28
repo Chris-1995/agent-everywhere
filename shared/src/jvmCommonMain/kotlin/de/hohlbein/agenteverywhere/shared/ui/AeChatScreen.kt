@@ -106,7 +106,8 @@ fun AeChatScreen(
     val scope = rememberCoroutineScope()
     val controller = remember(session.id, client, modelRecents) {
         ChatController(
-            client = client,
+            chat = client,
+            models = client,
             sessionId = session.id,
             scope = scope,
             cache = cache,

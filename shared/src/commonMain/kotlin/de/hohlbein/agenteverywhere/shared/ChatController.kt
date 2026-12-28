@@ -13,7 +13,8 @@ import kotlinx.coroutines.launch
  * both are forwarded to [addOnChangeListener] callers; there is no revision counter.
  */
 class ChatController(
-    private val client: BridgeClient,
+    chat: ChatApi,
+    models: ModelApi,
     private val sessionId: String,
     private val scope: CoroutineScope,
     cache: ChatCacheStore? = null,
@@ -30,10 +31,10 @@ class ChatController(
 
     private val listeners = mutableListOf(onChange)
 
-    val state: ChatState = ChatState(client, sessionId, cache)
+    val state: ChatState = ChatState(chat, sessionId, cache)
 
     private val modelPicker: ModelPickerFlow = ModelPickerFlow(
-        client = client,
+        client = models,
         sessionId = sessionId,
         scope = scope,
         recents = modelRecents ?: InMemoryModelRecentsStore(),

@@ -154,7 +154,7 @@ class InMemoryModelRecentsStore(
  * Recents are kept outside the flow so they survive across sessions.
  */
 class ModelPickerFlow(
-    private val client: BridgeClient,
+    private val client: ModelApi,
     private val sessionId: String,
     private val scope: CoroutineScope,
     private val recents: ModelRecentsStore = InMemoryModelRecentsStore(),
