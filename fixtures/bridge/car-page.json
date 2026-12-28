@@ -1,0 +1,108 @@
+{
+  "html": "<img src=\"https://example.test/diagram.png\" alt=\"Diagram\"><h1>Choose a plan</h1><p>Pick one option.</p><form><fieldset><legend>Plan</legend><label><input type=\"radio\" name=\"plan\" value=\"starter\" checked> Starter</label><label><input type=\"radio\" name=\"plan\" value=\"pro\"> Pro</label></fieldset><label>Note <textarea name=\"note\" placeholder=\"Write here\">hello</textarea></label><button id=\"go\">Send answer</button></form><ul><li>First item</li><li>Second item</li></ul>",
+  "url": "https://example.test:4387/session/abc",
+  "page": {
+    "url": "https://example.test:4387/session/abc",
+    "title": "Choose a plan",
+    "blocks": [
+      {
+        "type": "image",
+        "id": "image-2",
+        "url": "https://example.test/diagram.png",
+        "alt": "Diagram"
+      },
+      {
+        "type": "text",
+        "id": "text-1",
+        "text": "Choose a plan",
+        "heading": 1
+      },
+      {
+        "type": "text",
+        "id": "text-2",
+        "text": "Pick one option."
+      },
+      {
+        "type": "text",
+        "id": "text-3",
+        "text": "Plan"
+      },
+      {
+        "type": "radio",
+        "id": "plan",
+        "label": "Plan",
+        "options": [
+          {
+            "id": "starter",
+            "label": "Starter",
+            "selected": true,
+            "selector": "input[name=\"plan\"][type=\"radio\"][value=\"starter\"]"
+          },
+          {
+            "id": "pro",
+            "label": "Pro",
+            "selected": false,
+            "selector": "input[name=\"plan\"][type=\"radio\"][value=\"pro\"]"
+          }
+        ],
+        "context": "Plan"
+      },
+      {
+        "type": "input",
+        "id": "note",
+        "label": "Note",
+        "value": "hello",
+        "placeholder": "Write here",
+        "multiline": true,
+        "context": "Choose a plan",
+        "selector": "textarea[name=\"note\"]"
+      },
+      {
+        "type": "buttons",
+        "items": [
+          {
+            "id": "go",
+            "label": "Send answer",
+            "enabled": true,
+            "context": "Choose a plan",
+            "selector": "#go"
+          }
+        ]
+      },
+      {
+        "type": "rows",
+        "id": "rows-3",
+        "label": "",
+        "items": [
+          {
+            "id": "row-1",
+            "title": "First item"
+          },
+          {
+            "id": "row-2",
+            "title": "Second item"
+          }
+        ]
+      }
+    ],
+    "fallback": "",
+    "phone_hint": "Full page on the phone",
+    "rows": [
+      {
+        "title": "Diagram",
+        "image": "https://example.test/diagram.png"
+      },
+      {
+        "title": "More on the phone",
+        "text": "Full page on the phone"
+      },
+      {
+        "title": "Speak answer",
+        "text": "Note: hello",
+        "action": "speak",
+        "element": "note",
+        "mic": true
+      }
+    ]
+  }
+}

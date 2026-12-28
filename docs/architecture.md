@@ -12,7 +12,10 @@ bridge on the Pi  ──►  opencode service (agent general, knowledge base)
 device speaks
 ```
 
-No vendor in between, no eight-second limit, no cloud that sees the audio.
+For a typed sentence: no vendor in between, no eight-second limit, no cloud that sees the
+audio. A voice message is the one exception - the bridge sends the recording to OpenCode Go
+for transcription (see [operations.md](operations.md#voice-messages-audio)), because the Pi
+does not run a speech recognizer.
 
 ## The three channels
 
@@ -97,11 +100,14 @@ headings/text, rows, radio groups, buttons, text inputs and simple images. The c
 module renders that model with `ListTemplate` (`SectionedItemTemplate` on newer hosts),
 `PaneTemplate` for short read-only pages, `MessageTemplate` for loading/errors/fallback
 and `SearchTemplate` for text input. Unsupported blocks are skipped and summarized with
-a hint that the full page is on the phone; row/text limits keep the view within the
-host's list limits. The bottom `Speak answer` microphone row opens the speech-first
-`SearchTemplate` (keyboard off by default), and each interaction is posted back via
-`POST /sessions/<id>/page/interaction`, which validates the element, queues a Lavish
-prompt for the agent and returns the updated model while the agent refreshes the page.
+a hint that the full page is on the phone; the bridge delivers final rows already within
+the host's list and text limits. The bottom `Speak answer` microphone row opens the
+speech-first `SearchTemplate` (keyboard off by default), and each interaction is posted
+back via `POST /sessions/<id>/page/interaction`, which validates the element, queues a
+Lavish prompt for the agent and returns the updated model (with recomputed rows) while the
+agent refreshes the page. Refresh (`POST /sessions/<id>/car-page`) and interactions send
+the car's local input values and radio selections; the bridge overlays them on fresh HTML
+before planning the rows, so delivered rows match the visible form state.
 
 ### Car template limits
 
@@ -114,34 +120,33 @@ Checked on 2026-12-27 against the Car App Library docs and source; no car run wa
 | row title | mandatory, up to 2 lines (wrapped or after a line break); no character limit in the library | [Rows design guide](https://developer.android.com/design/ui/cars/guides/components/row), [Row.Builder.setTitle](https://developer.android.com/reference/androidx/car/app/model/Row.Builder#setTitle(java.lang.CharSequence)) |
 | row text | optional secondary text, up to 2 lines via `addText`; two strings take one line each, one string wraps to at most 2 lines; longer text is truncated while driving and shown in full only when parked; no character limit | [Rows design guide](https://developer.android.com/design/ui/cars/guides/components/row), [Row.Builder.addText](https://developer.android.com/reference/androidx/car/app/model/Row.Builder#addText(java.lang.CharSequence)) |
 
-The 80/120-character row caps in `bridge.py` and `CarPageTemplate.kt` are app budgets,
-not host limits. `ChatHistoryTemplate.kt` already reads the real list limit through
-`ConstraintManager`; `CarPageTemplate.kt` uses the 6-row default as a fixed cap.
+The 80/120-character row caps are app budgets, not host limits, and now live only in
+`bridge.py` (`CAR_PAGE_ROW_TITLE_MAX`, `CAR_PAGE_ROW_TEXT_MAX`). The bridge also owns the
+row budget (`CAR_PAGE_MAX_ROWS = 6`) and delivers the final, host-safe rows in the page
+`rows` field (`title`, optional `text`, `action`/`element`/`option`, `enabled`, optional
+`image`, `mic`). Every delivered row already fits the 80/120-character budgets. The car
+module (`CarPageTemplate.kt`) no longer truncates or drops rows or inputs; it lays the
+delivered rows out, wires their actions, and prepends only its own status and
+interaction-error rows.
 
-`CarPageTemplate` adds its own rows around the page content: up to two status rows at
-the top (`Bridge offline`, `VPN offline`), one extra interaction-error row when an
-error is shown, the input area, and one phone-hint row when the page has a fallback or
-content was pruned. The rows reserved for the microphone/status rows depend on the page:
+`bridge.py` reserves three rows out of the six-row `ListTemplate` default for the rows the
+car appends itself: up to two status rows (`Bridge offline`, `VPN offline`) and one
+interaction-error row (`CAR_PAGE_STATUS_RESERVE = 2`, `CAR_PAGE_ERROR_RESERVE = 1`,
+`CAR_PAGE_CAR_RESERVE = 3`). The remaining three rows hold the microphone/input rows,
+page content and the phone-hint row, planned in that order:
 
-- Single input: exactly 1 input row (`Speak answer`), with or without page content.
-- Several inputs on a page with content: the input area takes at most 2 rows (1 input
-  row plus `More fields on the phone`) when no status row is present, because
-  `CAR_PAGE_CONTENT_RESERVE = 4` leaves `budget - 4` = 2 of the 6 rows. With 1 or 2
-  status rows the remaining budget is 5 or 4, so the reserve shrinks to `budget - 1` and
-  the input area takes 1 row (with `N more fields` in its detail). Status rows take
-  0-2 rows, so microphone and status together reserve 2-4 rows here; the remaining
-  2-4 rows hold page content and the optional phone hint.
-- Several inputs on a page without content (a pure form page, e.g. from
-  `lavish_html_to_car_page`): `hasContent = false`, so `contentReserve = 0` and the input
-  area may use all `6 - statusRows.size` rows, up to 6 with no status rows (6 inputs, or
-  5 input rows plus `More fields on the phone` with more than 6 inputs), 5 with one
-  status row, and 4 with two status rows. There is no fixed microphone/status reserve in
-  this case beyond the 0-2 status rows and the input area's own rows (1 for a single
-  input up to 6 - status rows for several).
+- A single input becomes one `Speak answer` microphone row (`action: speak`, `mic: true`).
+- Several inputs become one row per visible input (`action: input`), plus
+  `More fields on the phone` with `N more fields · Full page on the phone` when they do
+  not all fit; the last visible input keeps `mic: true`.
+- Content that does not fit in the remaining rows is replaced by a hint row: the
+  fallback title when the page has one, otherwise `More on the phone`, with the phone
+  hint as secondary text.
+- A page without content allocates the whole three-row budget to its inputs, showing up
+  to three input rows (or two inputs plus the summary when there are more).
 
-`bridge.py` currently keeps at most 5 rows per `rows` block (`CAR_PAGE_MAX_ROWS = 5`),
-which assumes one reserved row and is too tight for a multi-input page; #219 makes the
-bridge deliver the final rows and removes the car-side truncation.
+`ChatHistoryTemplate.kt` still reads its real list limit through `ConstraintManager`;
+`CarPageTemplate.kt` uses the 6-row default as a fixed budget.
 
 ## Waiting
 
@@ -216,11 +221,29 @@ only parses the path and sends the status and JSON back. A test builds
 `Bridge(tmp_path)` and calls the use cases directly, without a server thread or a
 module reload; the script binds module-level names to one default instance.
 
+## Wire format
+
+`BridgeProtocol` in the shared Kotlin module is the owner of the bridge wire format.
+`BridgeProtocolCodec` encodes and decodes `Session`, `Message`, `SessionPage`,
+`HistoryUpdate`, `HistoryPage`, `DecisionCard`, `CarPage`, `ModelInfo`, `PendingTurn`
+and `Reply`; `BridgeProtocol` holds the Lavish review URL validation and extraction
+rules once, and `LavishPages` delegates to them. The fixture set in
+`fixtures/bridge/` is read by both `tests/test_project.py` (against the Python bridge)
+and the Kotlin tests, so a wire or URL-rule change breaks both sides together.
+`HttpBridgeClient` and the chat/model stores delegate wire encode/decode to
+`BridgeProtocolCodec`; test fakes move onto it in #216.
+
+## Chat behaviour
+
+Chat behaviour for a session lives in `ChatController` (`shared/src/commonMain/kotlin/.../ChatController.kt`), free of Compose. It composes `ChatState` for messages, pending turns, cache and errors with `ModelPickerFlow` for the session model, and owns loading, sending, pending refresh, control-event prompts, older pages, model choice and the reconnect retry. State changes are forwarded to its change listeners instead of a revision counter. `AeChatScreen` is not rewired to it yet; part 2 will make it render that state and keep layout, focus, links and gestures.
+
 The hash window and its cursor rules live in `HistoryWindow` in `bridge.py`: canonical
 window hash, sliding boundary match, unchanged/tail/reset documents and assistant-turn
 alignment. The HTTP routes only parse `limit` and `after` and send the returned document.
 Fixed raw-message boundary cases live in `tests/fixtures/history_window.json`; the Python
 tests check `HistoryWindow` against them and the Kotlin tests read the same fixture.
+On the client `HistorySync.apply(update, cache)` owns the delta/reset window rules and the
+message merge math; `ChatState` and the cache call it.
 
 ## Building blocks
 

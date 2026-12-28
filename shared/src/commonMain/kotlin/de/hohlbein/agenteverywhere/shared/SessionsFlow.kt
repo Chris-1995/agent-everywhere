@@ -13,7 +13,8 @@ private const val LOAD_ERROR = "Could not load sessions"
 private const val CREATE_ERROR = "Could not create a session"
 
 /**
- * Session list flow shared by the phone and desktop screens over the device-local chat list.
+ * Session list flow shared by the phone, desktop and car screens over the device-local
+ * chat list.
  *
  * The list holds only chats opened, created or added on this device. Every read-modify-save
  * of the local list is serialised through [listMutex] and runs on [ioDispatcher], so the UI
@@ -24,7 +25,7 @@ private const val CREATE_ERROR = "Could not create a session"
  * app.
  */
 class SessionsFlow(
-    private val client: BridgeClient,
+    private val client: SessionListApi,
     private val channel: String,
     private val device: String? = null,
     private val scope: CoroutineScope,
@@ -32,6 +33,7 @@ class SessionsFlow(
     private val onOpen: (Session) -> Unit = {},
     private val cache: ChatCacheStore? = null,
     private val localList: ChatListStore = InMemoryChatListStore(),
+    private val agent: String = "general",
 ) {
     var state: PhoneSessionsState = PhoneSessionsState()
         private set
@@ -200,7 +202,12 @@ class SessionsFlow(
         scope.launch {
             val result = withContext(ioDispatcher) {
                 runCatching {
-                    client.createSession(title = "", channel = channel, device = device)
+                    client.createSession(
+                        title = "",
+                        channel = channel,
+                        device = device,
+                        agent = agent,
+                    )
                 }
             }
             result.onSuccess { id ->
