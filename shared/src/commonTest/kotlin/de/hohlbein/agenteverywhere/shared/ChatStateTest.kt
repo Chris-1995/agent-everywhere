@@ -822,7 +822,7 @@ class ChatStateTest {
     }
 
     @Test
-    fun successfulReplyClearsThePartialPreviewWhileAnotherSendPolls() = runBlocking {
+    fun successfulReplyKeepsTheNextTurnsPartialPreviewWhileItPolls() = runBlocking {
         val firstGate = CompletableDeferred<Reply>()
         val secondGate = CompletableDeferred<Reply>()
         val secondEntered = CompletableDeferred<Unit>()
@@ -856,6 +856,10 @@ class ChatStateTest {
         assertTrue(state.waiting)
         assertEquals(
             listOf("Hello", "one", "Final 1"),
+            state.messages!!.map { it.text },
+        )
+        assertEquals(
+            listOf("Hello", "one", "Final 1", "Streamed 2"),
             phoneChatUi(state, "").messages.map { it.text },
         )
 
