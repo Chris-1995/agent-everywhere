@@ -533,7 +533,10 @@ recognition, no cached answers.
   Pending rows carry only the user text (context card stripped, non-user inbox entries
   skipped), and a replaced finished turn stays pollable for an hour so a send accepted
   during a burst is not failed by a 404 from the turn poll. The optimistic bubble and
-  its states are #202.
+  its states are #202. Round 14: a steered response carries the inbox arrival time, so
+  `ChatState` marks a sent user message provisional and `HistorySync` drops it in favor of
+  the delivered history message; buffered send completions append in local send order; the
+  bridge caches inbox reads for 2 s with invalidation on send/cancel/turn end.
 - Phone locked-screen answer notification (#200, 2026-12-23, decision #183): the answer
   card stays the car `MessagingStyle` helper, now `VISIBILITY_PUBLIC` so the answer text
   shows on the lock screen, one notification id per session so a second answer updates

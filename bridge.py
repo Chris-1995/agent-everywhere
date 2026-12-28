@@ -102,6 +102,11 @@ TURN_ARCHIVE_TTL = 3600
 TURN_LOCK_WAIT = 10.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
+# Inbox polling runs while a turn waits and each opencode call costs 0.4 to 0.5 s;
+# a short cache keeps a burst of clients on one call.
+INBOX_CACHE_TTL = 2.0
+_INBOX_CACHE: dict[str, tuple[float, int, dict]] = {}
+_INBOX_CACHE_LOCK = threading.Lock()
 # The opencode model catalog changes rarely; a short cache keeps repeated
 # /models and model-switch validation calls off the 0.5 s subprocess path.
 MODEL_CACHE_TTL = 60
@@ -3161,44 +3166,59 @@ def set_turn(sid: str, turn: dict) -> dict:
     return turn
 
 
+def _inbox_cache_invalidate(sid: str) -> None:
+    with _INBOX_CACHE_LOCK:
+        _INBOX_CACHE.pop(sid, None)
+
+
 def session_inbox(sid: str) -> tuple[int, dict]:
     """Prompts opencode still holds for a session, oldest first.
 
     These are undelivered inbox items: opencode steers or queues them into the
     running turn, so they are exactly the messages that are still pending.
     """
-    status, response = _api("GET", f"/api/session/{sid}/inbox")
-    if status != 200:
-        return status, response if isinstance(response, dict) else {"error": str(response)}
-    raw = response.get("data") if isinstance(response, dict) else response
-    items = []
-    for entry in raw if isinstance(raw, list) else []:
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
-            continue
-        # The inbox is a union: synthetic, compaction and move entries are not
-        # prompts the user typed, so they must not become editable pending rows.
-        kind = entry.get("type")
-        if kind is not None and kind != "user":
-            continue
-        payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
-        # The prompt carries the internal context card; the pending row and its
-        # Edit action show only what the user wrote.
-        text = strip_context_card(payload.get("text") or "")
-        if not text.strip():
-            continue
-        items.append({
-            "id": entry["id"],
-            "text": text,
-            "delivery": entry.get("delivery") or "steer",
-        })
-    return 200, {"items": items}
+    with _session_lock(sid, "inbox"):
+        with _INBOX_CACHE_LOCK:
+            cached = _INBOX_CACHE.get(sid)
+            if cached is not None and time.monotonic() - cached[0] < INBOX_CACHE_TTL:
+                return cached[1], cached[2]
+        status, response = _api("GET", f"/api/session/{sid}/inbox")
+        if status != 200:
+            return status, response if isinstance(response, dict) else {"error": str(response)}
+        raw = response.get("data") if isinstance(response, dict) else response
+        items = []
+        for entry in raw if isinstance(raw, list) else []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+                continue
+            # The inbox is a union: synthetic, compaction and move entries are not
+            # prompts the user typed, so they must not become editable pending rows.
+            kind = entry.get("type")
+            if kind is not None and kind != "user":
+                continue
+            payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+            # The prompt carries the internal context card; the pending row and its
+            # Edit action show only what the user wrote.
+            text = strip_context_card(payload.get("text") or "")
+            if not text.strip():
+                continue
+            items.append({
+                "id": entry["id"],
+                "text": text,
+                "delivery": entry.get("delivery") or "steer",
+            })
+        payload = {"items": items}
+        with _INBOX_CACHE_LOCK:
+            _INBOX_CACHE[sid] = (time.monotonic(), 200, payload)
+        return 200, payload
 
 
 def cancel_inbox(sid: str, item: str) -> tuple[int, dict]:
     """Cancels one undelivered inbox prompt."""
-    status, response = _api("DELETE", f"/api/session/{sid}/inbox/{item}")
-    if status not in (200, 204):
-        return status, response if isinstance(response, dict) else {"error": str(response)}
+    with _session_lock(sid, "inbox"):
+        status, response = _api("DELETE", f"/api/session/{sid}/inbox/{item}")
+        if status not in (200, 204):
+            return status, response if isinstance(response, dict) else {"error": str(response)}
+        _inbox_cache_invalidate(sid)
     return 200, {"cancelled": True}
 
 
@@ -3213,6 +3233,8 @@ def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
             return False
         turn.update(fields)
         _write_turn(sid, turn)
+        if fields.get("state") in ("done", "failed"):
+            _inbox_cache_invalidate(sid)
         return True
 
 
@@ -3766,6 +3788,7 @@ class Handler(BaseHTTPRequestHandler):
                     "accepted": False,
                     "error": _error_text(response, "prompt failed"),
                 })
+            _inbox_cache_invalidate(sid)
             current = get_turn(sid)
             if current and current.get("id") == running_pending["id"] \
                     and current.get("state") == "pending":
@@ -3807,6 +3830,7 @@ class Handler(BaseHTTPRequestHandler):
                 "accepted": False,
                 "error": _error_text(response, "prompt failed"),
             })
+        _inbox_cache_invalidate(sid)
         return self._start_turn(sid, response, prompt, page_scope)
 
     def log_message(self, fmt, *args):  # stay quiet
@@ -4100,6 +4124,7 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             _forget_turns(parts[1])
+            _inbox_cache_invalidate(parts[1])
             SESSION_PAGES.delete(parts[1])
             return self._send(200 if status < 400 else status, {"deleted": status < 400})
         return self._send(404, {"error": "unknown path"})

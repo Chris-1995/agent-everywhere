@@ -76,6 +76,22 @@ class FileChatCacheStoreTest {
     }
 
     @Test
+    fun savesAndLoadsProvisionalUserTime() {
+        val dir = Files.createTempDirectory("chat-cache-test")
+        try {
+            val cache = ChatCache(
+                hash = "abc123",
+                messages = listOf(Message("user", "Steered", 2, provisional = true)),
+            )
+            FileChatCacheStore(dir).save("ses_one", cache)
+
+            assertEquals(cache, FileChatCacheStore(dir).load("ses_one"))
+        } finally {
+            deleteTree(dir)
+        }
+    }
+
+    @Test
     fun savesAndLoadsOlderPageState() {
         val dir = Files.createTempDirectory("chat-cache-test")
         try {

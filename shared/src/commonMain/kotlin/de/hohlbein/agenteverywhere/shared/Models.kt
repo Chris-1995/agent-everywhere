@@ -98,6 +98,8 @@ data class Message(
     val agent: String? = null,
     val activity: ToolActivity? = null,
     val page: String? = null,
+    /** A sent user message carries the prompt response time until history reconciles it. */
+    val provisional: Boolean = false,
 )
 
 data class Reply(

@@ -55,7 +55,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   repeat (role, time, text) only once and at its newest position. `pending` mirrors
   opencode's inbox for the pending list (`refreshInbox`, `cancelPending`); cancelling marks
   an in-flight follow-up by local sequence only when exactly one send matches the text;
-  ambiguous same-text sends keep their results visible. `PhoneChat.kt` maps that state for the phone
+  ambiguous same-text sends keep their results visible. Concurrent sends complete in local
+  send order, not HTTP completion order, and a sent user message keeps
+  `Message.provisional` (persisted in the chat cache) because a steered response carries
+  the inbox arrival time; `HistorySync` matches it to the delivered history message by
+  role/text/time and drops the stale cached copy on reopen. `PhoneChat.kt` maps that state for the phone
   (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`

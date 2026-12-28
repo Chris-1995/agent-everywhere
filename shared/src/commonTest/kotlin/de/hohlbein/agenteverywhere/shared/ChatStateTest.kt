@@ -230,8 +230,9 @@ class ChatStateTest {
             state.messages!!.map { it.role },
         )
         assertEquals(
-            listOf("Hello", "second", "  Any failures? ", "Answer"),
+            listOf("Hello", "  Any failures? ", "second", "Answer"),
             state.messages!!.map { it.text },
+            "concurrent sends keep the local send order",
         )
         assertEquals("Answer", state.messages!!.last().text)
         assertEquals(3L, state.messages!!.last().time)
@@ -1202,6 +1203,72 @@ class ChatStateTest {
         assertEquals(
             listOf(hello, firstUser, firstAnswer, remote, secondUser, secondAnswer),
             state.messages,
+        )
+    }
+
+    @Test
+    fun steeredFollowUpReconcilesItsArrivalTimeWithHistoryOnReopen() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val firstUser = Message("user", "one", 1000)
+        val secondArrival = Message("user", "two", 1100)
+        val secondDelivered = Message("user", "two", 1950)
+        val answer = Message("assistant", "Combined answer", 2050)
+        val store = MemoryChatCacheStore(
+            mapOf("ses_one" to ChatCache("hash-1", listOf(hello))),
+        )
+        val firstGate = CompletableDeferred<Reply>()
+        val secondGate = CompletableDeferred<Reply>()
+        var serverHash = "hash-1"
+        val client = ChatFakeBridgeClient(
+            hashResult = { serverHash },
+            updateResult = { _, after ->
+                assertEquals("hash-1", after)
+                HistoryUpdate(
+                    changed = true,
+                    hash = "hash-2",
+                    messages = listOf(firstUser, secondDelivered, answer),
+                )
+            },
+            historyResult = { error("history must not be fetched after a hash match") },
+        )
+        client.onProgressActivity = { text, _, _ ->
+            if (text == "one") firstGate.await() else secondGate.await()
+        }
+        val state = ChatState(client, "ses_one", store)
+        assertEquals(listOf(hello), state.messages)
+
+        val first = launch { state.send("one") }
+        while (client.said.size < 1) kotlinx.coroutines.yield()
+        val second = launch { state.send("two") }
+        while (client.said.size < 2) kotlinx.coroutines.yield()
+
+        // The follow-up poll returns first but stays behind its earlier send.
+        secondGate.complete(Reply("Combined answer", secondArrival, 2050))
+        kotlinx.coroutines.yield()
+        firstGate.complete(Reply("Combined answer", firstUser, 2050))
+        first.join()
+        second.join()
+        serverHash = "hash-2"
+        assertEquals(
+            listOf("Hello", "one", "two", "Combined answer"),
+            state.messages!!.map { it.text },
+        )
+        assertTrue(state.messages!!.first { it.text == "two" }.provisional)
+
+        val appended = store.load("ses_one")!!
+        assertEquals("hash-1", appended.hash)
+        assertTrue(appended.messages.first { it.text == "two" }.provisional)
+
+        val reopened = ChatState(client, "ses_one", store)
+        reopened.load()
+
+        assertEquals(
+            listOf(hello, firstUser, secondDelivered, answer),
+            reopened.messages,
+        )
+        assertEquals(
+            ChatCache("hash-2", listOf(hello, firstUser, secondDelivered, answer)),
+            store.load("ses_one"),
         )
     }
 

@@ -1306,6 +1306,42 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body, {"cancelled": True})
         self.assertEqual(calls, [("DELETE", "/api/session/ses_x/inbox/msg_1")])
 
+    def test_inbox_is_cached_briefly_and_cancel_invalidates_it(self):
+        calls = []
+        items = [{"id": "msg_1", "type": "user", "payload": {"text": "one"}}]
+
+        def fake_api(method, path, **kwargs):
+            calls.append((method, path))
+            if method == "DELETE":
+                items.clear()
+                return 204, {}
+            return 200, {"data": list(items)}
+
+        with unittest.mock.patch.object(self.bridge, "_api", side_effect=fake_api):
+            first = self._get("/sessions/ses_x/inbox")
+            second = self._get("/sessions/ses_x/inbox")
+            self.assertEqual(first, second)
+            self.assertEqual(calls, [("GET", "/api/session/ses_x/inbox")])
+
+            code, body = self._delete("/sessions/ses_x/inbox/msg_1")
+            self.assertEqual(code, 200)
+            self.assertEqual(body, {"cancelled": True})
+            code, body = self._get("/sessions/ses_x/inbox")
+            self.assertEqual(code, 200)
+            self.assertEqual(body, {"items": []})
+            self.assertEqual(
+                calls,
+                [
+                    ("GET", "/api/session/ses_x/inbox"),
+                    ("DELETE", "/api/session/ses_x/inbox/msg_1"),
+                    ("GET", "/api/session/ses_x/inbox"),
+                ],
+            )
+
+            self.bridge.INBOX_CACHE_TTL = 0
+            self._get("/sessions/ses_x/inbox")
+            self.assertEqual(len(calls), 4)
+
     def test_history_strips_context_card_from_user_text(self):
         history = {"data": [
             {"id": "msg_a", "type": "assistant", "time": {"created": 2000},

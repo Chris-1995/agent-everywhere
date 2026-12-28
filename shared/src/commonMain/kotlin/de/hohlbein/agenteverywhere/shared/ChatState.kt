@@ -1,6 +1,7 @@
 package de.hohlbein.agenteverywhere.shared
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -78,8 +79,10 @@ class ChatState(
     // was still in flight. Only follow-ups (sent while another send owned the turn) can
     // appear in the bridge inbox; the turn-owner send must never be suppressed.
     private data class ActiveSend(val seq: Long, val text: String, val followUp: Boolean)
+    private data class SendCompletion(val messages: List<Message>, val successful: Boolean)
     private var sendSeqCounter = 0L
     private val activeSends = mutableListOf<ActiveSend>()
+    private val sendCompletions = mutableMapOf<Long, SendCompletion>()
     private val cancelledSendSeqs = mutableSetOf<Long>()
     private val listeners = mutableListOf<() -> Unit>()
 
@@ -350,7 +353,8 @@ class ChatState(
             notifyChanged()
         }
         val seq = ++sendSeqCounter
-        activeSends += ActiveSend(seq, sentText, followUp = sending > 0)
+        val followUp = sending > 0
+        activeSends += ActiveSend(seq, sentText, followUp)
         sending++
         if (sending == 1) {
             partialAnswer = ""
@@ -358,6 +362,7 @@ class ChatState(
         }
         error = null
         changed()
+        var completed = false
         try {
             var result: Result<Reply>? = null
             var conflicts = 0
@@ -401,21 +406,25 @@ class ChatState(
             if (cancelled) {
                 if (sending == 1) partialAnswer = ""
                 applyPending(null)
+                val appended = completeSend(seq, SendCompletion(emptyList(), false))
+                completed = true
+                if (appended && cache != null) {
+                    withContext(ioDispatcher) { saveCache() }
+                }
                 if (!unreachable) refreshInbox()
                 return true
             }
-            if (finalResult.isSuccess) {
+            val completion = if (finalResult.isSuccess) {
                 val reply = finalResult.getOrThrow()
                 if (sending == 1) partialAnswer = ""
                 applyPending(null)
-                messages = appendSent(
-                    messages.orEmpty(),
+                SendCompletion(
                     listOf(
-                        reply.user,
+                        reply.user.copy(provisional = true),
                         Message("assistant", reply.answer, reply.time, page = reply.page),
                     ),
+                    successful = true,
                 )
-                unreachable = false
             } else {
                 val failure = finalResult.exceptionOrNull()!!
                 if (sending == 1) partialAnswer = ""
@@ -427,8 +436,11 @@ class ChatState(
                     error = failure.message ?: FALLBACK_ERROR
                     unreachable = failure.isBridgeUnreachable()
                 }
+                SendCompletion(emptyList(), false)
             }
-            if (finalResult.isSuccess && cache != null) {
+            val appended = completeSend(seq, completion)
+            completed = true
+            if (appended && cache != null) {
                 // Keep the old hash: the next open fetches the new tail and merges it,
                 // including other channels' messages sent around this turn. No hash
                 // round trip on the answer/notification path.
@@ -437,7 +449,14 @@ class ChatState(
             if (!unreachable) refreshInbox()
             return finalResult.isSuccess
         } finally {
-            activeSends.removeAll { it.seq == seq }
+            if (!completed) {
+                val appended = completeSend(seq, SendCompletion(emptyList(), false))
+                if (appended && cache != null) {
+                    withContext(NonCancellable) {
+                        withContext(ioDispatcher) { saveCache() }
+                    }
+                }
+            }
             cancelledSendSeqs.remove(seq)
             sending--
             if (sending == 0) {
@@ -446,6 +465,28 @@ class ChatState(
             }
             changed()
         }
+    }
+
+    /**
+     * Appends completed sends in local send order, so a burst shares the turn in the
+     * order the user sent it no matter which HTTP poll finishes first.
+     */
+    private fun completeSend(seq: Long, completion: SendCompletion): Boolean {
+        activeSends.removeAll { it.seq == seq }
+        sendCompletions[seq] = completion
+        var appended = false
+        while (true) {
+            val nextActive = activeSends.minOfOrNull { it.seq }
+            val nextDone = sendCompletions.keys.minOrNull() ?: break
+            if (nextActive != null && nextActive < nextDone) break
+            val done = sendCompletions.remove(nextDone) ?: break
+            if (done.successful) unreachable = false
+            if (done.messages.isNotEmpty()) {
+                messages = appendSent(messages.orEmpty(), done.messages)
+                appended = true
+            }
+        }
+        return appended
     }
 
     private fun Throwable?.isTurnConflict(): Boolean =

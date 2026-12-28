@@ -248,8 +248,11 @@ Existing routes:
   `{"items": [{"id", "text", "delivery"}]}` (from `/api/session/<id>/inbox`); only
   user entries with text are listed (synthetic, compaction and move entries are
   skipped) and the internal `[context card ...]` prefix is stripped from the text.
-  `DELETE /sessions/<id>/inbox/<item>` cancels one and returns `{"cancelled": true}`.
-  Both pass opencode's status through on failure.
+  Successful responses are cached per session for `INBOX_CACHE_TTL` (2 s) and
+  invalidated on prompt send, cancel, turn finish and delete, so polling clients
+  and a finishing burst share one opencode call. `DELETE /sessions/<id>/inbox/<item>`
+  cancels one, invalidates the cache and returns `{"cancelled": true}`. Both pass
+  opencode's status through on failure.
 - Card writes and channel meta writes are atomic (temp file + `os.replace`); card read,
   decision prompt and card write hold a per-session card lock so concurrent answers to one card
   are not lost, and a decision prompt also takes the session turn lock. `POST
