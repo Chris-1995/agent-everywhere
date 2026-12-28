@@ -224,9 +224,9 @@ fun AeChatScreen(
             updateInput("")
             scope.launch {
                 val handled = state.send(text) { revision++ }
-                if (handled && state.error != null) {
+                if (!handled) {
                     updateInput(restoreFailedSend(text, draft.value))
-                } else if (handled) {
+                } else if (state.error == null) {
                     state.messages?.lastOrNull()
                         ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
                         ?.let { currentOnAssistantAnswer(it) }

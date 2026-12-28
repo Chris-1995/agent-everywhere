@@ -510,7 +510,7 @@ class ChatStateTest {
             if (state.partialAnswer == "Half answer") previewSeen = true
         }
 
-        assertTrue(answered)
+        assertFalse(answered)
         assertTrue(previewSeen)
         assertEquals("", state.partialAnswer)
         assertFalse(state.waiting)
@@ -1896,5 +1896,28 @@ class ChatStateTest {
             listOf("Hello"),
             phoneChatUi(state, "").messages.map { it.text },
         )
+    }
+
+    @Test
+    fun pollFailureAfterAcceptedSendKeepsQueuedBubbleAndDoesNotRestoreComposer() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val client = ChatFakeBridgeClient(historyResult = { listOf(hello) })
+        client.onSayAccepted = { text, onAccepted ->
+            onAccepted(Message("user", text.trim(), 10, id = "m1"))
+        }
+        client.sayResult = { throw BridgeResponseException(502, "turn poll failed") }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val handled = state.send("Accepted but not answered")
+
+        assertTrue(handled)
+        assertFalse(state.waiting)
+        assertEquals("turn poll failed", state.error)
+        assertFalse(state.unreachable)
+        val messages = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "Accepted but not answered"), messages.map { it.text })
+        assertEquals(MessageState.Queued, messages.last().state)
+        assertEquals("m1", state.messages!!.last().id)
     }
 }

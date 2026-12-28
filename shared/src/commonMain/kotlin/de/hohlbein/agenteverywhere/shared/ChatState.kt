@@ -279,7 +279,11 @@ class ChatState(
         )
     }
 
-    /** Returns true when the send was attempted; failures are reported in [error]. */
+    /**
+     * Returns true when the bridge accepted the message (or the full turn completed).
+     * Returns false when the send was refused locally or never accepted; [error] holds the
+     * failure and an unaccepted optimistic bubble is marked failed.
+     */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
         fun changed() {
@@ -371,19 +375,30 @@ class ChatState(
             partialAnswer = ""
             // A 409 means a turn still runs elsewhere; keep its activity visible.
             applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
-            messages = messages.orEmpty().map { message ->
-                if (message.localId == localId) {
-                    message.copy(state = MessageState.Failed)
-                } else {
-                    message
+            val accepted = messages.orEmpty().any { it.localId == localId && it.state == MessageState.Queued }
+            if (accepted) {
+                // The bridge accepted the message; polling the answer failed after that.
+                // Keep the bubble queued and the error, but do not restore the composer.
+                error = failure.message ?: FALLBACK_ERROR
+                unreachable = failure.isBridgeUnreachable()
+            } else {
+                messages = messages.orEmpty().map { message ->
+                    if (message.localId == localId) {
+                        message.copy(state = MessageState.Failed)
+                    } else {
+                        message
+                    }
                 }
+                error = failure.message ?: FALLBACK_ERROR
+                unreachable = failure.isBridgeUnreachable()
             }
-            error = failure.message ?: FALLBACK_ERROR
-            unreachable = failure.isBridgeUnreachable()
+            waiting = false
+            changed()
+            return accepted
         }
         waiting = false
         changed()
-        if (result.isSuccess && cache != null) {
+        if (cache != null) {
             // Keep the old hash: the next open fetches the new tail and merges it,
             // including other channels' messages sent around this turn. No hash
             // round trip on the answer/notification path.
