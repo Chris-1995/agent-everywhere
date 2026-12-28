@@ -70,7 +70,7 @@ class SessionsScreen(
     private val vpn = VpnWatcher(carContext) { connected ->
         scope.launch {
             if (shouldReloadOnVpnReconnect(connected, state.loaded, state.unreachable)) {
-                flow.load()
+                reload()
             }
             invalidate()
         }
@@ -94,7 +94,7 @@ class SessionsScreen(
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 when (event) {
-                    Lifecycle.Event.ON_START -> flow.load()
+                    Lifecycle.Event.ON_START -> reload()
                     Lifecycle.Event.ON_DESTROY -> {
                         vpn.stop()
                         scope.cancel()
@@ -104,6 +104,11 @@ class SessionsScreen(
             }
         })
         vpn.start()
+        reload()
+    }
+
+    private fun reload() {
+        page = 0
         flow.load()
     }
 
@@ -111,7 +116,7 @@ class SessionsScreen(
         Log.d(CAR_E2E_LOG_TAG, "openSession=${session.id} kind=${session.kind.wire}")
         if (session.kind == SessionKind.DECISION) {
             screenManager.push(
-                DecisionScreen(carContext, session, client, onClosed = flow::load),
+                DecisionScreen(carContext, session, client, onClosed = ::reload),
             )
         } else {
             screenManager.push(ChatScreen(carContext, session, client))
@@ -151,6 +156,11 @@ class SessionsScreen(
         flow.open(session)
     }
 
+    private fun requestDelete(session: BridgeSession) {
+        Log.d(CAR_E2E_LOG_TAG, "deleteConfirm=${session.id}")
+        flow.requestDelete(session.id)
+    }
+
     private fun nextPage() {
         val next = (page + 1).coerceAtMost(SESSION_LIST_MAX_PAGES - 1)
         if (next == page) return
@@ -184,14 +194,14 @@ class SessionsScreen(
             sessions = state.sessions.orEmpty(),
             loading = state.sessions == null,
             error = state.loadError,
-            onRetry = flow::load,
+            onRetry = ::reload,
             status = status,
             creating = state.creating,
             createError = state.createError,
             onCreate = flow::create,
             onAddExisting = ::openAddExisting,
             onSelected = flow::open,
-            onDelete = { flow.requestDelete(it.id) },
+            onDelete = ::requestDelete,
             page = page,
             listLimit = contentLimit,
             onMore = ::nextPage,

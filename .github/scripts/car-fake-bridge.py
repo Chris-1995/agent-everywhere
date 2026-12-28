@@ -15,7 +15,6 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 FIXTURES_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bridge"
