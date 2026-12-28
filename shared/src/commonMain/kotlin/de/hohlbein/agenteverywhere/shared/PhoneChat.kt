@@ -39,8 +39,9 @@ fun phoneChatUi(
         // An unreachable bridge belongs in the status indicator, not an error row.
         error = state.error?.takeIf { !state.unreachable },
         bridgeOffline = state.unreachable,
-        // A running turn never blocks the composer.
-        canSend = state.messages != null && input.isNotBlank(),
+        // A running turn never blocks the composer; a history reload does, so a send
+        // cannot race the fetched merge and land before older messages.
+        canSend = state.messages != null && !state.reloading && input.isNotBlank(),
         activity = state.activityState,
         hasMoreOlder = state.hasMoreOlder,
         loadingOlder = state.loadingOlder,

@@ -63,7 +63,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   send order, not HTTP completion order, and a sent user message keeps
   `Message.provisional` (persisted in the chat cache) because a steered response carries
   the inbox arrival time; `HistorySync` matches it to the delivered history message by
-  role/text/time and drops the stale cached copy on reopen. The activity box is cleared
+  role/text/time and drops the stale cached copy on reopen. A successful reply clears
+  `partialAnswer` even while another send is still polling, and `PhoneChatUi.canSend`
+  stays off while `state.reloading` so a send cannot race the history merge. The activity box is cleared
   only when no local send and no remote pending turn remain, so a failed send keeps a
   running remote turn visible. Gate waits in `ChatStateTest` are bounded (5 s) and the
   two-send gate test waits for the first callback before starting the second, so a
@@ -1058,7 +1060,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   input lines, or a spinner with `Denkt nach…`; nothing is rendered when hidden. Car
   `buildChatTemplate(activity = ...)` adds one `Row` with `activityLine`, `ChatScreen` no
   longer treats a running turn as full-template loading so the line stays visible, and a
-  conversation reply rejected while `state.waiting` posts a reply-failure notification.
+  conversation reply while `state.waiting` is sent like any other; when sending fails
+  `ChatScreen.reply` shows a `CarToast` with `state.error` or `Message not sent. Try again.`
+  (the notification-reply service still posts `postReplyFailureNotification`).
 - Tests: `commonTest/ActivityTest.kt`, `ChatStateTest` transitions including pending-turn
   load, refresh-to-done and rejected-send activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
   and transport clear, `FileChatCacheStoreTest` roundtrip and `car/ChatTemplateTest`

@@ -778,6 +778,52 @@ class ChatStateTest {
     }
 
     @Test
+    fun successfulReplyClearsThePartialPreviewWhileAnotherSendPolls() = runBlocking {
+        val firstGate = CompletableDeferred<Reply>()
+        val secondGate = CompletableDeferred<Reply>()
+        val secondEntered = CompletableDeferred<Unit>()
+        var calls = 0
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        client.onProgress = { text, onPartial ->
+            calls++
+            val call = calls
+            if (call == 2) secondEntered.complete(Unit)
+            onPartial("Streamed $call")
+            runBlocking {
+                withTimeout(5_000) {
+                    if (call == 1) firstGate.await() else secondGate.await()
+                }
+            }
+            Reply("Final $call", Message("user", text, 10L * call), 20L * call)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val first = launch { state.send("one") }
+        awaitChatTest { client.said.size >= 1 }
+        val second = launch { state.send("two") }
+        withTimeout(5_000) { secondEntered.await() }
+        awaitChatTest { state.partialAnswer == "Streamed 2" }
+
+        firstGate.complete(Reply("Final 1", Message("user", "one", 10L), 20L))
+        first.join()
+
+        assertEquals("", state.partialAnswer)
+        assertTrue(state.waiting)
+        assertEquals(
+            listOf("Hello", "one", "Final 1"),
+            phoneChatUi(state, "").messages.map { it.text },
+        )
+
+        secondGate.complete(Reply("Final 2", Message("user", "two", 20L), 30L))
+        second.join()
+        assertEquals("", state.partialAnswer)
+        assertFalse(state.waiting)
+    }
+
+    @Test
     fun partialAnswerKeepsMarkdownForTheRenderer() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },

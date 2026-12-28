@@ -446,7 +446,8 @@ class ChatState(
             }
             val completion = if (finalResult.isSuccess) {
                 val reply = finalResult.getOrThrow()
-                if (sending == 1) partialAnswer = ""
+                // A successful reply replaces the preview even while another send polls.
+                partialAnswer = ""
                 applyPending(null)
                 SendCompletion(
                     listOf(

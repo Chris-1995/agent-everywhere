@@ -111,6 +111,11 @@ class PhoneChatUiTest {
         assertFalse(phoneChatUi(state, "   ").canSend)
         assertTrue(phoneChatUi(state, "Any failures?").canSend)
 
+        state.beginLoad()
+        assertFalse(phoneChatUi(state, "during reload").canSend)
+        state.load()
+        assertTrue(phoneChatUi(state, "after reload").canSend)
+
         var waitingUi: PhoneChatUi? = null
         client.onSay = { waitingUi = phoneChatUi(state, "next") }
         assertTrue(state.send("Any failures?"))
