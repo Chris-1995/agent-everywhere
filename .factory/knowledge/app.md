@@ -1491,8 +1491,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   assistant text may be replaced, and `continuation` matches a growing answer.
   `mergeChatMessages`/`mergeOlderMessages`/`splitOlderMessages`/`dropDuplicates` and
   `ChatState.remainingOptimistic` use it; `appendSent` uses it with exact text for both
-  roles so distinct turns that share a timestamp stay separate. `messageKey` remains
-  the id-or-`role|time` persistence key.
+  roles so distinct turns that share a timestamp stay separate and replaces a matched
+  message in place (never moving it to the end, so a concurrent refresh cannot reorder
+  confirmed history). `messageKey` remains the id-or-`role|time` persistence key.
 - On reload `ChatState` reconciles optimistic bubbles against incoming history, drops a
   matched optimistic copy (history authoritative), drops failed unaccepted sends, and
   keeps still-pending sends. A `Sending` bubble without an accepted id/time matches the
@@ -1503,8 +1504,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   unambiguous. An optimistic bubble is trimmed while the unchanged raw text still goes to
   `say`; the `Accepted` update copies `accepted.text`/id/time. Starting a new send drops
   earlier failed bubbles so a retry leaves one copy. `loadOlder` reconciles optimistic
-  bubbles against the page's newer tail the same way. Cache writes exclude optimistic
-  copies. `AeChatScreen` renders one
+  bubbles the same way, matching against the page's incoming messages (`older`+`newer`)
+  rather than the merged confirmed list. Cache writes exclude optimistic copies.
+  `AeChatScreen` renders one
   state marker on each user bubble (`Sending`/`Queued`/`Delivered`/`Failed`, test tags
   `message_state_<state>`), with history bubbles shown as `Delivered`. Car chat and
   history map messages through `chatMessages(state, includePartial = false)` and prefix

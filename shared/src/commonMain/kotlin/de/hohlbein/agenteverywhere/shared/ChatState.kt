@@ -166,7 +166,8 @@ class ChatState(
                 val latestConfirmed = latest.filterNot(::isOptimistic)
                 val withOlder = mergeOlderMessages(latestConfirmed, page.older)
                 val mergedConfirmed = mergeChatMessages(withOlder, page.newer)
-                messages = mergedConfirmed + remainingOptimistic(latest, mergedConfirmed, mergedConfirmed)
+                val incoming = (page.older + page.newer).filter { it.text.isNotBlank() }
+                messages = mergedConfirmed + remainingOptimistic(latest, incoming, mergedConfirmed)
                 val more = page.hasMore && page.next != null
                 olderNext = if (more) page.next else null
                 hasMoreOlder = more
@@ -381,8 +382,8 @@ class ChatState(
             val reply = result.getOrThrow()
             partialAnswer = ""
             applyPending(null)
-            // Replace this send's bubble with the stored turn, keeping an already
-            // loaded copy from a concurrent history refresh in its newest position.
+            // Replace this send's bubble with the stored turn. A copy already loaded by a
+            // concurrent history refresh stays in place so confirmed history is not reordered.
             // Keep other Queued orphans so history reconciliation can replace them.
             val confirmed = messages.orEmpty().filterNot {
                 it.localId == localId || it.state == MessageState.Failed || it.state == MessageState.Sending
@@ -472,12 +473,17 @@ class ChatState(
         }
     }
 
-    /** Appends a confirmed turn, replacing an identical already-loaded copy in place. */
+    /** Merges a confirmed turn, replacing an already-loaded copy in place so history order stays stable. */
     private fun appendSent(known: List<Message>, sent: List<Message>): List<Message> {
-        var result = known
+        val result = known.toMutableList()
         for (message in sent) {
             if (message.text.isBlank()) continue
-            result = result.filterNot { sameMessage(it, message, exactText = true) } + message
+            val index = result.indexOfFirst { sameMessage(it, message, exactText = true) }
+            if (index >= 0) {
+                result[index] = message
+            } else {
+                result += message
+            }
         }
         return result
     }
