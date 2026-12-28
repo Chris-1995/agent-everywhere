@@ -510,9 +510,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   on failure; `HttpBridgeClientTest` covers pending partial parsing and clearing on a
   dropped connection. The test drops one socket and resets the next, because JDK
   `HttpURLConnection` transparently retries a dropped GET once before the client sees the
-  `IOException`. Phone E2E `chat_streamsPartialAnswer_beforeTurnEnds` uses
-  `FakeBridgeServer.streamingSay` with `partialAnswer` / `finishStreamedTurn` and the
-  `/sessions/<id>/turn` fake route.
+  `IOException`. `commonTest/ChatControllerTest.kt` covers the waiting state, failed
+  send and streaming partial answer (`sendStreamsPartialAnswerBeforeTurnEnds`); the phone
+  E2E suite has no streaming test or fake streaming support.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
   `CHAT_TURNS = 10`, oldest first, waiting spinner and answer time, blank send ignored in
   both UI and state, second send ignored while waiting) and maps it through shared
@@ -802,8 +802,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   with the header and `VPN offline` status pill visible (with a `sessionListGate` on
   `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh gesture showing the
   `sessions_reloading` row while its `GET /sessions` is in flight, composer short and
-  long multi-line paste with cursor placement, markdown preview/chat, waiting and failed
-  send, decision selection/end, remove-from-list cancel/confirm (server session kept,
+  long multi-line paste with cursor placement, markdown preview/chat,
+  decision selection/end, remove-from-list cancel/confirm (server session kept,
   no DELETE request), the remove dialog at 1.5x accessibility font scale, the content
   reload row after removal (gated list latch and fast pull), empty-list creation,
   list error/retry,
@@ -1058,10 +1058,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `load()` checks `pendingTurn` (unless a local send is waiting) so a chat opened during
   a turn started elsewhere shows that turn's activity; a pending turn without a tool is
   `Thinking`, never an older history message's activity. While `pendingElsewhere` is
-  true, `AeChatScreen` and the car `ChatScreen` poll `refreshPending()` every second,
-  update the tool activity and reload history once the remote turn ends (a reachable HTTP
-  error such as the bridge's 502 for a failed turn also ends it; transport failures are
-  retried). `send()` clears
+  true, the shared `ChatController` polls `refreshPending()` every `ACTIVITY_POLL_MS`
+  (1 s) in its own poll loop (the car `ChatScreen` keeps its own loop), updates the tool
+  activity and reloads history once the remote turn ends (a reachable HTTP error such as
+  the bridge's 502 for a failed turn also ends it; transport failures are retried).
+  `AeChatScreen` has no polling loop. `send()` clears
   the remote pending flag only on success and re-queries `pendingTurn()` after a rejected
   HTTP send, so a 409 keeps the remote activity box visible. `PhoneChatUi.activity` feeds
   `AeChatScreen`: a
@@ -1073,7 +1074,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Tests: `commonTest/ActivityTest.kt`, `ChatStateTest` transitions including pending-turn
   load, refresh-to-done and rejected-send activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
   and transport clear, `FileChatCacheStoreTest` roundtrip and `car/ChatTemplateTest`
-  activity row; phone E2E waits for `Denkt nach…` and its absence.
+  activity row; `ChatControllerTest` covers the pending poll loop and `Denkt nach…` comes
+  from `PhoneChatUi.activity`, checked in shared tests; no phone E2E test waits for it.
 
 ## Phone session list UI, Add Existing and local delete (#140, 2026-12-22)
 
@@ -1447,7 +1449,6 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` and `WAKE_LOCK`; `POST_NOTIFICATIONS` keeps its
   existing missing-only request in `MainActivity`.
 
-
 ## Shared BridgeClient role split (#208, 2026-12-27)
 
 - `shared/commonMain/.../BridgeClient.kt` splits the old 21-method `BridgeClient`
@@ -1460,6 +1461,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `say(sessionId, text, onPartial)` overloads that call the four-argument method, plus
   `sayAudio` (default throws `UnsupportedOperationException`).
 - Consumers take the narrowest role they call: `ChatState(client: ChatApi)`,
+  `ChatController(chat: ChatApi, models: ModelApi)`,
   `SessionsFlow(client: SessionListApi)`, `AddExistingFlow(client: ServerSessionsApi)`,
   `ModelPickerFlow(client: ModelApi)`, `DecisionPageFlow`/`DecisionState(client:
   DecisionApi)`, `CarPageState(client: CarPageApi)`, `AeSessionTreeScreen(client:
@@ -1470,17 +1472,40 @@ Application ID: `de.hohlbein.agenteverywhere`.
   default is gone.
 - Test fakes implement one role each (11 fakes shrunk from full `BridgeClient` to the
   role their subject uses).
-## Chat controller (#213, 2026-12-27)
+
+## Chat controller (#213, #214, 2026-12-27)
 
 - `commonMain/ChatController.kt` composes `ChatState` with `ModelPickerFlow` for one
-  session and stays Compose-free. It exposes the chat `state`, `modelState`, change
+  session and has no Compose UI. `shared` commonMain depends on `compose.runtime`, so
+  `ChatState` and `ModelPickerFlow` use `mutableStateOf` snapshot state (`car` depends on
+  `shared` and gets `compose.runtime` transitively). It exposes the chat `state`, `modelState`, change
   listeners (forwarding both composed states, no revision counter) and the actions
   `load`, `loadOlder`, `send`, `refreshPending`, `handleControlEvent` (host handler
   first, otherwise a button prompt through `markdownControlPrompt`), `loadModels`,
   `selectModel` and `onVpnChanged` (reconnect retry through
   `shouldReloadOnVpnReconnect` plus model reload). `onAssistantAnswer` fires only for a
-  successful send; a failed send leaves the error on `ChatState`. Unit tests live in
-  `commonTest/ChatControllerTest.kt`; `AeChatScreen` is not rewired yet (part 2).
+  successful send; a failed send leaves the error on `ChatState`. The controller owns
+  the pending-turn poll loop (`ensurePendingPolling`, one check at a time every
+  `ACTIVITY_POLL_MS` while `state.pendingElsewhere`) and the host callbacks
+  `onAssistantAnswer`/`onControlEvent` are mutable properties so the screen can refresh
+  them each composition. `ChatState.load()` applies a pending turn before it notifies
+  listeners, so the first load of a chat starts the poll loop for a turn running
+  elsewhere. `close()` cancels the poll job when the screen drops or replaces the
+  controller. (`AeDecisionPage` still uses `DecisionPageFlow` and `rememberReconnect`;
+  the car `ChatScreen` keeps its own poll loop.)
+- `AeChatScreen` only reads `ChatController` state and calls its actions: the controller
+  is remembered per session and started once (`start` loads history/models and arms VPN
+  reconnect), a `SideEffect` forwards later VPN changes to `onVpnChanged`, and a
+  `DisposableEffect` calls `close()` on dispose so a replaced session's poll stops.
+  Chat and model state is snapshot-observable (`mutableStateOf` in `ChatState` and
+  `ModelPickerFlow`), so the screen reads it directly with no revision tick or
+  screen-side polling loop. Layout, focus, link/page chooser, scroll-to-newest and the
+  pull-refresh frame hold stay in the screen. `PhoneChatScreen`, `DesktopChatScreen` and
+  the car `ChatScreen` keep their existing surfaces.
+- Unit tests in `commonTest/ChatControllerTest.kt` cover load, pending polling and
+  refresh, reconnect, control events, failed send, model choice, older pages, listener
+  removal and closing the controller; the instrumented E2E suite keeps layout, gestures,
+  navigation and screen wiring.
 
 ## Background answer notifications (#165, 2026-12-23)
 

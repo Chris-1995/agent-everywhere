@@ -1,6 +1,9 @@
 package de.hohlbein.agenteverywhere.shared
 
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -16,10 +19,16 @@ class ChatController(
     private val scope: CoroutineScope,
     cache: ChatCacheStore? = null,
     modelRecents: ModelRecentsStore? = null,
-    private val onAssistantAnswer: (Message) -> Unit = {},
-    private val onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
+    onAssistantAnswer: (Message) -> Unit = {},
+    onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
     onChange: () -> Unit = {},
 ) {
+    /** Host callbacks; updated by the screen so they always read the current props. */
+    @Volatile
+    var onAssistantAnswer: (Message) -> Unit = onAssistantAnswer
+    @Volatile
+    var onControlEvent: ((MarkdownControlEvent) -> Unit)? = onControlEvent
+
     private val listeners = mutableListOf(onChange)
 
     val state: ChatState = ChatState(chat, sessionId, cache)
@@ -37,10 +46,15 @@ class ChatController(
     private var loadInFlight = false
     private var loadOlderInFlight = false
     private var refreshInFlight = false
+    private var pendingPollJob: Job? = null
     private var lastVpnConnected: Boolean? = null
+    private var closed = false
 
     init {
-        state.addOnChangeListener { notifyChanged() }
+        state.addOnChangeListener {
+            notifyChanged()
+            ensurePendingPolling()
+        }
     }
 
     fun addOnChangeListener(listener: () -> Unit) {
@@ -53,6 +67,49 @@ class ChatController(
 
     private fun notifyChanged() {
         listeners.toList().forEach { it() }
+    }
+
+    /** Stops controller-owned work, like the pending-turn poll, when the screen drops it. */
+    fun close() {
+        closed = true
+        pendingPollJob?.cancel()
+        pendingPollJob = null
+    }
+
+    /**
+     * Starts the first load for this session and arms VPN reconnect handling.
+     * Safe to call once when the screen binds to the controller.
+     */
+    fun start(vpnConnected: Boolean) {
+        lastVpnConnected = vpnConnected
+        load()
+        loadModels()
+    }
+
+    /** Polls a turn that runs on another device until it ends, one check at a time. */
+    private fun ensurePendingPolling() {
+        if (closed || !state.pendingElsewhere || pendingPollJob?.isActive == true) return
+        pendingPollJob = scope.launch {
+            try {
+                while (state.pendingElsewhere) {
+                    delay(ACTIVITY_POLL_MS)
+                    if (!state.pendingElsewhere) break
+                    refreshPendingLocked()
+                }
+            } finally {
+                pendingPollJob = null
+            }
+        }
+    }
+
+    private suspend fun refreshPendingLocked() {
+        if (refreshInFlight) return
+        refreshInFlight = true
+        try {
+            state.refreshPending()
+        } finally {
+            refreshInFlight = false
+        }
     }
 
     /** Loads the chat history; a load already in flight wins. */
@@ -106,14 +163,7 @@ class ChatController(
     /** Re-checks a turn started elsewhere; one check at a time. */
     fun refreshPending() {
         if (refreshInFlight) return
-        refreshInFlight = true
-        scope.launch {
-            try {
-                state.refreshPending()
-            } finally {
-                refreshInFlight = false
-            }
-        }
+        scope.launch { refreshPendingLocked() }
     }
 
     /**

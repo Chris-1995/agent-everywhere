@@ -433,72 +433,6 @@ class PhoneE2ETest {
     }
 
     @Test
-    fun chat_showsWaiting_andSendFailureKeepsText() {
-        server.addSession(FakeSession(id = "chat-1", title = "Treadmill question"))
-        server.sayGate = CountDownLatch(1)
-        launchActivity()
-        waitForTag("session_row_chat-1")
-        onNodeWithTag("session_row_chat-1").performClick()
-        waitForTag("chat_input")
-        waitForText("No messages yet")
-        onNodeWithTag("chat_input").performTextInput("What happened last night?")
-        waitUntilTagEnabled("chat_send")
-        clickChatSend()
-        waitForText("Denkt nach…")
-        screenshot("04-chat-waiting")
-        server.sayGate?.countDown()
-        waitForText(fixtureReplyAnswer())
-        assertFalse(hasText("Denkt nach…"))
-
-        server.sayFailureStatus = 503
-        onNodeWithTag("chat_input").performTextInput("Please retry this")
-        waitUntilTagEnabled("chat_send")
-        clickChatSend()
-        waitForText("Send failed")
-        waitForInputText("Please retry this")
-        onNodeWithTag("chat_input").assertTextContains("Please retry this")
-        screenshot("05-chat-send-error")
-    }
-
-    @Test
-    fun chat_streamsPartialAnswer_beforeTurnEnds() {
-        val partialOne = "Checking the build log"
-        val partialTwo = "Checking the build log and tests"
-        val finalAnswer = "Checking the build log and tests. Everything is green."
-        server.addSession(FakeSession(id = "stream-1", title = "Stream answer"))
-        server.streamingSay = true
-        server.answerText = finalAnswer
-        launchActivity()
-        waitForTag("session_row_stream-1")
-        onNodeWithTag("session_row_stream-1").performClick()
-        waitForTag("chat_input")
-        waitForText("No messages yet")
-        onNodeWithTag("chat_input").performTextInput("What changed last night?")
-        sendMessage()
-
-        server.partialAnswer = partialOne
-        waitForText(partialOne)
-        onNodeWithText(partialOne).assertIsDisplayed()
-        screenshot("06-chat-streaming")
-
-        server.partialAnswer = partialTwo
-        waitForText(partialTwo)
-        assertFalse(hasText(partialOne))
-
-        server.partialAnswer = finalAnswer
-        waitForText(finalAnswer)
-        assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
-
-        server.finishStreamedTurn = true
-        waitForText("What changed last night?")
-        assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
-        assertFalse(hasText(partialTwo))
-        assertFalse(hasText("Denkt nach…"))
-        onNodeWithText("What changed last night?").assertIsDisplayed()
-        screenshot("07-chat-streamed-answer")
-    }
-
-    @Test
     fun decision_selectsAnswers_andEndsCard() {
         server.addSession(
             FakeSession(id = "decision-1", title = "Choose the test setup", kind = "decision"),
@@ -1986,52 +1920,6 @@ class PhoneE2ETest {
             nodes.isNotEmpty() &&
                 SemanticsProperties.TextSelectionRange in nodes.first().config &&
                 nodes.first().config[SemanticsProperties.TextSelectionRange] == expected
-        }
-    }
-
-    // Focusing the field opens the keyboard, and the composer only moves above it
-    // after the IME inset reaches Compose. On the slow emulator a tap at the pre-IME
-    // position lands on the keyboard or gesture bar and the message is never sent.
-    // Wait for the send button to sit above the keyboard and stay there for a moment.
-    private fun clickChatSend() {
-        val rootHeight = compose.onRoot().fetchSemanticsNode().boundsInRoot.height
-        var last: Rect? = null
-        var stableSince = 0L
-        compose.waitUntil(timeoutMillis = 15_000) {
-            val bounds = try {
-                compose.onNodeWithTag("chat_send").fetchSemanticsNode().boundsInRoot
-            } catch (_: AssertionError) {
-                null
-            } catch (_: IllegalStateException) {
-                null
-            }
-            val now = System.nanoTime()
-            if (bounds != null && bounds == last && bounds.bottom <= rootHeight * 0.75f) {
-                if (stableSince == 0L) stableSince = now
-                now - stableSince >= 150_000_000L
-            } else {
-                last = bounds
-                stableSince = 0L
-                false
-            }
-        }
-        onNodeWithTag("chat_send").performClick()
-    }
-
-    // Taps Send and waits for the thinking row. The emulator can lose the touch while
-    // the IME window is still animating in (run 51433250121: the IME inset animation was
-    // force-finished 5 and 10 s after the composer opened and the click never reached the
-    // button - the input text stayed, Send stayed enabled, no turn started). One bounded
-    // wait and one retry ride that out; a second miss is a real failure.
-    private fun sendMessage() {
-        waitUntilTagEnabled("chat_send")
-        onNodeWithTag("chat_send").performClick()
-        try {
-            waitForText("Denkt nach…", timeout = 5_000)
-        } catch (_: ComposeTimeoutException) {
-            Log.i("E2E", "Send touch was lost, clicking once more")
-            onNodeWithTag("chat_send").performClick()
-            waitForText("Denkt nach…")
         }
     }
 

@@ -1,5 +1,8 @@
 package de.hohlbein.agenteverywhere.shared
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -157,8 +160,10 @@ class ModelPickerFlow(
     private val recents: ModelRecentsStore = InMemoryModelRecentsStore(),
     onChange: () -> Unit = {},
 ) {
-    var state: ModelPickerState = ModelPickerState(
-        recent = runCatching { recents.load() }.getOrDefault(emptyList()),
+    var state: ModelPickerState by mutableStateOf(
+        ModelPickerState(
+            recent = runCatching { recents.load() }.getOrDefault(emptyList()),
+        ),
     )
         private set
     private var loadInFlight = false
