@@ -2,9 +2,10 @@
 """Loopback fake bridge for the Android Auto E2E run.
 
 The car app is pointed at http://127.0.0.1:8765 through the debug-only
-`ae_debug_bridge_url` global setting and `adb reverse`. Requests are printed and
-appended to a log file so the E2E run can assert that the car screen loaded
-sessions from the bridge.
+`ae_debug_bridge_url` global setting and `adb reverse`. Responses come from the
+shared wire fixtures in `fixtures/bridge/`; requests are printed and appended to
+a log file so the E2E run can assert that the car screen loaded sessions from
+the bridge.
 """
 from __future__ import annotations
 
@@ -13,8 +14,24 @@ import json
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+FIXTURES_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bridge"
+FIXTURE_FILES = ("models.json", "session-with-pages.json", "reply.json")
+
+
+def _load_fixture(name: str) -> dict:
+    return json.loads((FIXTURES_DIR / name).read_text(encoding="utf-8"))
+
+
+FIXTURES = {name: _load_fixture(name) for name in FIXTURE_FILES}
+MODELS = FIXTURES["models.json"]
+REPLY = FIXTURES["reply.json"]
+
+# Eight sessions for the car E2E (#168): more than one host page, with a server-only
+# session (ses_car_8) that the Add Existing picker finds and adds to the local list.
 SESSIONS = [
     {
         "id": "ses_car_1",
@@ -123,6 +140,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path in ("/health", "/"):
             self._send(200, {"ok": True})
             return
+        if parsed.path == "/models":
+            self._send(200, MODELS)
+            return
         if parsed.path == "/sessions":
             limit = int((query.get("limit") or [str(len(SESSIONS))])[0])
             history_limit = int((query.get("history") or ["0"])[0])
@@ -130,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             for session in SESSIONS[: max(limit, 0)]:
                 item = dict(session)
                 if history_limit > 0:
-                    item["messages"] = session["messages"][-history_limit:]
+                    item["messages"] = session.get("messages", [])[-history_limit:]
                 else:
                     item.pop("messages", None)
                 sessions.append(item)
@@ -142,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
             if session is None:
                 self._send(404, {"error": "Unknown session"})
             else:
-                self._send(200, {"messages": session["messages"]})
+                self._send(200, {"messages": session.get("messages", [])})
             return
         if parsed.path.startswith("/sessions/") and parsed.path.endswith("/history/hash"):
             self._send(200, {"hash": "fakehash"})
@@ -168,10 +188,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             text = json.loads(body or b"{}").get("text", "")
             now = int(time.time() * 1000)
-            answer = "Answer from the car bridge"
+            reply = dict(REPLY)
+            answer = reply["answer"]
             session["messages"].append({"role": "user", "text": text, "time": now})
             session["messages"].append({"role": "assistant", "text": answer, "time": now + 1})
-            self._send(200, {"answer": answer, "time": now + 1, "user": {"text": text, "time": now}})
+            reply["time"] = now + 1
+            reply["user"] = dict(reply.get("user", {}))
+            reply["user"]["text"] = text
+            reply["user"]["time"] = now
+            self._send(200, reply)
             return
         self._send(404, {"error": "Not found"})
 

@@ -43,6 +43,7 @@ sealed interface CarPageBlock {
         override val id: String,
         val label: String = "",
         val options: List<CarPageOption> = emptyList(),
+        val context: String = "",
     ) : CarPageBlock
 
     data class Buttons(
@@ -56,6 +57,8 @@ sealed interface CarPageBlock {
         val value: String = "",
         val placeholder: String = "",
         val multiline: Boolean = false,
+        val context: String = "",
+        val selector: String = "",
     ) : CarPageBlock
 
     data class Image(
@@ -82,10 +85,13 @@ data class CarPageOption(
     val label: String = "",
     val text: String = "",
     val selected: Boolean = false,
+    val selector: String = "",
 )
 
 data class CarPageButton(
     val id: String,
     val label: String = "",
     val enabled: Boolean = true,
+    val context: String = "",
+    val selector: String = "",
 )
