@@ -412,6 +412,9 @@ class ChatScreen(
         )
         val messages = chatMessages(state, includePartial = false)
         val page = latestPageButton(session, messages)
+        val microphoneGranted =
+            carContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
         return buildChatTemplate(
             sessionId = session.id,
             title = session.title,
@@ -436,6 +439,7 @@ class ChatScreen(
             ),
             onOpenModel = ::openModel,
             voice = voice.state,
+            microphoneGranted = microphoneGranted,
             onVoice = ::onVoiceAction,
             onDiscardVoice = ::discardVoice,
         )

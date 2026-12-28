@@ -519,6 +519,57 @@ class ChatTemplateTest {
     }
 
     @Test
+    fun missingMicrophonePermissionRowSaysWhereToGrantIt() {
+        var requested = 0
+        val template = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            microphoneGranted = false,
+            onVoice = { requested++ },
+        )
+        val list = template.singleList!!
+        val index = list.items.indexOfFirst {
+            it is Row && it.title.toString() == VOICE_PERMISSION_TITLE
+        }
+        assertTrue(index >= 0)
+        val row = list.items[index] as Row
+        assertEquals(VOICE_PERMISSION_HINT, row.texts.single().toString())
+        list.select(index)
+        assertEquals(1, requested)
+
+        val denied = CarVoiceRecorder().apply {
+            start()
+            permissionDenied()
+        }
+        val deniedTemplate = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            voice = denied.state,
+            microphoneGranted = false,
+        )
+        val deniedRows = deniedTemplate.singleList!!.items.filterIsInstance<Row>()
+        assertEquals(
+            1,
+            deniedRows.count { it.title.toString() == VOICE_PERMISSION_TITLE },
+        )
+        assertTrue(
+            deniedRows.none { it.title.toString() == "Microphone permission denied" },
+        )
+
+        val granted = buildChatTemplate(
+            sessionId = "s1",
+            title = "Run",
+            messages = listOf(Message("user", "Hi")),
+            microphoneGranted = true,
+        )
+        val grantedRows = granted.singleList!!.items.filterIsInstance<Row>()
+        assertTrue(grantedRows.any { it.title.toString() == VOICE_RECORD_TITLE })
+        assertTrue(grantedRows.none { it.title.toString() == VOICE_PERMISSION_TITLE })
+    }
+
+    @Test
     fun voiceRowShowsIdleRecordingTranscribingAndRetryStates() {
         val idle = buildChatTemplate("s1", "Run", listOf(Message("user", "Hi")))
         val idleRows = idle.singleList!!.items.filterIsInstance<Row>()
