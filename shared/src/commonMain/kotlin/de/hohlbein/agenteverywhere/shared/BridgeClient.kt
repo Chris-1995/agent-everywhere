@@ -95,6 +95,17 @@ interface BridgeClient {
     /** Latest Lavish page of the session converted for car templates, or null when absent. */
     fun carPage(sessionId: String, url: String? = null): CarPage? = null
 
+    /**
+     * Fetches the page with local car input values and radio selections overlaid
+     * before the bridge plans and truncates the delivered rows.
+     */
+    fun refreshCarPage(
+        sessionId: String,
+        url: String? = null,
+        inputs: Map<String, String> = emptyMap(),
+        radios: Map<String, String> = emptyMap(),
+    ): CarPage? = carPage(sessionId, url)
+
     /** Sends one car page interaction to the bridge; returns the refreshed page model. */
     fun interactCarPage(
         sessionId: String,
@@ -102,6 +113,8 @@ interface BridgeClient {
         action: String,
         value: String? = null,
         url: String? = null,
+        inputs: Map<String, String> = emptyMap(),
+        radios: Map<String, String> = emptyMap(),
     ): CarPage? = null
 
     fun card(sessionId: String): DecisionCard?

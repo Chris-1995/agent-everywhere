@@ -1129,35 +1129,38 @@ Application ID: `de.hohlbein.agenteverywhere`.
   when host API >= 8 and the page has radio groups, `PaneTemplate` for short
   non-interactive pages (<= 4 rows, <= 2 actions), `MessageTemplate` for loading,
   errors and unsupported-only fallback, and `SearchTemplate` for text inputs.
-  Templates keep at most `CAR_PAGE_MAX_ROWS = 6` rows (host default list limit),
-  truncate titles/secondary text to 80/120 chars, never set loading spinners for page
-  states, and append the fallback summary + phone hint when elements are unsupported
-  or pruned. Pane text rows carry a second line and add the phone hint when text is
-  still clipped; long text runs split into 200-character rows instead of dropping the
-  remainder. The chat template caps its item list at six (`CHAT_MAX_ITEMS`), keeping
-  the conversation, activity and error rows and filling remaining slots with page,
-  load-older and history rows, and `ChatScreen` derives the open page URL/title from
-  newer chat messages (`latestPageButton`) before falling back to the session snapshot.
-  When inputs outnumber the room on a page with content, the input area is
-  capped to two rows (one visible input plus `CAR_PAGE_MORE_INPUTS_TITLE`) so at least
-  three content rows and the phone hint stay visible; inputs render bottom-most within
-  the same row budget, a single input is one bottom `Speak answer` row (microphone
-  icon), multiple inputs each open their own `CarPageInputScreen`, and inputs beyond
-  the budget collapse into the `More fields on the phone` row carrying the phone hint,
-  with the last visible input row keeping the microphone icon. An interaction error on
-  a loaded page is shown as a tappable reload row above the content; the next
-  successful interaction clears it. `CarPageState.interact` resets its lock in `finally`
-  and rethrows `CancellationException` without setting an error, so cancelling an input
-  screen cannot leave the page locked. `CarPageInputScreen`
+  `bridge.py` owns the car row budget (`CAR_PAGE_MAX_ROWS = 6`, host default list
+  limit) and row text caps (`CAR_PAGE_ROW_TITLE_MAX = 80`,
+  `CAR_PAGE_ROW_TEXT_MAX = 120`) and delivers the final rows; `CarPageTemplate.kt`
+  lays the delivered rows out without local truncation, prepends only its status and
+  interaction-error rows, and never sets loading spinners for page states. The bridge
+  reserves rows for the car-added status/error rows and plans the microphone/input,
+  content and phone-hint rows, including the `Speak answer` microphone row,
+  `More fields on the phone` summary and fallback summary + phone hint. Pane pages
+  render the delivered non-interactive rows plus status rows as title-only rows and show
+  the delivered page image once on the pane itself, never also as a row icon. The chat template caps its
+  item list at six (`CHAT_MAX_ITEMS`), keeping the conversation, activity and error rows
+  and filling remaining slots with page, load-older and history rows, and `ChatScreen`
+  derives the open page URL/title from newer chat messages (`latestPageButton`) before
+  falling back to the session snapshot. A single input is the bottom `Speak answer` row
+  (microphone icon), multiple inputs each open their own `CarPageInputScreen`, and
+  inputs beyond the bridge budget collapse into the `More fields on the phone` row
+  carrying the phone hint, with the last visible input row keeping the microphone icon.
+  An interaction error on a loaded page is shown as a tappable reload row above the
+  content; the next successful interaction clears it. `CarPageState.interact` resets its
+  lock in `finally` and rethrows `CancellationException` without setting an error, so
+  cancelling an input screen cannot leave the page locked. `CarPageInputScreen`
   shares the parent's `CarPageState` and reports the updated page back through
   `onUpdated`; every draft change invalidates the template so the Send answer row
   enables as soon as speech recognition fills the field. It uses `SearchTemplate` with
   `setShowKeyboardByDefault(false)` so the host speech-to-text input is primary and the
   keyboard stays optional when parked; after submit it pops back and `CarPageScreen`
-  schedules a bounded background reload (`CarPageState.refresh`, 1.5 s and 4 s) merging
-  local form state over the fresh HTML so the submitted value stays visible and agent
-  page updates arrive. `CarPageScreen` also schedules that refresh after radio/button
-  interactions. `bridge.py` allocates text block ids through `unique_id` (no collision
+  schedules a bounded background reload (`CarPageState.refresh`, 1.5 s and 4 s) sending
+  local input/radio state with `POST /sessions/<id>/car-page` so the bridge overlays it
+  on fresh HTML and recomputes rows while agent page updates arrive. `CarPageScreen`
+  also schedules that refresh after radio/button interactions, and interactions send the
+  same local form state so overlays keep rows in sync. `bridge.py` allocates text block
+  ids through `unique_id` (no collision
   with `<input id="text-N">`), and a text block or heading cut at
   `CAR_PAGE_TEXT_MAX = 240` records `more text` in the fallback so the car shows the
   phone hint. Unreferenced session pages attach before explicit page buttons on the
@@ -1207,8 +1210,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (keyboard off by default, title search, newest-first server sessions from
   `serverSessions(limit=20, offset, historyLimit=1)`). `AddExistingState` now carries
   `unreachable` (transport failures only) so the car derives its status and retries on
-  VPN reconnect. Rows show title and plain-text preview truncated with `carRowText`
-  (`CAR_PAGE_ROW_TITLE_MAX`/`CAR_PAGE_ROW_TEXT_MAX`), blank titles use
+  VPN reconnect. Rows show the session title and plain-text preview as delivered and
+  let the host wrap/clip visually (no local truncation), blank titles use
   `Untitled session` and empty previews `No messages yet`; loading, empty
   (`No server sessions`/`No sessions found`), reachable error/retry and offline status
   rows stay within `ADD_EXISTING_MAX_ITEMS = 6`, and a truncated list ends with
@@ -1220,11 +1223,63 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `CarSessionsState.withSession`), pops the picker so back from the opened session
   returns to the session list, and opens `ChatScreen` or `DecisionScreen` by kind.
   Car removal remains local only (no server DELETE).
-- Tests: `car/src/test/.../AddExistingTemplateTest.kt` covers row budget/truncation,
+- Tests: `car/src/test/.../AddExistingTemplateTest.kt` covers row budget/layout,
   selection, loading/empty/error/offline states and search callbacks;
   `SessionListTemplateTest` covers the Add Existing row and selection index mapping;
   `CarSessionsStateTest` covers `withSession`; shared `AddExistingTest` covers
   `unreachable`.
+
+## Phone foreground watch (#199, 2026-12-23)
+
+- `MainActivity` starts `PhoneWatchService` (`startForegroundService`, `START_STICKY`,
+  `foregroundServiceType="specialUse"`, `WAKE_LOCK`) with the current bridge URL and the
+  debug VPN override. The service owns a `Dispatchers.IO` scope, a low-importance channel
+  `agent-everywhere-watch` and the standing notification `Agent Everywhere läuft` with a
+  `Stop` action; `onTaskRemoved` keeps it running. The loop polls all sessions at
+  `WATCH_IDLE_POLL_MS = 10 s` when no turn is pending, switches to `WATCH_POLL_MS = 1 s`
+  and holds the partial wake lock only while a turn is pending, not timed out, and the
+  connection is `WATCHING`; a timed-out turn or an offline bridge releases the lock and
+  falls back to the idle interval (a late answer is still found), and the standing
+  notification is only re-posted when its text changes. With no local sessions it
+  re-reads `local-chats.json` without network calls or a wake lock. The bridge URL and
+  debug override persist in `phone-watch` prefs so a sticky restart resumes without the
+  activity.
+- Shared `PhoneWatcher` (`shared/commonMain/PhoneWatch.kt`) polls `pendingTurn` for the
+  device-local sessions from `local-chats.json`, holds the loop outside Compose, seeds its
+  answer baseline from the last assistant message in `history(limit = 5)` when a session
+  is first seen (not from the local list preview, which is often the user's message),
+  calls `history` on every poll without a pending turn (not only when an observed pending
+  turn ends), so a turn that starts and ends between two idle polls is still reported,
+  and reports only a changed assistant answer. `WatchSession` carries only id, title and
+  kind. A transient 5xx history response keeps the pending turn for the next poll; only
+  a successful fetch or a definite 4xx clears it. The default clock is
+  `currentTimeMillis()` (commonMain expect / jvmCommonMain actual, like `ioDispatcher`).
+  `WATCH_ANSWER_TIMEOUT_MS = 5 min` reports a pending turn once through the standing
+  notification and a timeout notification; `VPN offline`, `Bridge unreachable`,
+  `Waiting for an answer`, `No answer after 5 minutes` are the visible states. The
+  `seen`/`pendingSince`/`timedOut` snapshot is persisted in `phone-watch` prefs and
+  `PhoneWatchTest` covers answer dedupe, a turn finishing between two idle polls,
+  restart, timeout, failed turns, transient history errors and offline states.
+- `postAnswerNotification` keeps a durable last-64 SHA-256 answer ledger in
+  `answer-notifications` prefs through `AnswerLedger` (`car/AnswerLedger.kt`, with
+  `answerNotificationKey` and a small `AnswerLedgerStore` interface), so phone chat, car
+  chat, notification replies and the background service never post the same
+  session/time/text answer twice; a duplicate ledger hit returns `true` so an
+  `AnswerWatcher` caller records the answer as delivered. The phone service hands
+  answers to `postAnswerAndRemember`, which also records them in `answer-watch.json`,
+  so the 10-second foreground watch and the 15-minute #165 job share state and never
+  double-post. `AnswerLedgerTest` covers duplicate, persistence and
+  64-key eviction; the instrumented `watchService_showsStandingNotification_withStopAction`
+  checks the standing notification and its Stop action.
+- Battery exemption: `PhoneBackground.kt` exposes `isBatteryOptimizationIgnored`,
+  `openBatteryOptimizationSettings` (request intent with settings fallback),
+  `BatteryExemptionBanner` and `BatteryExemptionDialog`. While the app is not exempt the
+  phone session list shows a banner below the header (`Allow background so answers are
+  noticed` with `Set up`, test tag `battery_banner`); tapping it opens the dialog (tag
+  `battery_dialog`) which explains why and how to grant it. There is no `Background`
+  header action. The manifest declares `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
+  `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` and `WAKE_LOCK`; `POST_NOTIFICATIONS` keeps its
+  existing missing-only request in `MainActivity`.
 
 ## Chat controller (#213, 2026-12-27)
 
@@ -1317,6 +1372,36 @@ Application ID: `de.hohlbein.agenteverywhere`.
   guide (https://developer.android.com/design/ui/cars/guides/components/row); the
   `setTitle` javadoc states no line count. `Row.addText` secondary text is up to 2 lines
   in a `ListTemplate` (two strings: one line each; one string: wraps up to 2 lines;
+  longer text is truncated while driving, shown in full only when parked).
+- The library sets no character counts, so the 80/120-character caps are app budgets
+  and live only in `bridge.py` (`CAR_PAGE_ROW_TITLE_MAX`, `CAR_PAGE_ROW_TEXT_MAX`), which
+  also owns the six-row budget (`CAR_PAGE_MAX_ROWS = 6`, `CAR_PAGE_CAR_RESERVE = 3`).
+  The car module only lays out the delivered rows; see the #219 section below and
+  `docs/architecture.md` "Car template limits".
+
+## CarPage rows owned by the bridge (#219, 2026-12-27)
+
+- `bridge.py` is the single owner of the car page limits: `CAR_PAGE_MAX_ROWS = 6`
+  (ListTemplate default), `CAR_PAGE_ROW_TITLE_MAX = 80`, `CAR_PAGE_ROW_TEXT_MAX = 120`,
+  and it reserves `CAR_PAGE_CAR_RESERVE = 3` rows (up to two status rows plus one
+  interaction-error row) before planning microphone/input rows, page content and the
+  phone-hint row. `lavish_html_to_car_page` and `apply_car_page_interaction` return a
+  final `rows` list (`title`, optional `text`, `action`/`element`/`option`, `enabled`,
+  `image`, `mic`); truncation and row selection happen only there and are tested in
+  `tests/test_project.py`. The car sends its local input values and radio selections as
+  `inputs`/`radios` on `POST /sessions/<id>/car-page` refreshes and page interactions;
+  the bridge overlays them on fresh HTML before recomputing `rows`, so delivered rows
+  stay in sync with the merged form state without car-side truncation.
+- `CarPageTemplate.kt` has no title/text truncation constants or `carRowText`;
+  `CAR_PAGE_CONTENT_RESERVE`, `CAR_PAGE_MAX_ROWS`, `CAR_PAGE_ROW_TITLE_MAX` and
+  `CAR_PAGE_ROW_TEXT_MAX` are gone from the car module. The template maps the delivered
+  rows to Car `Row`s, wires `select`/`button`/`input`/`speak` actions and `mic`, and
+  prepends status/error rows. `CarPageTemplateTest` covers layout only. Other car
+  templates (Add Existing, Model Picker, Chat) also stopped local title/text truncation;
+  the host wraps and truncates visually.
+- Pane/List selection still uses the non-interactive delivered rows plus status rows;
+  a single-input page's `Speak answer` row is delivered by the bridge with `mic: true`.
+
   longer text is truncated while driving, shown in full only when parked). The library
   sets no character counts, so the 80/120 char caps in `bridge.py` and
   `CarPageTemplate.kt` are app budgets.

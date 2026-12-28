@@ -1047,6 +1047,12 @@ class HttpBridgeClientTest {
                {"type":"input","id":"note","label":"Note","value":"hi","multiline":true},
                {"type":"image","id":"img","url":"https://example.test/a.png","alt":"Diagram"}
              ],
+             "rows":[
+               {"title":"Choose a plan","text":"Pick one option below."},
+               {"title":"Starter","text":"Selected","action":"select","element":"plan","option":"starter"},
+               {"title":"Send","action":"button","element":"go","enabled":false},
+               {"title":"Speak answer","text":"Note: hi","action":"speak","element":"note","mic":true}
+             ],
              "fallback":"Not shown here: table.","phone_hint":"Full page on the phone"}
         """.trimIndent(),
     ) { stub ->
@@ -1065,6 +1071,14 @@ class HttpBridgeClientTest {
         assertTrue(loaded.inputs.single().multiline)
         assertEquals("Diagram", (loaded.blocks[5] as CarPageBlock.Image).alt)
         assertEquals("Full page on the phone", loaded.phoneHint)
+        assertEquals(4, loaded.rows.size)
+        assertEquals("Starter", loaded.rows[1].title)
+        assertEquals("select", loaded.rows[1].action)
+        assertEquals("plan", loaded.rows[1].element)
+        assertEquals("starter", loaded.rows[1].option)
+        assertFalse(loaded.rows[2].enabled)
+        assertEquals("speak", loaded.rows[3].action)
+        assertTrue(loaded.rows[3].mic)
         val request = stub.requests.single()
         assertEquals("GET", request.method)
         assertEquals("/sessions/ses_x/car-page", request.path)
@@ -1085,6 +1099,8 @@ class HttpBridgeClientTest {
             "input",
             "new",
             "https://example.test:4387/session/abc",
+            mapOf("note" to "new"),
+            mapOf("plan" to "pro"),
         )
 
         assertEquals("new", page!!.inputs.single().value)
@@ -1096,6 +1112,45 @@ class HttpBridgeClientTest {
         assertEquals("input", json.getString("action"))
         assertEquals("new", json.getString("value"))
         assertEquals("https://example.test:4387/session/abc", json.getString("url"))
+        assertEquals("new", json.getJSONObject("inputs").getString("note"))
+        assertEquals("pro", json.getJSONObject("radios").getString("plan"))
+    }
+
+    @Test
+    fun refreshCarPagePostsLocalFormStateAndParsesDeliveredRows() = withStub(
+        body = """
+            {"url":"https://example.test:4387/session/abc","title":"Form",
+             "blocks":[
+               {"type":"input","id":"note","label":"Note","value":"new"},
+               {"type":"radio","id":"plan","label":"Plan","options":[
+                 {"id":"pro","label":"Pro","selected":true}]}
+             ],
+             "rows":[
+               {"title":"Pro","text":"Selected","action":"select",
+                "element":"plan","option":"pro"},
+               {"title":"Speak answer","text":"Note: new","action":"speak",
+                "element":"note","mic":true}
+             ],
+             "phone_hint":"Full page on the phone"}
+        """.trimIndent(),
+    ) { stub ->
+        val page = HttpBridgeClient(stub.url).refreshCarPage(
+            "ses_x",
+            "https://example.test:4387/session/abc",
+            mapOf("note" to "new"),
+            mapOf("plan" to "pro"),
+        )
+
+        val loaded = page!!
+        assertEquals("Note: new", loaded.rows[1].text)
+        assertEquals("pro", loaded.rows[0].option)
+        val request = stub.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("/sessions/ses_x/car-page", request.path)
+        val json = JSONObject(request.body)
+        assertEquals("https://example.test:4387/session/abc", json.getString("url"))
+        assertEquals("new", json.getJSONObject("inputs").getString("note"))
+        assertEquals("pro", json.getJSONObject("radios").getString("plan"))
     }
 
 }
