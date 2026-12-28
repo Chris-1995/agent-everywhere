@@ -928,10 +928,13 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
             continue
         if outcome == "paged":
             log("paging happened while scanning for Add Existing; recovering to page 1")
+            before_reopen = app_log_count("sessionsList page=1")
             dhu.send("keycode back")
             time.sleep(1.0)
             _reopen_session_list_on_dhu(dhu, requests_log)
-            wait_app_log("sessionsList page=1", timeout=20)
+            line = wait_new_app_log("sessionsList page=1", before_reopen, timeout=20)
+            if line is None:
+                raise RuntimeError("car session list did not reload after recovering from wrong page")
             time.sleep(1.0)
             y = 160
             continue
