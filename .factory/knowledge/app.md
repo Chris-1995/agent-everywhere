@@ -63,8 +63,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   send order, not HTTP completion order, and a sent user message keeps
   `Message.provisional` (persisted in the chat cache) because a steered response carries
   the inbox arrival time; `HistorySync` matches it to the delivered history message by
-  role/text/time and drops the stale cached copy on reopen. A successful reply clears
-  `partialAnswer` even while another send is still polling, and `PhoneChatUi.canSend`
+  role/text/time and drops the stale cached copy on reopen. `ChatState` tracks which
+  send owns `partialAnswer` and `activity`: a completing, failing or cancelled send
+  clears only its own preview/activity, so a burst spanning a turn boundary keeps the
+  next turn's streamed preview and tool activity. Cancelling a follow-up to a turn
+  running elsewhere keeps `pendingElsewhere` set so the screen polls on and reloads the
+  finished remote turn's history; `refreshPending` re-checks `waiting` after awaiting
+  `pendingTurn` and skips the history reload while a send is in flight. `PhoneChatUi.canSend`
   stays off while `state.reloading` so a send cannot race the history merge. The activity box is cleared
   only when no local send and no remote pending turn remain, so a failed send keeps a
   running remote turn visible. Gate waits in `ChatStateTest` are bounded (5 s) and the

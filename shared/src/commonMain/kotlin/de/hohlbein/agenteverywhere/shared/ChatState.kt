@@ -73,6 +73,10 @@ class ChatState(
         private set
     var activity: ToolActivity? = null
         private set
+    // The send whose stream currently owns the shared preview/activity fields. A send
+    // finishing must not wipe another concurrent turn's preview or tool activity.
+    private var partialOwnerSeq: Long? = null
+    private var activityOwnerSeq: Long? = null
     var pendingElsewhere: Boolean = false
         private set
     // Follow-up sends whose inbox prompt was cancelled/edited while the HTTP request
@@ -239,7 +243,27 @@ class ChatState(
 
     private fun applyPending(pending: PendingTurn?) {
         pendingElsewhere = pending != null
-        activity = pending?.activity
+        if (pending != null) {
+            activity = pending.activity
+            activityOwnerSeq = null
+        } else if (activityOwnerSeq == null || activeSends.none { it.seq == activityOwnerSeq }) {
+            activity = null
+            activityOwnerSeq = null
+        }
+    }
+
+    private fun clearPartialIfOwnedBy(seq: Long) {
+        if (partialOwnerSeq == seq) {
+            partialAnswer = ""
+            partialOwnerSeq = null
+        }
+    }
+
+    private fun clearActivityIfOwnedBy(seq: Long) {
+        if (activityOwnerSeq == seq) {
+            activity = null
+            activityOwnerSeq = null
+        }
     }
 
     /** Re-checks a turn started elsewhere; reloads history once it ends. */
@@ -248,6 +272,9 @@ class ChatState(
         val result = withContext(ioDispatcher) {
             runCatching { client.pendingTurn(sessionId) }
         }
+        // A send started while pendingTurn was in flight must not have its history
+        // reload race this refresh; the next poll picks the ended turn up.
+        if (waiting) return
         if (result.isFailure) {
             // A reachable HTTP error (e.g. the bridge's 502 for a failed turn) ends the
             // remote turn; only transport failures are retried.
@@ -380,7 +407,9 @@ class ChatState(
         sending++
         if (sending == 1) {
             partialAnswer = ""
+            partialOwnerSeq = null
             activity = null
+            activityOwnerSeq = null
         }
         error = null
         changed()
@@ -391,7 +420,9 @@ class ChatState(
             while (true) {
                 if (sending == 1) {
                     partialAnswer = ""
+                    partialOwnerSeq = null
                     activity = null
+                    activityOwnerSeq = null
                 }
                 val attempt = coroutineScope {
                     val updates = Channel<SendUpdate>(Channel.UNLIMITED)
@@ -405,13 +436,17 @@ class ChatState(
                     }
                     for (update in updates) {
                         when (update) {
-                            is SendUpdate.Partial -> if (update.text != partialAnswer) {
+                            is SendUpdate.Partial -> {
+                                val visible = update.text != partialAnswer
                                 partialAnswer = update.text
-                                changed()
+                                partialOwnerSeq = seq
+                                if (visible) changed()
                             }
-                            is SendUpdate.Activity -> if (update.activity != activity) {
+                            is SendUpdate.Activity -> {
+                                val visible = update.activity != activity
                                 activity = update.activity
-                                changed()
+                                activityOwnerSeq = if (update.activity == null) null else seq
+                                if (visible) changed()
                             }
                         }
                     }
@@ -434,8 +469,16 @@ class ChatState(
                 consumeCancelledPending(seq)
             }
             if (cancelled) {
-                if (sending == 1) partialAnswer = ""
-                applyPending(null)
+                if (sending == 1) {
+                    partialAnswer = ""
+                    partialOwnerSeq = null
+                } else {
+                    clearPartialIfOwnedBy(seq)
+                }
+                clearActivityIfOwnedBy(seq)
+                // A cancelled follow-up to a turn running elsewhere keeps that remote turn
+                // pending, so the screen keeps polling and reloads its finished history.
+                if (!pendingElsewhere) applyPending(null)
                 val appended = completeSend(seq, SendCompletion(emptyList(), false))
                 completed = true
                 if (appended && cache != null) {
@@ -446,8 +489,10 @@ class ChatState(
             }
             val completion = if (finalResult.isSuccess) {
                 val reply = finalResult.getOrThrow()
-                // A successful reply replaces the preview even while another send polls.
-                partialAnswer = ""
+                // Clear only this send's preview/activity; another send polling the next
+                // turn keeps its current stream.
+                clearPartialIfOwnedBy(seq)
+                clearActivityIfOwnedBy(seq)
                 applyPending(null)
                 SendCompletion(
                     listOf(
@@ -458,7 +503,13 @@ class ChatState(
                 )
             } else {
                 val failure = finalResult.exceptionOrNull()!!
-                if (sending == 1) partialAnswer = ""
+                if (sending == 1) {
+                    partialAnswer = ""
+                    partialOwnerSeq = null
+                } else {
+                    clearPartialIfOwnedBy(seq)
+                }
+                clearActivityIfOwnedBy(seq)
                 val conflict = failure.isTurnConflict()
                 // A 409 means the prompt was not accepted this moment; keep remote activity
                 // visible and let the caller restore the text without an error row.
@@ -481,6 +532,8 @@ class ChatState(
             return finalResult.isSuccess
         } finally {
             if (!completed) {
+                clearPartialIfOwnedBy(seq)
+                clearActivityIfOwnedBy(seq)
                 val appended = completeSend(seq, SendCompletion(emptyList(), false))
                 if (appended && cache != null) {
                     withContext(NonCancellable) {
@@ -492,8 +545,12 @@ class ChatState(
             sending--
             if (sending == 0) {
                 partialAnswer = ""
+                partialOwnerSeq = null
                 // A failed send re-applies the remote turn's activity; keep it visible.
-                if (!pendingElsewhere) activity = null
+                if (!pendingElsewhere) {
+                    activity = null
+                    activityOwnerSeq = null
+                }
                 cancelledInboxIds.clear()
             }
             changed()

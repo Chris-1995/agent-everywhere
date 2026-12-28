@@ -459,6 +459,50 @@ class ChatStateTest {
     }
 
     @Test
+    fun cancellingARemoteFollowUpKeepsTheRemoteTurnPendingUntilHistoryReloads() = runBlocking {
+        val gate = CompletableDeferred<Reply>()
+        val inboxItems = mutableListOf<PendingMessage>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { emptyList<Message>() },
+            pendingTurnResult = { PendingTurn(null) },
+            inboxResult = { inboxItems.toList() },
+            cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
+        )
+        client.onProgressActivity = { _, _, _ ->
+            runBlocking { withTimeout(5_000) { gate.await() } }
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        assertTrue(state.pendingElsewhere)
+
+        val send = launch { state.send("deploy") }
+        awaitChatTest { client.said.size >= 1 }
+        inboxItems += PendingMessage("msg_u2", "deploy")
+        state.refreshInbox()
+        assertTrue(state.cancelPending("msg_u2"))
+
+        gate.complete(
+            Reply("done", Message("user", "deploy", 1), 2, inboxId = "msg_u2"),
+        )
+        send.join()
+
+        assertTrue(state.pendingElsewhere, "the cancelled follow-up must not clear the remote turn")
+        assertTrue(state.messages.orEmpty().isEmpty())
+
+        client.pendingTurnResult = { null }
+        client.historyResult = {
+            listOf(
+                Message("user", "deploy", 1),
+                Message("assistant", "done", 2),
+            )
+        }
+        state.refreshPending()
+
+        assertFalse(state.pendingElsewhere)
+        assertEquals(listOf("deploy", "done"), state.messages!!.map { it.text })
+    }
+
+    @Test
     fun cancelPendingSuppressesFollowUpSentWhileATurnRunsElsewhereByText() = runBlocking {
         val gate = CompletableDeferred<Reply>()
         val inboxItems = mutableListOf<PendingMessage>()
@@ -810,7 +854,7 @@ class ChatStateTest {
         firstGate.complete(Reply("Final 1", Message("user", "one", 10L), 20L))
         first.join()
 
-        assertEquals("", state.partialAnswer)
+        assertEquals("Streamed 2", state.partialAnswer)
         assertTrue(state.waiting)
         assertEquals(
             listOf("Hello", "one", "Final 1"),
@@ -820,6 +864,61 @@ class ChatStateTest {
         secondGate.complete(Reply("Final 2", Message("user", "two", 20L), 30L))
         second.join()
         assertEquals("", state.partialAnswer)
+        assertFalse(state.waiting)
+    }
+
+    @Test
+    fun finishingATurnKeepsTheNextTurnsStreamedPreviewAndActivity() = runBlocking {
+        val firstGate = CompletableDeferred<Reply>()
+        val secondGate = CompletableDeferred<Reply>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val firstActivity = ToolActivity("shell", "Shell", "running", "pytest")
+        val secondActivity = ToolActivity("read", "Read", "running", "bridge.py")
+        var calls = 0
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        client.onProgressActivity = { text, onPartial, onActivity ->
+            calls++
+            val call = calls
+            if (call == 1) {
+                onPartial("Turn A")
+                onActivity(firstActivity)
+            } else {
+                onPartial("Turn B")
+                onActivity(secondActivity)
+                secondEntered.complete(Unit)
+            }
+            runBlocking {
+                withTimeout(5_000) {
+                    if (call == 1) firstGate.await() else secondGate.await()
+                }
+            }
+            Reply("Final $call", Message("user", text, 10L * call), 20L * call)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val first = launch { state.send("one") }
+        awaitChatTest { state.partialAnswer == "Turn A" }
+        val second = launch { state.send("two") }
+        withTimeout(5_000) { secondEntered.await() }
+        awaitChatTest { state.partialAnswer == "Turn B" }
+        assertEquals(secondActivity, state.activity)
+
+        firstGate.complete(Reply("Final A", Message("user", "one", 10L), 20L))
+        first.join()
+
+        assertEquals("Turn B", state.partialAnswer)
+        assertEquals(secondActivity, state.activity)
+        assertEquals(ActivityState.Running(secondActivity), state.activityState)
+        assertTrue(state.waiting)
+
+        secondGate.complete(Reply("Final B", Message("user", "two", 20L), 30L))
+        second.join()
+
+        assertEquals("", state.partialAnswer)
+        assertNull(state.activity)
         assertFalse(state.waiting)
     }
 
@@ -1025,6 +1124,55 @@ class ChatStateTest {
         assertNull(state.activity)
         assertFalse(state.pendingElsewhere)
         assertEquals(listOf("Hello", "Done"), state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun refreshPendingSkipsHistoryReloadWhenASendStartsDuringThePendingCheck() = runBlocking {
+        val pendingEntered = CompletableDeferred<Unit>()
+        val releasePending = CompletableDeferred<Unit>()
+        val sendGate = CompletableDeferred<Reply>()
+        var blockPending = false
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(null) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+        assertTrue(state.pendingElsewhere)
+
+        client.pendingTurnResult = {
+            if (blockPending) {
+                blockPending = false
+                runBlocking {
+                    withTimeout(5_000) {
+                        pendingEntered.complete(Unit)
+                        releasePending.await()
+                    }
+                }
+            }
+            null
+        }
+        client.onProgressActivity = { _, _, _ ->
+            runBlocking { withTimeout(5_000) { sendGate.await() } }
+        }
+        blockPending = true
+        val refresh = launch { state.refreshPending() }
+        withTimeout(5_000) { pendingEntered.await() }
+
+        val historyCallsBefore = client.historyCalls
+        val send = launch { state.send("Next") }
+        awaitChatTest { client.said.size >= 1 }
+        assertTrue(state.waiting)
+
+        releasePending.complete(Unit)
+        refresh.join()
+
+        assertEquals(historyCallsBefore, client.historyCalls)
+        assertTrue(state.pendingElsewhere)
+
+        sendGate.complete(Reply("Answer", Message("user", "Next", 2), 3))
+        send.join()
+        assertEquals(listOf("Hello", "Next", "Answer"), state.messages!!.map { it.text })
     }
 
     @Test
