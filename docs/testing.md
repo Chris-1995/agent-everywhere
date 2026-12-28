@@ -8,13 +8,14 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
 
 - Source: `app/src/androidTest/kotlin/de/hohlbein/agenteverywhere/`.
 - `FakeBridgeServer` listens on `127.0.0.1` and implements the bridge calls used by the
-  phone: sessions, history, create, say, card, decision, delete and turn polling. It
-  records every request so assertions can check method, path and JSON body. With
-  `streamingSay` it answers `/say` with a 202 pending turn and serves the growing
-  `partial` and final answer through `/sessions/<id>/turn`. It reads the shared wire
-  fixtures `fixtures/bridge/models.json` and `fixtures/bridge/session-with-pages.json`
-  through the androidTest assets (wired in `app/build.gradle.kts`) and encodes dynamic
-  responses with the shared `BridgeProtocolCodec`.
+  phone: sessions, history, create, say, card, decision and delete; `/sessions/<id>/turn`
+  answers 404 because no E2E scenario leaves a turn pending. It records every request so
+  assertions can check method, path and JSON body. Waiting, failed send and streaming
+  answers are covered by `commonTest/ChatControllerTest.kt`, not the E2E suite. It reads
+  the shared wire fixtures `fixtures/bridge/models.json` and
+  `fixtures/bridge/session-with-pages.json` through the androidTest assets (wired in
+  `app/build.gradle.kts`) and encodes dynamic responses with the shared
+  `BridgeProtocolCodec`.
 - Debug builds accept the intent extras `bridge_url` (`MainActivity.EXTRA_BRIDGE_URL`)
   and `vpn_connected` (`MainActivity.EXTRA_VPN_CONNECTED`, to pin the VPN/bridge status
   in status-pill assertions); release builds ignore both. `app/src/debug/AndroidManifest.xml`
@@ -78,8 +79,6 @@ Cases in `PhoneE2ETest`:
 | `pullToRefresh_showsContentIndicatorOnlyDuringGesture` | A swipe-down gesture triggers a second `GET /sessions` and shows the `sessions_reloading` content row and one indeterminate spinner until the response arrives |
 | `chat_composer_pastesShortAndLongMultilineText_atCursor` | Short and long multi-line text in the composer stays visible, keeps the cursor after the inserted text (including an insertion in the middle) and enables Send |
 | `markdown_rendersFormatted_inPreviewAndChat` | Markdown headings, lists, quotes, fenced code with Copy, a wrapping horizontally scrolling table and links render formatted in the list preview and chat; tapping a link opens the chooser and "Open in app" opens the in-app page overlay |
-| `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows the `Denkt nach…` thinking state and then clears the activity box; an HTTP 503 restores the failed draft and shows the error |
-| `chat_streamsPartialAnswer_beforeTurnEnds` | Pending turn shows the growing partial text, then the final answer replaces it once with the user message and no duplicate preview |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `removeFromList_asksFirst_andRemovesOnlyLocalEntry` | Open the Remove from list dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only the local entry, server session stays, no DELETE request) |
 | `removedSessionStaysGoneAfterReload_andServerKeepsIt` | Confirm local removal, return from a chat to reload the list while the server still lists the session: the row stays gone, the server keeps it and no DELETE is sent |

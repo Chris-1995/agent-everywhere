@@ -72,15 +72,6 @@ internal data class FakeToolCall(
     val tool: String = "shell",
 )
 
-internal data class FakeTurn(
-    val id: String,
-    val sessionId: String,
-    val text: String,
-    val time: Long,
-    val answer: String,
-    var completed: Boolean = false,
-)
-
 internal data class RecordedRequest(
     val method: String,
     val path: String,
@@ -94,7 +85,6 @@ internal class FakeBridgeServer {
     private val sessions = mutableListOf<FakeSession>()
     private val cards = mutableMapOf<String, FakeCard>()
     private val channels = mutableMapOf<String, String>()
-    private val turns = mutableMapOf<String, FakeTurn>()
     private val sessionModels = mutableMapOf<String, SharedModelRef>()
     private val toolCalls = mutableMapOf<String, List<FakeToolCall>>()
     private val modelsFixture = fixtureText("models.json")
@@ -102,7 +92,6 @@ internal class FakeBridgeServer {
     private val fixtureSessions = loadFixtureSessions("session-with-pages.json").toMutableList()
     private var fixtureSessionsActive = true
     private val nextSessionId = AtomicInteger(0)
-    private val nextTurnId = AtomicInteger(0)
 
     @Volatile private var running = true
     @Volatile var sayGate: CountDownLatch? = null
@@ -113,9 +102,6 @@ internal class FakeBridgeServer {
     @Volatile var failNextSessionList = false
     @Volatile var sayFailureStatus: Int? = null
     @Volatile var answerText = replyFixture.getString("answer")
-    @Volatile var streamingSay = false
-    @Volatile var partialAnswer = ""
-    @Volatile var finishStreamedTurn = false
     @Volatile var historyDelayMs: Long = 0
     @Volatile var cachePreviewDelay = false
     private var previewsWarmed = false
@@ -591,46 +577,13 @@ internal class FakeBridgeServer {
         if (!hasWritableSession(sessionId)) return status(404, "Unknown session")
         val time = 1_700_000_000_000L
         val answer = answerText
-        if (streamingSay) {
-            val turn = FakeTurn(
-                id = "turn-${nextTurnId.incrementAndGet()}",
-                sessionId = sessionId,
-                text = text,
-                time = time,
-                answer = answer,
-            )
-            synchronized(this) { turns[sessionId] = turn }
-            return 202 to pendingTurnJson(turn)
-        }
         appendTurnMessages(sessionId, text, answer, time)
         return 200 to replyJson(text, answer, time)
     }
 
-    private fun turn(sessionId: String, query: String): Pair<Int, String> {
-        val turn = synchronized(this) { turns[sessionId] }
-            ?: return status(404, "No turn")
-        val wanted = query.split("&")
-            .firstOrNull { it.startsWith("turn=") }
-            ?.removePrefix("turn=")
-        if (wanted != null && wanted != turn.id) return status(404, "No turn")
-        if (!finishStreamedTurn) return 202 to pendingTurnJson(turn)
-        synchronized(this) {
-            if (!turn.completed) {
-                turn.completed = true
-                appendTurnMessages(sessionId, turn.text, turn.answer, turn.time)
-            }
-        }
-        return 200 to replyJson(turn.text, turn.answer, turn.time)
-    }
-
-    private fun pendingTurnJson(turn: FakeTurn): String =
-        JSONObject()
-            .put("accepted", true)
-            .put("pending", true)
-            .put("turn", turn.id)
-            .put("partial", partialAnswer)
-            .put("user", BridgeProtocolCodec.encodeMessage(SharedMessage("user", turn.text, turn.time)))
-            .toString()
+    private fun turn(sessionId: String, query: String): Pair<Int, String> =
+        // No E2E scenario leaves a turn pending; ChatState's pending check expects 404.
+        status(404, "No turn")
 
     private fun sessionsJson(historyLimit: Int, limit: Int = 20, offset: Int = 0): String {
         val array = JSONArray()

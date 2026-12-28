@@ -1,5 +1,8 @@
 package de.hohlbein.agenteverywhere.shared
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -37,30 +40,30 @@ class ChatState(
     private val cache: ChatCacheStore? = null,
     private val historyLimit: Int = CHAT_HISTORY_LIMIT,
 ) {
-    var messages: List<Message>? = null
+    var messages: List<Message>? by mutableStateOf(null)
         private set
-    var waiting: Boolean = false
+    var waiting: Boolean by mutableStateOf(false)
         private set
-    var error: String? = null
+    var error: String? by mutableStateOf(null)
         private set
-    var unreachable: Boolean = false
+    var unreachable: Boolean by mutableStateOf(false)
         private set
-    var loaded: Boolean = false
+    var loaded: Boolean by mutableStateOf(false)
         private set
-    var reloading: Boolean = false
+    var reloading: Boolean by mutableStateOf(false)
         private set
-    var loadingOlder: Boolean = false
+    var loadingOlder: Boolean by mutableStateOf(false)
         private set
-    var hasMoreOlder: Boolean = false
+    var hasMoreOlder: Boolean by mutableStateOf(false)
         private set
     private var olderNext: String? = null
     private var olderExhausted: Boolean = false
     private var historyHash: String? = null
-    var partialAnswer: String = ""
+    var partialAnswer: String by mutableStateOf("")
         private set
-    var activity: ToolActivity? = null
+    var activity: ToolActivity? by mutableStateOf(null)
         private set
-    var pendingElsewhere: Boolean = false
+    var pendingElsewhere: Boolean by mutableStateOf(false)
         private set
     private val listeners = mutableListOf<() -> Unit>()
 
@@ -119,12 +122,15 @@ class ChatState(
             unreachable = it.isBridgeUnreachable()
         }
         reloading = false
-        notifyChanged()
+        // Apply a pending turn before notifying so listeners (and the poll loop)
+        // see a turn that is already running elsewhere on the first load.
         if (result.isSuccess) {
             if (!waiting) applyPending(pendingTurnOrNull())
+            notifyChanged()
             withContext(ioDispatcher) { saveCache() }
-        } else if (!waiting) {
-            applyPending(null)
+        } else {
+            if (!waiting) applyPending(null)
+            notifyChanged()
         }
     }
 
