@@ -1490,10 +1490,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
   (older cache or bridge response) falls back to role/time with user text equality,
   assistant text may be replaced, and `continuation` matches a growing answer.
   `mergeChatMessages`/`mergeOlderMessages`/`splitOlderMessages`/`dropDuplicates` and
-  `ChatState.remainingOptimistic` use it; `appendSent` uses it with exact text for both
-  roles so distinct turns that share a timestamp stay separate and replaces a matched
-  message in place (never moving it to the end, so a concurrent refresh cannot reorder
-  confirmed history). `messageKey` remains the id-or-`role|time` persistence key.
+  `ChatState.remainingOptimistic` use it. `appendSent` replaces a copy in place (never
+  moving it to the end, so a concurrent refresh cannot reorder confirmed history): by
+  bridge id when the reply carries one, otherwise only a copy that was not in the
+  pre-send baseline (a concurrent history refresh), so repeated identical turns with a
+  reused timestamp append as separate turns instead of overwriting the older one.
+  `messageKey` remains the id-or-`role|time` persistence key. `Message.id` is carried by
+  `BridgeProtocolCodec` encode/decode and the `history_window.json` fixture; the bridge
+  emits the opencode message id on history turns and on the `say` user object (including
+  pending turn polls).
 - On reload `ChatState` reconciles optimistic bubbles against incoming history, drops a
   matched optimistic copy (history authoritative), drops failed unaccepted sends, and
   keeps still-pending sends. A `Sending` bubble without an accepted id/time matches the
@@ -1518,7 +1523,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   keeping a sending bubble next to an older identical text, a reload during an
   in-flight voice send before acceptance when the bridge stored different text,
   reconciling `loadOlder` against the newer page and during an in-flight send before
-  acceptance, retrying after a failed send, and
+  acceptance, an accepted send whose bubble was reconciled by a reload before the poll
+  failure (still returns handled, no composer restore), repeated identical sends with
+  reused timestamps keeping both turns, retrying after a failed send, and
   dropping an unaccepted failed bubble; `ChatCacheTest` covers bridge-id merge and
   no-id cache migration to id-bearing incoming; `PhoneChatUiTest` covers
   delivered/failed markers; car `ChatTemplateTest` covers the four states in chat and

@@ -2090,6 +2090,66 @@ class ChatStateTest {
     }
 
     @Test
+    fun acceptedSendStaysAcceptedWhenHistoryReconcilesBeforePollFailure() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val stored = Message("user", "Accepted", 10, id = "m1")
+        val client = ChatFakeBridgeClient(historyResult = { listOf(hello) })
+        val queuedSeen = CompletableDeferred<Unit>()
+        val pollGate = CompletableDeferred<Unit>()
+        client.onSayAccepted = { text, onAccepted ->
+            onAccepted(Message("user", text.trim(), 10, id = "m1"))
+            runBlocking { pollGate.await() }
+        }
+        client.sayResult = { throw BridgeResponseException(502, "turn poll failed") }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        var handled = false
+        val job = launch {
+            handled = state.send("Accepted") {
+                val queued = state.messages.orEmpty()
+                    .any { it.localId != null && it.state == MessageState.Queued }
+                if (queued) queuedSeen.complete(Unit)
+            }
+        }
+        queuedSeen.await()
+
+        client.historyResult = { listOf(hello, stored) }
+        state.load()
+        assertTrue(state.messages!!.none { it.localId != null })
+
+        pollGate.complete(Unit)
+        job.join()
+
+        assertTrue(handled)
+        assertEquals("turn poll failed", state.error)
+        val messages = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "Accepted"), messages.map { it.text })
+        assertEquals(MessageState.Delivered, messages.last().state)
+    }
+
+    @Test
+    fun repeatedIdenticalSendsWithReusedTimestampsKeepBothTurns() = runBlocking {
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            sayResult = { Reply("Done", Message("user", "Repeat", 10), 20) },
+        )
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        assertTrue(state.send("Repeat"))
+        assertTrue(state.send("Repeat"))
+
+        assertEquals(
+            listOf("Hello", "Repeat", "Done", "Repeat", "Done"),
+            state.messages!!.map { it.text },
+        )
+        assertEquals(
+            listOf(1L, 10L, 20L, 10L, 20L),
+            state.messages!!.map { it.time },
+        )
+    }
+
+    @Test
     fun acceptedQueuedOrphanSurvivesASubsequentSendAndHistoryReconciliation() = runBlocking {
         val hello = Message("user", "Hello", 1)
         var attempts = 0

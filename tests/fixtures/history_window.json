@@ -54,12 +54,14 @@
               {
                 "role": "user",
                 "text": "Bye",
-                "time": 1300
+                "time": 1300,
+                "id": "msg_u0003"
               },
               {
                 "role": "assistant",
                 "text": "Later",
                 "time": 1400,
+                "id": "msg_a0004",
                 "agent": "general"
               }
             ]
@@ -77,12 +79,14 @@
               {
                 "role": "user",
                 "text": "Bye",
-                "time": 1300
+                "time": 1300,
+                "id": "msg_u0003"
               },
               {
                 "role": "assistant",
                 "text": "Later",
                 "time": 1400,
+                "id": "msg_a0004",
                 "agent": "general"
               }
             ]
@@ -101,17 +105,20 @@
                 "role": "assistant",
                 "text": "Hi there",
                 "time": 1200,
+                "id": "msg_a0001",
                 "agent": "general"
               },
               {
                 "role": "user",
                 "text": "Bye",
-                "time": 1300
+                "time": 1300,
+                "id": "msg_u0003"
               },
               {
                 "role": "assistant",
                 "text": "Later",
                 "time": 1400,
+                "id": "msg_a0004",
                 "agent": "general"
               }
             ]
@@ -129,12 +136,14 @@
               {
                 "role": "user",
                 "text": "Bye",
-                "time": 1300
+                "time": 1300,
+                "id": "msg_u0003"
               },
               {
                 "role": "assistant",
                 "text": "Later",
                 "time": 1400,
+                "id": "msg_a0004",
                 "agent": "general"
               }
             ]
@@ -299,29 +308,34 @@
               {
                 "role": "user",
                 "text": "message 100",
-                "time": 1001000
+                "time": 1001000,
+                "id": "msg_u0100"
               },
               {
                 "role": "assistant",
                 "text": "answer 101",
                 "time": 1001010,
+                "id": "msg_a0101",
                 "agent": "general"
               },
               {
                 "role": "user",
                 "text": "message 102",
-                "time": 1001020
+                "time": 1001020,
+                "id": "msg_u0102"
               },
               {
                 "role": "assistant",
                 "text": "answer 103",
                 "time": 1001030,
+                "id": "msg_a0103",
                 "agent": "general"
               },
               {
                 "role": "user",
                 "text": "message 104",
-                "time": 1001040
+                "time": 1001040,
+                "id": "msg_u0104"
               }
             ]
           },
@@ -339,12 +353,14 @@
                 "role": "assistant",
                 "text": "answer 103",
                 "time": 1001030,
+                "id": "msg_a0103",
                 "agent": "general"
               },
               {
                 "role": "user",
                 "text": "message 104",
-                "time": 1001040
+                "time": 1001040,
+                "id": "msg_u0104"
               }
             ]
           },
@@ -371,18 +387,21 @@
               {
                 "role": "user",
                 "text": "message 102",
-                "time": 1001020
+                "time": 1001020,
+                "id": "msg_u0102"
               },
               {
                 "role": "assistant",
                 "text": "answer 103",
                 "time": 1001030,
+                "id": "msg_a0103",
                 "agent": "general"
               },
               {
                 "role": "user",
                 "text": "message 104",
-                "time": 1001040
+                "time": 1001040,
+                "id": "msg_u0104"
               }
             ]
           },
@@ -653,12 +672,14 @@
               {
                 "role": "user",
                 "text": "message 198",
-                "time": 2001980
+                "time": 2001980,
+                "id": "msg_u0198"
               },
               {
                 "role": "assistant",
                 "text": "answer 199",
                 "time": 2001990,
+                "id": "msg_a0199",
                 "agent": "general"
               }
             ]
@@ -676,12 +697,14 @@
               {
                 "role": "user",
                 "text": "message 198",
-                "time": 2001980
+                "time": 2001980,
+                "id": "msg_u0198"
               },
               {
                 "role": "assistant",
                 "text": "answer 199",
                 "time": 2001990,
+                "id": "msg_a0199",
                 "agent": "general"
               }
             ]
@@ -722,12 +745,14 @@
               {
                 "role": "user",
                 "text": "Question",
-                "time": 3100
+                "time": 3100,
+                "id": "msg_u0001"
               },
               {
                 "role": "assistant",
                 "text": "Full answer",
                 "time": 3200,
+                "id": "msg_a0002",
                 "agent": "general"
               }
             ]
@@ -765,12 +790,14 @@
               {
                 "role": "user",
                 "text": "Question",
-                "time": 3900
+                "time": 3900,
+                "id": "msg_u0000"
               },
               {
                 "role": "assistant",
                 "text": "Part done",
                 "time": 4000,
+                "id": "msg_a0001",
                 "agent": "general"
               }
             ]

@@ -81,9 +81,10 @@ fetch, so the phone's two-step list (`GET /sessions` followed by
 session a second time.
 
 `GET /sessions` returns `page` (the latest URL or `null`) and `pages` (all stored and
-extracted entries, newest last) per session. Chat messages whose text contains a Lavish URL carry an
-extra `page` field next to `role`, `text` and `time`; messages without one keep their
-old shape. Turn responses carry `page` on the answer when it contains a URL and on the
+extracted entries, newest last) per session. Chat messages carry the opencode message
+`id` when present; those whose text contains a Lavish URL also carry an extra `page`
+field next to `role`, `text` and `time`. Messages without a URL keep the other fields
+only. Turn responses carry `page` on the answer when it contains a URL and on the
 `user` object when the prompt does. Deleting a session removes its page file along with
 its channel, card and turn files; a finishing turn monitor records the answer's pages
 only while its turn file still exists, so it cannot recreate the page file after the

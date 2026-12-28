@@ -1219,7 +1219,7 @@ class BridgeHttpTest(unittest.TestCase):
             "accepted": True,
             "answer": "Hi there",
             "time": 2000,
-            "user": {"text": "hello", "time": 1000},
+            "user": {"id": "msg_u", "text": "hello", "time": 1000},
         })
         self.assertIn("/api/session/ses_x/prompt", seen[0][0])
         self.assertIn("[context card channel: car", json.loads(seen[0][0][-1])["text"])
@@ -1243,7 +1243,7 @@ class BridgeHttpTest(unittest.TestCase):
             code, body = self._get("/sessions/ses_x/history")
         self.assertEqual(code, 200)
         self.assertEqual(body["messages"][0], {
-            "role": "user", "text": "hello", "time": 1000,
+            "role": "user", "text": "hello", "time": 1000, "id": "msg_u",
         })
 
     def test_turn_answer_does_not_fall_back_to_older_messages(self):
@@ -1281,7 +1281,7 @@ class BridgeHttpTest(unittest.TestCase):
             "accepted": True,
             "answer": "Hi",
             "time": 0,
-            "user": {"text": "hello", "time": None},
+            "user": {"id": "msg_u", "text": "hello", "time": None},
         })
 
     def test_say_failed_turn_returns_non_200(self):
@@ -1342,7 +1342,7 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertTrue(body["accepted"])
             self.assertTrue(body["pending"])
             turn_id = body["turn"]
-            self.assertEqual(body["user"], {"text": "hello", "time": 1000})
+            self.assertEqual(body["user"], {"id": "msg_u", "text": "hello", "time": 1000})
 
             for _ in range(100):
                 if len(waits) >= 2:
@@ -1364,7 +1364,7 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(done["answer"], "Hi there")
             self.assertEqual(done["time"], 2000)
-            self.assertEqual(done["user"], {"text": "hello", "time": 1000})
+            self.assertEqual(done["user"], {"id": "msg_u", "text": "hello", "time": 1000})
 
     def test_pending_turn_streams_partial_text_parts_only(self):
         self.bridge.TURN_GRACE = 0.05
@@ -1586,7 +1586,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         self.assertEqual(code, 200)
         self.assertEqual(body["messages"][1], {
-            "role": "assistant", "text": "Done", "time": 2000,
+            "role": "assistant", "text": "Done", "time": 2000, "id": "msg_a2",
             "activity": {
                 "tool": "read",
                 "label": "Read",
@@ -1639,9 +1639,9 @@ class BridgeHttpTest(unittest.TestCase):
             code, body = self._get("/sessions/ses_x/history")
         self.assertEqual(code, 200)
         self.assertEqual(body, {"messages": [
-            {"role": "user", "text": "hello", "time": 1000},
+            {"role": "user", "text": "hello", "time": 1000, "id": "msg_u"},
             {"role": "assistant", "text": "Hi there", "time": 2000,
-             "agent": "general"},
+             "agent": "general", "id": "msg_a"},
         ]})
         self.assertEqual(seen[-1][-1], "/api/session/ses_x/message?order=desc&limit=200")
 
@@ -1705,7 +1705,7 @@ class BridgeHttpTest(unittest.TestCase):
 
         self.assertEqual(code, 200)
         self.assertEqual(body, {"messages": [
-            {"role": "assistant", "text": "Hi", "time": 2000},
+            {"role": "assistant", "text": "Hi", "time": 2000, "id": "msg_a"},
         ]})
 
     def test_history_unknown_session_returns_non_200(self):
@@ -1760,11 +1760,12 @@ class BridgeHttpTest(unittest.TestCase):
 
         self.assertEqual(code, 200)
         self.assertEqual(body["messages"], [
-            {"role": "user", "text": "first", "time": 1000},
-            {"role": "assistant", "text": "first answer", "time": 1200},
-            {"role": "user", "text": "second", "time": 2000},
+            {"role": "user", "text": "first", "time": 1000, "id": "msg_u1"},
+            {"role": "assistant", "text": "first answer", "time": 1200,
+             "id": "msg_a_old"},
+            {"role": "user", "text": "second", "time": 2000, "id": "msg_u2"},
             {"role": "assistant", "text": "Checking. done", "time": 3000,
-             "agent": "general"},
+             "agent": "general", "id": "msg_a1"},
         ])
 
     def test_history_overfetches_bounded_raw_window_for_visible_limit(self):
@@ -1879,9 +1880,10 @@ class BridgeHttpTest(unittest.TestCase):
         expected = []
         for index in range(15):
             expected.extend([
-                {"role": "user", "text": f"q{index}", "time": 1000 + index * 10},
+                {"role": "user", "text": f"q{index}", "time": 1000 + index * 10,
+                 "id": f"u{index}"},
                 {"role": "assistant", "text": f"a{index}",
-                 "time": 1001 + index * 10},
+                 "time": 1001 + index * 10, "id": f"a{index}"},
             ])
         self.assertEqual(code, 200)
         self.assertEqual(code2, 200)
@@ -1940,12 +1942,12 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body["next"], None)
         self.assertFalse(body["has_more"])
         self.assertEqual(body["messages"], [
-            {"role": "user", "text": "old q", "time": 1000},
-            {"role": "assistant", "text": "old a", "time": 1001},
-            {"role": "user", "text": "long q", "time": 2000},
+            {"role": "user", "text": "old q", "time": 1000, "id": "u0"},
+            {"role": "assistant", "text": "old a", "time": 1001, "id": "a0"},
+            {"role": "user", "text": "long q", "time": 2000, "id": "u1"},
             {"role": "assistant",
              "text": "".join(f"{step}," for step in range(21)),
-             "time": 2021},
+             "time": 2021, "id": "a1_0"},
         ])
         self.assertEqual(seen, [
             "/api/session/ses_x/message?order=desc&limit=20",
@@ -1963,12 +1965,15 @@ class BridgeHttpTest(unittest.TestCase):
                         "content": [{"type": "text", "text": f"a{index}"}],
                         "time": {"created": time + 1}})
             expected.extend([
-                {"role": "user", "text": f"q{index}", "time": time},
-                {"role": "assistant", "text": f"a{index}", "time": time + 1},
+                {"role": "user", "text": f"q{index}", "time": time,
+                 "id": f"u{index}"},
+                {"role": "assistant", "text": f"a{index}", "time": time + 1,
+                 "id": f"a{index}"},
             ])
         raw.append({"id": "u_long", "type": "user", "text": "long q",
                     "time": {"created": 2000}})
-        expected.append({"role": "user", "text": "long q", "time": 2000})
+        expected.append({"role": "user", "text": "long q", "time": 2000,
+                         "id": "u_long"})
         for step in range(25):
             raw.append({
                 "id": f"a_long_{step}", "type": "assistant",
@@ -1979,6 +1984,7 @@ class BridgeHttpTest(unittest.TestCase):
             "role": "assistant",
             "text": "".join(f"{step}," for step in range(25)),
             "time": 2025,
+            "id": "a_long_0",
         })
         raw.append({"id": "u_new", "type": "user", "text": "new q",
                     "time": {"created": 3000}})
@@ -1986,8 +1992,8 @@ class BridgeHttpTest(unittest.TestCase):
                     "content": [{"type": "text", "text": "new a"}],
                     "time": {"created": 3001}})
         expected.extend([
-            {"role": "user", "text": "new q", "time": 3000},
-            {"role": "assistant", "text": "new a", "time": 3001},
+            {"role": "user", "text": "new q", "time": 3000, "id": "u_new"},
+            {"role": "assistant", "text": "new a", "time": 3001, "id": "a_new"},
         ])
 
         def run(cmd, **kwargs):
@@ -2134,7 +2140,8 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertEqual(hash_two, tail["hash"])
             self.assertFalse(tail["reset"])
             self.assertEqual(tail["messages"], [
-                {"role": "assistant", "text": "New answer", "time": 2000},
+                {"role": "assistant", "text": "New answer", "time": 2000,
+                 "id": "msg_a"},
             ])
 
             code, unchanged = self._get(
@@ -2149,7 +2156,8 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertTrue(window["changed"])
             self.assertTrue(window["reset"])
             self.assertEqual(window["messages"], [
-                {"role": "assistant", "text": "New answer", "time": 2000},
+                {"role": "assistant", "text": "New answer", "time": 2000,
+                 "id": "msg_a"},
             ])
 
             code, legacy = self._get("/sessions/ses_x/history")
@@ -2175,7 +2183,8 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertTrue(limited["changed"])
             self.assertFalse(limited["reset"])
             self.assertEqual(limited["messages"], [
-                {"role": "assistant", "text": "New answerLater answer", "time": 3000},
+                {"role": "assistant", "text": "New answerLater answer", "time": 3000,
+                 "id": "msg_a"},
             ])
 
             code, continuation = self._get(
@@ -2184,7 +2193,8 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertTrue(continuation["changed"])
             self.assertFalse(continuation["reset"])
             self.assertEqual(continuation["messages"], [
-                {"role": "assistant", "text": "New answerLater answer", "time": 3000},
+                {"role": "assistant", "text": "New answerLater answer", "time": 3000,
+                 "id": "msg_a"},
             ])
 
             code, zero = self._get(
@@ -2224,7 +2234,8 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertTrue(tail["changed"])
             self.assertFalse(tail["reset"])
             self.assertEqual(tail["messages"], [
-                {"role": "user", "text": f"new {index}", "time": 3000 + index}
+                {"role": "user", "text": f"new {index}", "time": 3000 + index,
+                 "id": f"msg_new_{index}"}
                 for index in range(10)
             ])
 
@@ -2265,7 +2276,8 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertFalse(tail["reset"])
             self.assertEqual(tail["hash"], hash_two)
             self.assertEqual(tail["messages"], [
-                {"role": "user", "text": "message 2100", "time": 3100},
+                {"role": "user", "text": "message 2100", "time": 3100,
+                 "id": "msg_2100"},
             ])
 
             code, unchanged = self._get(
@@ -2335,7 +2347,8 @@ class BridgeHttpTest(unittest.TestCase):
             self.assertTrue(after["reset"])
             self.assertEqual(after["hash"], hash_two)
             self.assertEqual(after["messages"], [
-                {"role": "assistant", "text": "Part done", "time": 2000},
+                {"role": "assistant", "text": "Part done", "time": 2000,
+                 "id": "msg_a"},
             ])
 
     def test_history_hash_unknown_session_returns_non_200(self):

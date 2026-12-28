@@ -997,6 +997,11 @@ def _message_time(msg: dict):
     return ts.get("created") if isinstance(ts, dict) else ts
 
 
+def _message_id(msg: dict):
+    mid = msg.get("id")
+    return mid if isinstance(mid, str) and mid.strip() else None
+
+
 # ------------------------------------------------------------ history window
 
 _HASH_MOD = (1 << 61) - 1
@@ -1450,6 +1455,9 @@ def chat_turns(raw: list) -> list[dict]:
                 "text": text,
                 "time": _message_time(msg),
             }
+            message_id = _message_id(msg)
+            if message_id:
+                turn["id"] = message_id
             page = message_page(text)
             if page:
                 turn["page"] = page
@@ -1476,6 +1484,9 @@ def chat_turns(raw: list) -> list[dict]:
                     turns[-1]["page"] = page
             elif text.strip():
                 turn = {"role": "assistant", "text": text, "time": turn_time}
+                message_id = _message_id(msg)
+                if message_id:
+                    turn["id"] = message_id
                 if agent:
                     turn["agent"] = agent
                 if pending_activity is not None:
@@ -3447,6 +3458,12 @@ class Handler(BaseHTTPRequestHandler):
         user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
         user_text = user.get("text") or ""
         user_body = {"text": user_text, "time": user.get("time")}
+        user_id = user.get("id") if isinstance(user.get("id"), str) else None
+        if not user_id:
+            stored_id = turn.get("user_id")
+            user_id = stored_id if isinstance(stored_id, str) else None
+        if user_id:
+            user_body["id"] = user_id
         user_page = user.get("page") or message_page(user_text)
         if user_page:
             user_body["page"] = user_page
@@ -3602,6 +3619,8 @@ class Handler(BaseHTTPRequestHandler):
             "text": strip_context_card(user_text),
             "time": user_time,
         }
+        if user_id:
+            user_body["id"] = user_id
         user_page = message_page(user_body["text"])
         if user_page:
             user_body["page"] = user_page

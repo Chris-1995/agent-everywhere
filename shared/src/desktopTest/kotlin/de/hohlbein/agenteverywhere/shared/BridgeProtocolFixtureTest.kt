@@ -117,6 +117,17 @@ class BridgeProtocolFixtureTest {
     }
 
     @Test
+    fun messageIdsRoundTripThroughCodec() {
+        val message = Message("user", "Hello", 1000, id = "msg_1")
+        assertEquals(
+            message,
+            BridgeProtocolCodec.decodeMessage(BridgeProtocolCodec.encodeMessage(message)),
+        )
+        val reply = Reply("Answer", message, 2000)
+        assertEquals(reply, BridgeProtocolCodec.decodeReply(BridgeProtocolCodec.encodeReply(reply)))
+    }
+
+    @Test
     fun historyFixturesDecodeAndRoundTrip() {
         val tail = BridgeProtocolCodec.decodeHistoryUpdate(fixture("history-tail.json"))
         assertTrue(tail.changed)

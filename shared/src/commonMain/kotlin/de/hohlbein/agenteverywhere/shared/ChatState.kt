@@ -321,12 +321,14 @@ class ChatState(
             state = MessageState.Sending,
             localId = localId,
         )
+        val baseline = messages.orEmpty().filterNot {
+            it.state == MessageState.Failed || it.state == MessageState.Sending
+        }
         // Drop stale failed/sending bubbles from previous sends. Keep accepted Queued
         // orphans: the bridge has them and history reconciliation will replace them once
         // their id appears in the loaded history.
-        messages = messages.orEmpty().filterNot {
-            it.state == MessageState.Failed || it.state == MessageState.Sending
-        } + optimistic
+        messages = baseline + optimistic
+        var acceptedByBridge = false
         waiting = true
         partialAnswer = ""
         activity = null
@@ -354,6 +356,7 @@ class ChatState(
                         changed()
                     }
                     is SendUpdate.Accepted -> {
+                        acceptedByBridge = true
                         val accepted = update.user
                         val current = messages.orEmpty()
                         val updated = current.map { message ->
@@ -400,6 +403,7 @@ class ChatState(
                         state = MessageState.Delivered,
                     ),
                 ),
+                baseline,
             )
             unreachable = false
         } else {
@@ -407,8 +411,7 @@ class ChatState(
             partialAnswer = ""
             // A 409 means a turn still runs elsewhere; keep its activity visible.
             applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
-            val accepted = messages.orEmpty().any { it.localId == localId && it.state == MessageState.Queued }
-            if (accepted) {
+            if (acceptedByBridge) {
                 // The bridge accepted the message; polling the answer failed after that.
                 // Keep the bubble queued and the error, but do not restore the composer.
                 error = failure.message ?: FALLBACK_ERROR
@@ -426,7 +429,7 @@ class ChatState(
             }
             waiting = false
             changed()
-            return accepted
+            return acceptedByBridge
         }
         waiting = false
         changed()
@@ -473,14 +476,33 @@ class ChatState(
         }
     }
 
-    /** Merges a confirmed turn, replacing an already-loaded copy in place so history order stays stable. */
-    private fun appendSent(known: List<Message>, sent: List<Message>): List<Message> {
+    /**
+     * Merges a confirmed turn, replacing the matching copy in place so history order
+     * stays stable. A copy is matched by bridge id when the reply carries one, otherwise
+     * only a copy that arrived after [baseline] (a concurrent history refresh) may be
+     * replaced; an older identical turn with a reused timestamp is kept and the new
+     * turn is appended.
+     */
+    private fun appendSent(
+        known: List<Message>,
+        sent: List<Message>,
+        baseline: List<Message>,
+    ): List<Message> {
         val result = known.toMutableList()
         for (message in sent) {
             if (message.text.isBlank()) continue
-            val index = result.indexOfFirst { sameMessage(it, message, exactText = true) }
+            val id = message.id?.trim()?.takeIf { it.isNotEmpty() }
+            val index = if (id != null) {
+                result.indexOfFirst { it.id?.trim() == id }
+            } else {
+                result.indexOfFirst { candidate ->
+                    sameMessage(candidate, message, exactText = true) &&
+                        !baseline.any { sameMessage(it, candidate, exactText = true) }
+                }
+            }
             if (index >= 0) {
-                result[index] = message
+                val existing = result[index]
+                result[index] = message.copy(id = message.id ?: existing.id)
             } else {
                 result += message
             }
