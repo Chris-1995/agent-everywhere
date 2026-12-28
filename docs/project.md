@@ -12,7 +12,9 @@ and memory. The app is only channel and display.
 
 - Not an Alexa skill and not an Amazon integration. The Echo can at most read out announcements.
 - Not a realtime language model that leads the conversation. Otherwise the own agent would be just a tool.
-- Not cloud speech recognition as the default. Recognition and output run on the Pi.
+- Not cloud speech recognition as the default. Recognition and output run on the Pi, with
+  one exception: a recorded voice message is transcribed through OpenCode Go (see
+  [operations.md](operations.md#voice-messages-audio)).
 - Not an account service: another person runs their own installation.
 
 ## The four parts
