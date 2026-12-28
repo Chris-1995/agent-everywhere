@@ -53,9 +53,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   all loaded pages. Raw-message history window fixtures shared with the bridge tests are
   in `tests/fixtures/history_window.json`. A sent reply is appended, keeping an exact
   repeat (role, time, text) only once and at its newest position. `pending` mirrors
-  opencode's inbox for the pending list (`refreshInbox`, `cancelPending`); cancelling marks
-  an in-flight follow-up by local sequence only when exactly one send matches the text;
-  ambiguous same-text sends keep their results visible. Concurrent sends complete in local
+  opencode's inbox for the pending list (`refreshInbox`, `cancelPending`). A send made
+  while a turn runs elsewhere is also a follow-up, and a steered reply's `inboxId`
+  (the opencode user message id, also the inbox item id) matches a cancelled inbox row
+  authoritatively; older bridges without it fall back to marking an in-flight follow-up
+  by local sequence only when exactly one send matches the trimmed text (audio only when
+  it is the sole pending row), ambiguous same-text sends keep their results visible.
+  Concurrent sends complete in local
   send order, not HTTP completion order, and a sent user message keeps
   `Message.provisional` (persisted in the chat cache) because a steered response carries
   the inbox arrival time; `HistorySync` matches it to the delivered history message by
@@ -254,10 +258,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `sayAudio` posts to `/sessions/<id>/audio` with a 19-minute read timeout (9 chunks *
   120 s plus the turn); `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused
   keeps the PCM). `ChatState.send` returns true only when the send completed; false for
-  blank/not-loaded, a failed send, or a 409 that still conflicts after the 10 s retry
-  window. A 409 is retried without setting an error row, and the phone restores the
-  failed text into the composer. `CarVoiceRecorder` is the pure state machine covered
-  by car unit tests.
+  blank/not-loaded, a failed send, or a 409 that still conflicts after the retry loop
+  (up to 21 attempts, each waiting up to `TURN_LOCK_WAIT` 10 s, plus 20 × 0.5 s delay:
+  roughly 220 s worst case). A 409 is retried without setting an error row, and the phone
+  restores the failed text into the composer only when this send returned false (not
+  when another concurrent send set a shared error). `CarVoiceRecorder` is the pure state
+  machine covered by car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service

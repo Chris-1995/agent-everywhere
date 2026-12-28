@@ -1255,6 +1255,8 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(body["turn"], "turn_1")
         # The accepted prompt is reported back so the client appends the right message.
         self.assertEqual(body["user"]["text"], "second")
+        # Its opencode user message id is the inbox item id used to cancel the send.
+        self.assertEqual(body["user_id"], "msg_u2")
         self.assertEqual(len(prompts), 1)
         self.assertIn("second", prompts[0])
         # The running turn keeps its first prompt; opencode owns the inbox.
@@ -4406,6 +4408,7 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertTrue(body["pending"])
         self.assertEqual(body["turn"], "turn_1")
         self.assertEqual(body["user"]["text"], "Hallo")
+        self.assertEqual(body["user_id"], "msg_u2")
         self.assertEqual(len(prompts), 1)
         self.assertIn("Hallo", prompts[0])
         self.assertEqual(self.bridge.get_turn("ses_x")["user"]["text"], "first")

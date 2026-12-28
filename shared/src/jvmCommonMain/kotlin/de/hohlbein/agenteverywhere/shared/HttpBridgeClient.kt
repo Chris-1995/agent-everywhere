@@ -289,9 +289,12 @@ class HttpBridgeClient(
         onActivity: (ToolActivity?) -> Unit,
     ): Reply {
         // A steered prompt shares the running turn's final answer but must keep its own
-        // user text, not the turn's first prompt.
+        // user text, not the turn's first prompt, and its inbox item id.
         val sentUser = response.optJSONObject("user")
-        if (!response.optBoolean("pending", false)) return parseReply(response, fallbackText, sentUser)
+        val sentInboxId = optionalString(response, "user_id")
+        if (!response.optBoolean("pending", false)) {
+            return parseReply(response, fallbackText, sentUser, sentInboxId)
+        }
         val turn = response.optString("turn")
         val path = if (turn.isEmpty()) {
             "/sessions/$sessionId/turn"
@@ -326,7 +329,9 @@ class HttpBridgeClient(
                     onActivity(null)
                 }
             })
-            if (!polled.optBoolean("pending", false)) return parseReply(polled, fallbackText, sentUser)
+            if (!polled.optBoolean("pending", false)) {
+                return parseReply(polled, fallbackText, sentUser, sentInboxId)
+            }
             update(polled)
         }
     }
@@ -350,6 +355,7 @@ class HttpBridgeClient(
         response: JSONObject,
         fallbackText: String,
         preferredUser: JSONObject? = null,
+        inboxId: String? = null,
     ): Reply {
         val user = preferredUser ?: response.optJSONObject("user") ?: JSONObject()
         return Reply(
@@ -362,6 +368,7 @@ class HttpBridgeClient(
             ),
             time = response.optLong("time", 0L),
             page = optionalString(response, "page"),
+            inboxId = inboxId,
         )
     }
 

@@ -155,7 +155,9 @@ Existing routes:
   interrupted turns return 502 with an `error` text. A second `say` while a turn is
   pending is forwarded to opencode, which steers or queues it into the running turn
   (`delivery: "steer"` by default); the bridge keeps its one turn and answers 202 with
-  that turn, so every client polls the same run to its end. Only a prompt that waits
+  that turn plus `user_id` (the opencode user message id, which is also the inbox item
+  id), so every client polls the same run to its end and can match a cancelled inbox
+  row to the in-flight send. Only a prompt that waits
   more than `TURN_LOCK_WAIT` (10 s) for the turn lock gets 409 with `{"accepted": false,
   "error": "a turn is already running in this session"}`. A replaced turn stays readable
   for its pollers: `set_turn` archives the previous turn under

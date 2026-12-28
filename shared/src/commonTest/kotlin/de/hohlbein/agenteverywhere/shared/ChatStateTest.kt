@@ -416,6 +416,143 @@ class ChatStateTest {
     }
 
     @Test
+    fun cancelPendingSuppressesFollowUpSentWhileATurnRunsElsewhereById() = runBlocking {
+        val gate = CompletableDeferred<Reply>()
+        val inboxItems = mutableListOf<PendingMessage>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { emptyList<Message>() },
+            pendingTurnResult = { PendingTurn(null) },
+            inboxResult = { inboxItems.toList() },
+            cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
+        )
+        client.onProgressActivity = { _, _, _ ->
+            runBlocking { gate.await() }
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        assertTrue(state.pendingElsewhere)
+
+        val send = launch { state.send("deploy") }
+        while (client.said.size < 1) kotlinx.coroutines.yield()
+        inboxItems += PendingMessage("msg_u2", "deploy")
+        state.refreshInbox()
+        assertTrue(state.cancelPending("msg_u2"))
+
+        gate.complete(
+            Reply("done", Message("user", "deploy", 1), 2, inboxId = "msg_u2"),
+        )
+        send.join()
+
+        assertTrue(state.messages.orEmpty().isEmpty())
+    }
+
+    @Test
+    fun cancelPendingSuppressesFollowUpSentWhileATurnRunsElsewhereByText() = runBlocking {
+        val gate = CompletableDeferred<Reply>()
+        val inboxItems = mutableListOf<PendingMessage>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { emptyList<Message>() },
+            pendingTurnResult = { PendingTurn(null) },
+            inboxResult = { inboxItems.toList() },
+            cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
+        )
+        client.onProgressActivity = { _, _, _ ->
+            runBlocking { gate.await() }
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        assertTrue(state.pendingElsewhere)
+
+        val send = launch { state.send("deploy") }
+        while (client.said.size < 1) kotlinx.coroutines.yield()
+        inboxItems += PendingMessage("msg_u2", "deploy")
+        state.refreshInbox()
+        assertTrue(state.cancelPending("msg_u2"))
+
+        gate.complete(Reply("done", Message("user", "deploy", 1), 2))
+        send.join()
+
+        assertTrue(state.messages.orEmpty().isEmpty())
+    }
+
+    @Test
+    fun cancellingAnUnrelatedPendingRowDoesNotSuppressAnAudioFollowUp() = runBlocking {
+        val audioGate = CompletableDeferred<Reply>()
+        val inboxItems = mutableListOf<PendingMessage>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { emptyList<Message>() },
+            pendingTurnResult = { PendingTurn(null) },
+            inboxResult = { inboxItems.toList() },
+            cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
+        )
+        client.onAudioProgress = { _, _, _ ->
+            runBlocking { audioGate.await() }
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val audio = launch { state.sendAudio(byteArrayOf(1, 2, 3, 4)) }
+        while (client.audioSent.size < 1) kotlinx.coroutines.yield()
+        // A pending text row from another device; the voice row has not appeared yet.
+        inboxItems += PendingMessage("msg_other", "from phone")
+        state.refreshInbox()
+        assertTrue(state.cancelPending("msg_other"))
+
+        audioGate.complete(
+            Reply(
+                "voice answer",
+                Message("user", "weather tomorrow", 3),
+                4,
+                inboxId = "msg_voice",
+            ),
+        )
+        audio.join()
+
+        assertEquals(
+            listOf("weather tomorrow", "voice answer"),
+            state.messages!!.map { it.text },
+        )
+    }
+
+    @Test
+    fun cancelPendingSuppressesAudioFollowUpByIdAmongOtherPendingRows() = runBlocking {
+        val audioGate = CompletableDeferred<Reply>()
+        val inboxItems = mutableListOf<PendingMessage>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { emptyList<Message>() },
+            pendingTurnResult = { PendingTurn(null) },
+            inboxResult = { inboxItems.toList() },
+            cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
+        )
+        client.onAudioProgress = { _, _, _ ->
+            runBlocking { audioGate.await() }
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val audio = launch { state.sendAudio(byteArrayOf(1, 2, 3, 4)) }
+        while (client.audioSent.size < 1) kotlinx.coroutines.yield()
+        inboxItems += listOf(
+            PendingMessage("msg_other", "from phone"),
+            PendingMessage("msg_voice", "weather tomorrow"),
+        )
+        state.refreshInbox()
+        assertTrue(state.cancelPending("msg_voice"))
+
+        audioGate.complete(
+            Reply(
+                "voice answer",
+                Message("user", "weather tomorrow", 3),
+                4,
+                inboxId = "msg_voice",
+            ),
+        )
+        audio.join()
+
+        assertTrue(state.messages.orEmpty().isEmpty())
+    }
+
+    @Test
     fun sendIsIgnoredBeforeHistoryLoad() = runBlocking {
         val client = ChatFakeBridgeClient()
         val state = ChatState(client, "ses_one")

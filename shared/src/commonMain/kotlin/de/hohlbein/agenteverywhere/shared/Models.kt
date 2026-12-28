@@ -108,6 +108,8 @@ data class Reply(
     val time: Long = 0,
     val page: String? = null,
     val accepted: Boolean? = null,
+    /** The steered prompt's opencode user message id, which is its inbox item id. */
+    val inboxId: String? = null,
 )
 
 /** A turn the bridge still runs for a session, outside a local send. */

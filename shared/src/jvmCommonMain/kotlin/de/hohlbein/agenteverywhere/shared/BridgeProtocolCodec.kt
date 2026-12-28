@@ -546,6 +546,7 @@ object BridgeProtocolCodec {
             time = obj.optLong("time", 0L),
             page = optionalString(obj, "page"),
             accepted = if (obj.has("accepted")) obj.optBoolean("accepted") else null,
+            inboxId = optionalString(obj, "user_id"),
         )
     }
 
@@ -560,6 +561,7 @@ object BridgeProtocolCodec {
             .put("user", user)
             .put("time", reply.time)
         reply.page?.let { obj.put("page", it) }
+        reply.inboxId?.let { obj.put("user_id", it) }
         return obj
     }
 }

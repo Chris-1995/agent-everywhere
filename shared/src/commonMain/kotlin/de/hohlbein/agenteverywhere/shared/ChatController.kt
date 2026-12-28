@@ -94,7 +94,7 @@ class ChatController(
     fun send(text: String, onResult: (Boolean) -> Unit = {}) {
         scope.launch {
             val handled = state.send(text)
-            if (handled && state.error == null) {
+            if (handled) {
                 state.messages?.lastOrNull()
                     ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
                     ?.let(onAssistantAnswer)

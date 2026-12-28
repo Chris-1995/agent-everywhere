@@ -163,7 +163,7 @@ class ChatScreen(
         scope.launch {
             val handled = state.send(text, ::invalidate)
             followPendingTurn()
-            if (handled && state.error == null) {
+            if (handled) {
                 state.messages?.lastOrNull()
                     ?.takeIf { it.role == "assistant" }
                     ?.let {

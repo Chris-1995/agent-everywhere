@@ -76,8 +76,8 @@ class ChatState(
     var pendingElsewhere: Boolean = false
         private set
     // Follow-up sends whose inbox prompt was cancelled/edited while the HTTP request
-    // was still in flight. Only follow-ups (sent while another send owned the turn) can
-    // appear in the bridge inbox; the turn-owner send must never be suppressed.
+    // was still in flight. Follow-ups are sends made while another send or a turn
+    // started elsewhere runs; the turn-owner send must never be suppressed.
     private data class ActiveSend(
         val seq: Long,
         val text: String,
@@ -89,6 +89,9 @@ class ChatState(
     private val activeSends = mutableListOf<ActiveSend>()
     private val sendCompletions = mutableMapOf<Long, SendCompletion>()
     private val cancelledSendSeqs = mutableSetOf<Long>()
+    // Inbox item ids cancelled while a send is in flight; the steered reply carries the
+    // same opencode user message id and matches authoritatively.
+    private val cancelledInboxIds = mutableSetOf<String>()
     private val listeners = mutableListOf<() -> Unit>()
 
     val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
@@ -275,11 +278,13 @@ class ChatState(
     /** Drops one pending prompt from opencode's inbox; false keeps it in the list. */
     suspend fun cancelPending(itemId: String): Boolean {
         val item = pending.firstOrNull { it.id == itemId }
+        val onlyPending = pending.size == 1
         val result = withContext(ioDispatcher) {
             runCatching { client.cancelInbox(sessionId, itemId) }
         }
         result.exceptionOrNull()?.let { error = it.message ?: FALLBACK_ERROR }
         if (!result.getOrDefault(false)) return false
+        if (activeSends.isNotEmpty()) cancelledInboxIds += itemId
         if (item != null) {
             // Only follow-up sends (queued/steered while a turn was already running) live in
             // the bridge inbox. The original turn-owner send is not an inbox item; mapping it
@@ -294,9 +299,9 @@ class ChatState(
             // hide the wrong answer. When ambiguous, leave the completed result visible.
             if (sameTextSends.size == 1) {
                 cancelledSendSeqs += sameTextSends.single().seq
-            } else if (sameTextSends.isEmpty()) {
-                // An audio follow-up has no local transcript to compare; match it only when
-                // it is the sole active audio follow-up.
+            } else if (sameTextSends.isEmpty() && onlyPending) {
+                // An audio follow-up has no local transcript to compare; without a reply id
+                // (older bridge) match it only when it is the sole pending row.
                 val audioSends = activeSends.filter {
                     it.followUp && it.audio && it.seq !in cancelledSendSeqs
                 }
@@ -370,7 +375,7 @@ class ChatState(
             notifyChanged()
         }
         val seq = ++sendSeqCounter
-        val followUp = sending > 0
+        val followUp = sending > 0 || pendingElsewhere
         activeSends += ActiveSend(seq, sentText.trim(), followUp, audio)
         sending++
         if (sending == 1) {
@@ -419,7 +424,15 @@ class ChatState(
                 delay(SEND_CONFLICT_RETRY_MS)
             }
             val finalResult = result!!
-            val cancelled = consumeCancelledPending(seq)
+            val replyInboxId = finalResult.getOrNull()?.inboxId
+            val cancelled = if (finalResult.isSuccess && replyInboxId != null) {
+                // The bridge returns the steered prompt's inbox id, so decide by id and
+                // ignore any ambiguous text fallback that was recorded at cancel time.
+                cancelledSendSeqs.remove(seq)
+                cancelledInboxIds.remove(replyInboxId)
+            } else {
+                consumeCancelledPending(seq)
+            }
             if (cancelled) {
                 if (sending == 1) partialAnswer = ""
                 applyPending(null)
@@ -479,6 +492,7 @@ class ChatState(
             if (sending == 0) {
                 partialAnswer = ""
                 activity = null
+                cancelledInboxIds.clear()
             }
             changed()
         }

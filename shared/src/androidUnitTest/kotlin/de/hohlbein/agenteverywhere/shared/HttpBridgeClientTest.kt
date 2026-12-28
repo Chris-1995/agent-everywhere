@@ -608,7 +608,7 @@ class HttpBridgeClientTest {
             seen += "${exchange.requestMethod} ${exchange.requestURI}"
             val (status, body) = when {
                 exchange.requestMethod == "POST" -> 202 to """{"accepted":true,"pending":true,
-                    "turn":"t1","partial":"",
+                    "turn":"t1","partial":"","user_id":"msg_u2",
                     "user":{"text":"hello","time":1}}"""
                 ++polls == 1 -> 202 to """{"accepted":true,"pending":true,"turn":"t1",
                     "partial":"Long ",
@@ -632,6 +632,7 @@ class HttpBridgeClientTest {
             assertEquals(3L, reply.time)
             assertEquals("hello", reply.user.text)
             assertEquals(1L, reply.user.time)
+            assertEquals("msg_u2", reply.inboxId)
             assertEquals("POST /sessions/ses_one/say", seen[0])
             assertEquals("GET /sessions/ses_one/turn?turn=t1", seen[1])
             assertEquals("GET /sessions/ses_one/turn?turn=t1", seen[2])

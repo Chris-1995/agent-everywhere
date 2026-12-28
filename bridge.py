@@ -3634,7 +3634,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_steered_turn(self, turn: dict, response, prompt: str, page_scope) -> None:
         """Accepted into the running turn: answer the sent prompt, not the turn's first."""
-        user_body, _ = self._user_body_from_response(response, prompt, page_scope)
+        user_body, user_id = self._user_body_from_response(response, prompt, page_scope)
         body = {
             "accepted": True,
             "pending": True,
@@ -3642,6 +3642,10 @@ class Handler(BaseHTTPRequestHandler):
             "partial": turn.get("partial") or "",
             "user": user_body,
         }
+        # opencode's user message id is also the inbox item id; the app matches a
+        # cancelled inbox row to this in-flight send by it.
+        if user_id:
+            body["user_id"] = user_id
         activity = turn.get("activity")
         if activity:
             body["activity"] = activity
