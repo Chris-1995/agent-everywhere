@@ -305,7 +305,7 @@ class ChatStateTest {
         )
         client.onProgressActivity = { _, _, _ ->
             calls++
-            if (calls == 1) firstGate.await() else secondGate.await()
+            runBlocking { if (calls == 1) firstGate.await() else secondGate.await() }
         }
         val state = ChatState(client, "ses_one")
         state.load()
@@ -336,6 +336,83 @@ class ChatStateTest {
         secondGate.complete(Reply("done-2", Message("user", "deploy", 3), 4))
         second.join()
         assertEquals(listOf("deploy", "done"), state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun cancelPendingSuppressesFollowUpWhenBridgeTrimmedTheText() = runBlocking {
+        val firstGate = CompletableDeferred<Reply>()
+        val secondGate = CompletableDeferred<Reply>()
+        val inboxItems = mutableListOf<PendingMessage>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { emptyList<Message>() },
+            inboxResult = { inboxItems.toList() },
+            cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
+        )
+        client.onProgressActivity = { text, _, _ ->
+            runBlocking { if (text == "deploy") firstGate.await() else secondGate.await() }
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val first = launch { state.send("deploy") }
+        while (client.said.size < 1) kotlinx.coroutines.yield()
+        val second = launch { state.send("hello ") }
+        while (client.said.size < 2) kotlinx.coroutines.yield()
+
+        // The bridge trims the prompt before opencode puts it in the inbox.
+        inboxItems += PendingMessage("msg_2", "hello")
+        state.refreshInbox()
+        assertTrue(state.cancelPending("msg_2"))
+
+        firstGate.complete(Reply("done", Message("user", "deploy", 1), 2))
+        first.join()
+        secondGate.complete(Reply("done-2", Message("user", "hello", 3), 4))
+        second.join()
+
+        assertEquals(
+            listOf("deploy", "done"),
+            state.messages!!.map { it.text },
+        )
+    }
+
+    @Test
+    fun cancelPendingSuppressesACancelledAudioFollowUp() = runBlocking {
+        val firstGate = CompletableDeferred<Reply>()
+        val audioGate = CompletableDeferred<Reply>()
+        val inboxItems = mutableListOf<PendingMessage>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { emptyList<Message>() },
+            inboxResult = { inboxItems.toList() },
+            cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
+        )
+        client.onProgressActivity = { _, _, _ ->
+            runBlocking { firstGate.await() }
+        }
+        client.onAudioProgress = { _, _, _ ->
+            runBlocking { audioGate.await() }
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val first = launch { state.send("deploy") }
+        while (client.said.size < 1) kotlinx.coroutines.yield()
+        val audio = launch { state.sendAudio(byteArrayOf(1, 2, 3, 4)) }
+        while (client.audioSent.size < 1) kotlinx.coroutines.yield()
+
+        // The audio follow-up has no local transcript; its inbox row carries the transcript.
+        inboxItems += PendingMessage("msg_voice", "weather tomorrow")
+        state.refreshInbox()
+        assertTrue(state.cancelPending("msg_voice"))
+
+        firstGate.complete(Reply("done", Message("user", "deploy", 1), 2))
+        first.join()
+        audioGate.complete(Reply("voice answer", Message("user", "weather tomorrow", 3), 4))
+        audio.join()
+
+        assertEquals(
+            listOf("deploy", "done"),
+            state.messages!!.map { it.text },
+        )
     }
 
     @Test
@@ -1232,7 +1309,7 @@ class ChatStateTest {
             historyResult = { error("history must not be fetched after a hash match") },
         )
         client.onProgressActivity = { text, _, _ ->
-            if (text == "one") firstGate.await() else secondGate.await()
+            runBlocking { if (text == "one") firstGate.await() else secondGate.await() }
         }
         val state = ChatState(client, "ses_one", store)
         assertEquals(listOf(hello), state.messages)

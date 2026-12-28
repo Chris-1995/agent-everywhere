@@ -78,7 +78,12 @@ class ChatState(
     // Follow-up sends whose inbox prompt was cancelled/edited while the HTTP request
     // was still in flight. Only follow-ups (sent while another send owned the turn) can
     // appear in the bridge inbox; the turn-owner send must never be suppressed.
-    private data class ActiveSend(val seq: Long, val text: String, val followUp: Boolean)
+    private data class ActiveSend(
+        val seq: Long,
+        val text: String,
+        val followUp: Boolean,
+        val audio: Boolean = false,
+    )
     private data class SendCompletion(val messages: List<Message>, val successful: Boolean)
     private var sendSeqCounter = 0L
     private val activeSends = mutableListOf<ActiveSend>()
@@ -279,13 +284,24 @@ class ChatState(
             // Only follow-up sends (queued/steered while a turn was already running) live in
             // the bridge inbox. The original turn-owner send is not an inbox item; mapping it
             // to a cancelled inbox row would suppress that turn's real result.
+            // The bridge trims typed prompts before storing them, so compare trimmed text.
+            val itemText = item.text.trim()
             val sameTextSends = activeSends.filter {
-                it.followUp && it.text == item.text && it.seq !in cancelledSendSeqs
+                it.followUp && !it.audio && it.text == itemText && it.seq !in cancelledSendSeqs
             }
             // Suppress only when the local follow-up is unambiguous. Same text can be sent
             // more than once and inbox/local order can diverge; a wrong position match would
             // hide the wrong answer. When ambiguous, leave the completed result visible.
-            if (sameTextSends.size == 1) cancelledSendSeqs += sameTextSends.single().seq
+            if (sameTextSends.size == 1) {
+                cancelledSendSeqs += sameTextSends.single().seq
+            } else if (sameTextSends.isEmpty()) {
+                // An audio follow-up has no local transcript to compare; match it only when
+                // it is the sole active audio follow-up.
+                val audioSends = activeSends.filter {
+                    it.followUp && it.audio && it.seq !in cancelledSendSeqs
+                }
+                if (audioSends.size == 1) cancelledSendSeqs += audioSends.single().seq
+            }
         }
         pending = pending.filterNot { it.id == itemId }
         notifyChanged()
@@ -337,7 +353,7 @@ class ChatState(
     /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
     suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
         if (messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
-        val sent = sendTurn("", onChanged) { onPartial, onActivity ->
+        val sent = sendTurn("", onChanged, audio = true) { onPartial, onActivity ->
             client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
         }
         return if (sent) AudioSendResult.SENT else AudioSendResult.FAILED
@@ -346,6 +362,7 @@ class ChatState(
     private suspend fun sendTurn(
         sentText: String,
         onChanged: () -> Unit,
+        audio: Boolean = false,
         request: ((String) -> Unit, (ToolActivity?) -> Unit) -> Reply,
     ): Boolean {
         fun changed() {
@@ -354,7 +371,7 @@ class ChatState(
         }
         val seq = ++sendSeqCounter
         val followUp = sending > 0
-        activeSends += ActiveSend(seq, sentText, followUp)
+        activeSends += ActiveSend(seq, sentText.trim(), followUp, audio)
         sending++
         if (sending == 1) {
             partialAnswer = ""

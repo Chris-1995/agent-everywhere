@@ -528,7 +528,10 @@ recognition, no cached answers.
   app retries a 409 up to 20 times (10 s) without an error row. The pending list is opencode's inbox mirrored
   through `GET /sessions/<id>/inbox`: `ChatState.pending` refreshes on chat open and every
   second while a turn runs, Edit cancels the inbox item and puts its text back into the
-  composer, Cancel deletes it (`DELETE /sessions/<id>/inbox/<item>`). Because the list
+  composer, Cancel deletes it (`DELETE /sessions/<id>/inbox/<item>`). Cancelling a pending
+  row suppresses its in-flight result: typed follow-ups match on trimmed prompt text (the
+  bridge trims prompts), an audio follow-up matches only when it is the sole active audio
+  follow-up because its local transcript is empty. Because the list
   lives in opencode, leaving the chat and coming back shows the same pending messages.
   Pending rows carry only the user text (context card stripped, non-user inbox entries
   skipped), and a replaced finished turn stays pollable for an hour so a send accepted
