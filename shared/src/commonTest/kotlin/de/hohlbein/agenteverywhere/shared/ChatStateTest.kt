@@ -394,6 +394,46 @@ class ChatStateTest {
     }
 
     @Test
+    fun reloadDuringInFlightSendBeforeAcceptanceKeepsSingleBubbleWhenTimestampsReuse() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val stored = Message("user", "voice", 1, id = "m-voice")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(hello) },
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        client.onAudioAccepted = { _, _ ->
+            runBlocking {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        client.onAudioProgress = { _, _, _ ->
+            Reply("Done", Message("user", "voice", 1, id = "m-voice"), 1)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val job = launch { state.sendAudio(byteArrayOf(1, 2)) { } }
+
+        entered.await()
+        val pending = state.messages!!.single { it.role == "user" && it.state == MessageState.Sending }
+        assertEquals("Voice message", pending.text)
+
+        client.historyResult = { listOf(hello, stored) }
+        state.load()
+
+        val userMessages = state.messages!!.filter { it.role == "user" }
+        assertEquals(listOf("Hello", "voice"), userMessages.map { it.text })
+        assertEquals(1, userMessages.count { it.text == "voice" })
+
+        release.complete(Unit)
+        job.join()
+
+        val finalMessages = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hello", "voice", "Done"), finalMessages.map { it.text })
+    }
+
+    @Test
     fun sendAudioFailureSetsErrorAndKeepsTurns() = runBlocking {
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },

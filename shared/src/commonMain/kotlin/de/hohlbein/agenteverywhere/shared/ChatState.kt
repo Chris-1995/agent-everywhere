@@ -476,10 +476,13 @@ class ChatState(
             // A sending bubble has no accepted id/time yet. While one send is in flight
             // (send/sendAudio refuse concurrent sends) the first newer user message in
             // history is that send, even when the stored text differs (e.g. voice).
+            // The bridge may reuse timestamps, so accept >= last confirmed time, but
+            // only for a message that is not already in the confirmed list.
             val matchedSending = message.state == MessageState.Sending &&
                 incoming.any { candidate ->
                     candidate.role == message.role &&
-                        candidate.time > confirmedLastTime
+                        candidate.time >= confirmedLastTime &&
+                        !confirmed.any { sameMessage(it, candidate) }
                 }
             if (matchedByIdentity || matchedSending) {
                 false

@@ -1466,13 +1466,15 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - On reload `ChatState` reconciles optimistic bubbles against incoming history, drops a
   matched optimistic copy (history authoritative), drops failed unaccepted sends, and
   keeps still-pending sends. A `Sending` bubble without an accepted id/time matches the
-  next incoming user message newer than the confirmed history (no text equality, because
-  the bridge may store a different text such as a voice transcript); the single in-flight
-  send constraint keeps that match unambiguous. An optimistic bubble is trimmed while the
-  unchanged raw text still goes to `say`; the `Accepted` update copies
-  `accepted.text`/id/time. Starting a new send drops earlier failed bubbles so a retry
-  leaves one copy. `loadOlder` reconciles optimistic bubbles against the page's newer
-  tail the same way. Cache writes exclude optimistic copies. `AeChatScreen` renders one
+  next incoming user message at or after the confirmed history time that is not already
+  in the confirmed list (no text equality, because the bridge may store a different text
+  such as a voice transcript). The time is `>=` (not `>`) because the bridge can reuse
+  timestamps across turns; the single in-flight send constraint keeps that match
+  unambiguous. An optimistic bubble is trimmed while the unchanged raw text still goes to
+  `say`; the `Accepted` update copies `accepted.text`/id/time. Starting a new send drops
+  earlier failed bubbles so a retry leaves one copy. `loadOlder` reconciles optimistic
+  bubbles against the page's newer tail the same way. Cache writes exclude optimistic
+  copies. `AeChatScreen` renders one
   state marker on each user bubble (`Sending`/`Queued`/`Delivered`/`Failed`, test tags
   `message_state_<state>`), with history bubbles shown as `Delivered`. Car chat and
   history map messages through `chatMessages(state, includePartial = false)` and prefix
