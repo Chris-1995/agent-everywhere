@@ -34,22 +34,8 @@ private val testCard = DecisionCard(
 private class DecisionFakeClient(
     var cardResult: () -> DecisionCard? = { testCard },
     var decisionResult: (String, String, Boolean) -> DecisionCard? = { _, _, _ -> testCard },
-) : BridgeClient {
+) : DecisionApi {
     val decisions = mutableListOf<List<Any>>()
-
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = "ses_new"
-
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text), 0)
 
     override fun card(sessionId: String): DecisionCard? = cardResult()
 
@@ -62,8 +48,6 @@ private class DecisionFakeClient(
         decisions += listOf(sessionId, questionId, optionId, end)
         return decisionResult(questionId, optionId, end)
     }
-
-    override fun deleteSession(sessionId: String): Boolean = true
 }
 
 class DecisionStateTest {

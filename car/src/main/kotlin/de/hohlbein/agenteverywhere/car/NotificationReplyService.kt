@@ -6,10 +6,10 @@ import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import de.hohlbein.agenteverywhere.shared.AnswerWatcher
-import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DEFAULT_BRIDGE_URL
 import de.hohlbein.agenteverywhere.shared.HttpBridgeClient
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.SayApi
 import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.sendReply
 import kotlinx.coroutines.CoroutineScope
@@ -27,7 +27,7 @@ class NotificationReplyService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val client: BridgeClient by lazy { HttpBridgeClient(bridgeUrl) }
+    private val client: SayApi by lazy { HttpBridgeClient(bridgeUrl) }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {

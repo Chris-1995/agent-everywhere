@@ -46,11 +46,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.hohlbein.agenteverywhere.shared.AppVersionInfo
-import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.NO_MESSAGES_PREVIEW
 import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
+import de.hohlbein.agenteverywhere.shared.ServerSessionsApi
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.hasLavishPage
@@ -60,7 +60,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun AeSessionsScreen(
     state: PhoneSessionsState,
-    client: BridgeClient,
+    client: ServerSessionsApi,
     versionInfo: AppVersionInfo,
     vpnConnected: Boolean,
     onRetryLoad: () -> Unit,
@@ -72,6 +72,7 @@ fun AeSessionsScreen(
     onCancelDelete: () -> Unit,
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
     headerActions: @Composable RowScope.() -> Unit = {},
+    banner: @Composable () -> Unit = {},
 ) {
     var addExistingOpen by remember { mutableStateOf(false) }
     var aboutOpen by remember { mutableStateOf(false) }
@@ -132,6 +133,7 @@ fun AeSessionsScreen(
                     AeStatusIndicators(status)
                     headerActions()
                 }
+                banner()
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                     val sessions = state.sessions
                     val loadError = state.loadError

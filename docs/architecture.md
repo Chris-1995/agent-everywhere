@@ -12,7 +12,10 @@ bridge on the Pi  ──►  opencode service (agent general, knowledge base)
 device speaks
 ```
 
-No vendor in between, no eight-second limit, no cloud that sees the audio.
+For a typed sentence: no vendor in between, no eight-second limit, no cloud that sees the
+audio. A voice message is the one exception - the bridge sends the recording to OpenCode Go
+for transcription (see [operations.md](operations.md#voice-messages-audio)), because the Pi
+does not run a speech recognizer.
 
 ## The three channels
 
@@ -217,8 +220,8 @@ and `Reply`; `BridgeProtocol` holds the Lavish review URL validation and extract
 rules once, and `LavishPages` delegates to them. The fixture set in
 `fixtures/bridge/` is read by both `tests/test_project.py` (against the Python bridge)
 and the Kotlin tests, so a wire or URL-rule change breaks both sides together.
-`HttpBridgeClient` delegates its wire parsing to `BridgeProtocolCodec`; stores and test
-fakes move onto it in follow-ups.
+`HttpBridgeClient` and the chat/model stores delegate wire encode/decode to
+`BridgeProtocolCodec`; test fakes move onto it in #216.
 
 ## Chat behaviour
 
@@ -229,6 +232,8 @@ window hash, sliding boundary match, unchanged/tail/reset documents and assistan
 alignment. The HTTP routes only parse `limit` and `after` and send the returned document.
 Fixed raw-message boundary cases live in `tests/fixtures/history_window.json`; the Python
 tests check `HistoryWindow` against them and the Kotlin tests read the same fixture.
+On the client `HistorySync.apply(update, cache)` owns the delta/reset window rules and the
+message merge math; `ChatState` and the cache call it.
 
 ## Building blocks
 

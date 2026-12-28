@@ -35,11 +35,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.DesignTokens
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionToolCall
 import de.hohlbein.agenteverywhere.shared.SessionTree
+import de.hohlbein.agenteverywhere.shared.SessionTreeApi
 import de.hohlbein.agenteverywhere.shared.ioDispatcher
 import kotlinx.coroutines.withContext
 
@@ -48,7 +48,7 @@ private const val TREE_DEPTH_LIMIT = 1
 @Composable
 fun AeSessionTreeScreen(
     parent: Session,
-    client: BridgeClient,
+    client: SessionTreeApi,
     onBack: () -> Unit,
     onOpenSession: (Session) -> Unit,
     selectedCall: SessionToolCall? = null,
@@ -224,7 +224,7 @@ fun AeSessionTreeScreen(
 }
 
 private suspend fun loadSessionToolCalls(
-    client: BridgeClient,
+    client: SessionTreeApi,
     sessionId: String,
 ): List<SessionToolCall> = withContext(ioDispatcher) {
     runCatching {

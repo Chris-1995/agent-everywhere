@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
  * Card load and send flow shared by the phone and desktop decision pages.
  */
 class DecisionPageFlow(
-    private val client: BridgeClient,
+    private val client: DecisionApi,
     private val sessionId: String?,
     private val scope: CoroutineScope,
     private val onChange: () -> Unit = {},

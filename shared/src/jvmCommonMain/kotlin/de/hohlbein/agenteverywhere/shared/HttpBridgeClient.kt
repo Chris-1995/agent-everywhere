@@ -4,29 +4,23 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import org.json.JSONArray
-import org.json.JSONException
-import org.json.JSONObject
 
 private const val TURN_POLL_MS = 1_000L
 private const val TURN_POLL_RETRIES = 10
-// The bridge transcribes up to 16 MiB before responding: 9 chunks * 120 s plus the turn.
 private const val AUDIO_READ_TIMEOUT_MS = 19 * 60 * 1_000
 
 class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
 ) : BridgeClient {
     override fun sessions(limit: Int): List<Session> =
-        BridgeProtocolCodec.decodeSessions(parseObject(request("GET", "/sessions?limit=$limit")))
+        BridgeProtocolCodec.decodeSessions(
+            parseObject(request("GET", "/sessions?limit=$limit")),
+        )
 
     override fun sessionsWithMessages(limit: Int, historyLimit: Int): List<Session> {
         val response = parseObject(request("GET", "/sessions?limit=$limit&history=$historyLimit"))
-        val array = response.optJSONArray("sessions") ?: JSONArray()
-        val hasPreviews = (0 until array.length()).any { index ->
-            array.optJSONObject(index)?.has("messages") == true
-        }
         val sessions = BridgeProtocolCodec.decodeSessions(response)
-        if (hasPreviews || sessions.isEmpty()) return sessions
+        if (BridgeProtocolCodec.hasSessionPreviews(response) || sessions.isEmpty()) return sessions
         // An older bridge ignores `history`; fall back to per-session history calls.
         return sessions.map { session ->
             session.copy(
@@ -36,22 +30,10 @@ class HttpBridgeClient(
         }
     }
 
-    private fun parseToolCalls(array: JSONArray?): List<SessionToolCall> =
-        if (array == null) {
-            emptyList()
-        } else {
-            (0 until array.length()).mapNotNull { index ->
-                val item = array.optJSONObject(index) ?: return@mapNotNull null
-                SessionToolCall(
-                    id = item.optString("id", ""),
-                    tool = item.optString("tool", ""),
-                    command = item.optString("command", ""),
-                    status = item.optString("status", ""),
-                    output = item.optString("output", ""),
-                    time = item.optLong("time", 0L),
-                )
-            }
-        }
+    override fun serverSessions(limit: Int, offset: Int, historyLimit: Int): List<Session> =
+        sessionsWithMessages(limit = offset + limit, historyLimit = historyLimit)
+            .drop(offset)
+            .take(limit)
 
     override fun createSession(
         title: String,
@@ -59,36 +41,29 @@ class HttpBridgeClient(
         device: String?,
         agent: String,
     ): String {
-        val body = JSONObject()
-            .put("title", title)
-            .put("agent", agent)
-        if (channel != null) body.put("channel", channel)
-        if (device != null) body.put("device", device)
-        val raw = request("POST", "/sessions", body.toString(), nullOnNotFound = false)
+        val body = BridgeProtocolCodec.encodeCreateSession(title, channel, device, agent).toString()
+        val raw = request("POST", "/sessions", body, nullOnNotFound = false)
         val response = parseObject(raw)
-        return optionalString(response, "id")
+        return BridgeProtocolCodec.decodeSessionId(response)
             ?: throw BridgeResponseException(200, "bridge response has no session id")
     }
 
-    override fun history(sessionId: String, limit: Int): List<Message> {
-        val array = parseObject(request("GET", "/sessions/$sessionId/history?limit=$limit"))
-            .optJSONArray("messages") ?: JSONArray()
-        return BridgeProtocolCodec.decodeMessages(array)
-    }
+    override fun history(sessionId: String, limit: Int): List<Message> =
+        BridgeProtocolCodec.decodeHistoryMessages(
+            parseObject(request("GET", "/sessions/$sessionId/history?limit=$limit")),
+        )
 
     override fun historyHash(sessionId: String): String? {
         val raw = requestOrNull("GET", "/sessions/$sessionId/history/hash") ?: return null
-        return optionalString(parseObject(raw), "hash")
+        return BridgeProtocolCodec.decodeHistoryHash(parseObject(raw))
     }
 
     override fun historyUpdate(sessionId: String, after: String?, limit: Int): HistoryUpdate? {
         // An empty `after` asks a newer bridge for a reset window plus its hash.
         val query = "limit=$limit&after=${after.orEmpty()}"
         val raw = requestOrNull("GET", "/sessions/$sessionId/history?$query") ?: return null
-        val obj = parseObject(raw)
         // An older bridge ignores `after` and returns only the legacy messages object.
-        if (!obj.has("changed")) return null
-        return BridgeProtocolCodec.decodeHistoryUpdate(obj)
+        return BridgeProtocolCodec.decodeHistoryUpdateResponse(parseObject(raw))
     }
 
     override fun historyPage(sessionId: String, before: String?, limit: Int): HistoryPage? {
@@ -97,46 +72,23 @@ class HttpBridgeClient(
             .orEmpty()
         val raw = requestOrNull("GET", "/sessions/$sessionId/history?limit=$limit&before=$cursor")
             ?: return null
-        val obj = parseObject(raw)
         // An older bridge ignores `before` and returns only the legacy messages object.
-        if (!obj.has("next") || !obj.has("has_more")) return null
-        return BridgeProtocolCodec.decodeHistoryPage(obj)
+        return BridgeProtocolCodec.decodeHistoryPageResponse(parseObject(raw))
     }
 
     override fun sessionDetail(sessionId: String): SessionDetail? {
         val raw = requestOrNull("GET", "/sessions/$sessionId") ?: return null
-        val obj = parseObject(raw)
-        return SessionDetail(
-            session = BridgeProtocolCodec.decodeSession(obj, sessionId),
-            toolCalls = parseToolCalls(obj.optJSONArray("tool_calls")),
-        )
+        return BridgeProtocolCodec.decodeSessionDetail(parseObject(raw), sessionId)
     }
 
     override fun sessionToolCalls(sessionId: String): List<SessionToolCall>? {
         val raw = requestOrNull("GET", "/sessions/$sessionId/tools") ?: return null
-        return parseToolCalls(parseObject(raw).optJSONArray("tool_calls"))
+        return BridgeProtocolCodec.decodeToolCallsResponse(parseObject(raw))
     }
 
     override fun sessionTree(sessionId: String): SessionTree? {
         val raw = requestOrNull("GET", "/sessions/$sessionId/tree") ?: return null
-        val obj = parseObject(raw)
-        val session = obj.optJSONObject("session")
-            ?.let { BridgeProtocolCodec.decodeSession(it, sessionId) }
-            ?: return null
-        val childrenArray = obj.optJSONArray("children") ?: JSONArray()
-        val children = (0 until childrenArray.length()).mapNotNull { index ->
-            childrenArray.optJSONObject(index)?.let { BridgeProtocolCodec.decodeSession(it) }
-        }
-        val callsObj = obj.optJSONObject("tool_calls") ?: JSONObject()
-        val toolCalls = callsObj.keys().asSequence().associateWith { key ->
-            parseToolCalls(callsObj.optJSONArray(key))
-        }
-        return SessionTree(
-            session = session,
-            children = children,
-            toolCalls = toolCalls,
-            depthLimit = obj.optInt("depth_limit", 1),
-        )
+        return BridgeProtocolCodec.decodeSessionTree(parseObject(raw), sessionId)
     }
 
     override fun pendingTurn(sessionId: String): PendingTurn? {
@@ -144,11 +96,7 @@ class HttpBridgeClient(
         return BridgeProtocolCodec.decodePendingTurn(parseObject(raw))
     }
 
-    override fun say(sessionId: String, text: String): Reply =
-        say(sessionId, text) {}
 
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
-        say(sessionId, text, onPartial) {}
 
     override fun say(
         sessionId: String,
@@ -156,14 +104,13 @@ class HttpBridgeClient(
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
     ): Reply {
-        val body = JSONObject().put("text", text).toString()
+        val body = BridgeProtocolCodec.encodeSay(text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
         val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
         return finishTurn(sessionId, response, text, onPartial, onActivity)
     }
 
-    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
-        sayAudio(sessionId, pcm16Mono16k, {}, {})
+
 
     override fun sayAudio(
         sessionId: String,
@@ -186,13 +133,15 @@ class HttpBridgeClient(
     /** Same turn-polling contract as /say: 202 pending means poll /turn. */
     private fun finishTurn(
         sessionId: String,
-        response: JSONObject,
+        response: Any,
         fallbackText: String,
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
     ): Reply {
-        if (!response.optBoolean("pending", false)) return BridgeProtocolCodec.decodeReply(response, fallbackText)
-        val turn = response.optString("turn")
+        if (!BridgeProtocolCodec.isPending(response)) {
+            return BridgeProtocolCodec.decodeReply(response, fallbackText)
+        }
+        val turn = BridgeProtocolCodec.decodeTurnId(response)
         val path = if (turn.isEmpty()) {
             "/sessions/$sessionId/turn"
         } else {
@@ -200,13 +149,13 @@ class HttpBridgeClient(
         }
         var shown = ""
         var shownActivity: ToolActivity? = null
-        fun update(raw: JSONObject) {
-            val partial = raw.optString("partial")
+        fun update(raw: Any) {
+            val partial = BridgeProtocolCodec.decodePartialText(raw)
             if (partial != shown) {
                 shown = partial
                 onPartial(partial)
             }
-            val activity = BridgeProtocolCodec.decodeToolActivity(raw.optJSONObject("activity"))
+            val activity = BridgeProtocolCodec.decodeActivityField(raw)
             if (activity != null && activity != shownActivity) {
                 shownActivity = activity
                 onActivity(activity)
@@ -226,7 +175,9 @@ class HttpBridgeClient(
                     onActivity(null)
                 }
             })
-            if (!polled.optBoolean("pending", false)) return BridgeProtocolCodec.decodeReply(polled, fallbackText)
+            if (!BridgeProtocolCodec.isPending(polled)) {
+                return BridgeProtocolCodec.decodeReply(polled, fallbackText)
+            }
             update(polled)
         }
     }
@@ -260,10 +211,8 @@ class HttpBridgeClient(
         inputs: Map<String, String>,
         radios: Map<String, String>,
     ): CarPage? {
-        val body = JSONObject()
-        if (!url.isNullOrBlank()) body.put("url", url.trim())
-        putCarPageForm(body, inputs, radios)
-        return requestOrNull("POST", "/sessions/$sessionId/car-page", body.toString())
+        val body = BridgeProtocolCodec.encodeCarPageRefresh(url, inputs, radios).toString()
+        return requestOrNull("POST", "/sessions/$sessionId/car-page", body)
             ?.let { BridgeProtocolCodec.decodeCarPage(parseObject(it)) }
     }
 
@@ -276,32 +225,18 @@ class HttpBridgeClient(
         inputs: Map<String, String>,
         radios: Map<String, String>,
     ): CarPage? {
-        val body = JSONObject()
-            .put("element", elementId)
-            .put("action", action)
-        if (value != null) body.put("value", value)
-        if (!url.isNullOrBlank()) body.put("url", url.trim())
-        putCarPageForm(body, inputs, radios)
-        return requestOrNull("POST", "/sessions/$sessionId/page/interaction", body.toString())
+        val body = BridgeProtocolCodec.encodeCarPageInteraction(
+            elementId,
+            action,
+            value,
+            url,
+            inputs,
+            radios,
+        ).toString()
+        return requestOrNull("POST", "/sessions/$sessionId/page/interaction", body)
             ?.let { BridgeProtocolCodec.decodeCarPage(parseObject(it)) }
     }
 
-    private fun putCarPageForm(
-        body: JSONObject,
-        inputs: Map<String, String>,
-        radios: Map<String, String>,
-    ) {
-        if (inputs.isNotEmpty()) {
-            val json = JSONObject()
-            inputs.forEach { (id, value) -> json.put(id, value) }
-            body.put("inputs", json)
-        }
-        if (radios.isNotEmpty()) {
-            val json = JSONObject()
-            radios.forEach { (id, value) -> json.put(id, value) }
-            body.put("radios", json)
-        }
-    }
     override fun card(sessionId: String): DecisionCard? =
         requestOrNull("GET", "/sessions/$sessionId/card")
             ?.let { BridgeProtocolCodec.decodeDecisionCard(parseObject(it)) }
@@ -312,11 +247,7 @@ class HttpBridgeClient(
         optionId: String,
         end: Boolean,
     ): DecisionCard? {
-        val body = JSONObject()
-            .put("question", questionId)
-            .put("option", optionId)
-            .put("end", end)
-            .toString()
+        val body = BridgeProtocolCodec.encodeDecision(questionId, optionId, end).toString()
         return requestOrNull("POST", "/sessions/$sessionId/decision", body)
             ?.let { BridgeProtocolCodec.decodeDecisionCard(parseObject(it)) }
     }
@@ -325,7 +256,7 @@ class HttpBridgeClient(
         requestOrNull("DELETE", "/sessions/$sessionId") != null
 
     override fun setChannel(sessionId: String, channel: String) {
-        val body = JSONObject().put("channel", channel).toString()
+        val body = BridgeProtocolCodec.encodeChannel(channel).toString()
         request("POST", "/sessions/$sessionId/channel", body)
     }
 
@@ -333,39 +264,22 @@ class HttpBridgeClient(
         BridgeProtocolCodec.decodeModels(parseObject(request("GET", "/models")))
 
     override fun sessionModel(sessionId: String): ModelRef? =
-        requestOrNull("GET", "/sessions/$sessionId/model")?.let { parseModelRef(parseObject(it)) }
+        requestOrNull("GET", "/sessions/$sessionId/model")
+            ?.let { BridgeProtocolCodec.decodeModelRef(parseObject(it)) }
 
     override fun switchModel(sessionId: String, model: ModelRef): ModelRef {
-        val ref = JSONObject()
-            .put("id", model.id)
-            .put("providerID", model.providerID)
-        val variant = model.variant?.trim().orEmpty()
-        if (variant.isNotEmpty() && variant != "default") ref.put("variant", variant)
-        val body = JSONObject().put("model", ref).toString()
+        val body = BridgeProtocolCodec.encodeSwitchModel(model).toString()
         val response = parseObject(request("POST", "/sessions/$sessionId/model", body))
-        return parseModelRef(response)
+        return BridgeProtocolCodec.decodeModelRef(response)
             ?: throw BridgeResponseException(200, "bridge response has no model")
     }
 
-    private fun parseModelRef(obj: JSONObject): ModelRef? {
-        val id = obj.optString("id").trim()
-        val provider = obj.optString("providerID").trim()
-        if (id.isEmpty() || provider.isEmpty()) return null
-        return ModelRef(
-            id = id,
-            providerID = provider,
-            variant = optionalString(obj, "variant"),
-        )
-    }
-
-    private fun parseObject(raw: String): JSONObject = try {
-        JSONObject(raw)
-    } catch (e: JSONException) {
+    private fun parseObject(raw: String): Any = try {
+        BridgeProtocolCodec.parseObject(raw)
+    } catch (e: Exception) {
+        // Android's JSONException extends Exception, not RuntimeException.
         throw BridgeResponseException(200, "bridge returned invalid JSON")
     }
-
-    private fun optionalString(obj: JSONObject, key: String): String? =
-        if (obj.isNull(key)) null else obj.optString(key).ifBlank { null }
 
     private fun request(
         method: String,
@@ -441,7 +355,7 @@ class HttpBridgeClient(
     }
 
     private fun errorMessage(body: String?, status: Int): String {
-        val error = runCatching { JSONObject(body.orEmpty()).optString("error") }.getOrNull()
+        val error = BridgeProtocolCodec.decodeError(body)
         return if (error.isNullOrEmpty()) "bridge returned HTTP $status" else error
     }
 }
