@@ -16,7 +16,6 @@ private class SessionsFlowFakeClient(
     private val createResult: (String?, String?) -> String = { _, _ -> "ses_new" },
 ) : SessionListApi {
     val createdChannels = mutableListOf<Pair<String?, String?>>()
-    val deleted = mutableListOf<String>()
     val previewCalls = mutableListOf<Pair<Int, Int>>()
 
     override fun sessions(limit: Int): List<Session> = sessionsResult()
@@ -209,7 +208,6 @@ class SessionsFlowTest {
         assertEquals("ses_one", flow.state.pendingDeleteId)
         flow.cancelDelete()
         assertNull(flow.state.pendingDeleteId)
-        assertTrue(fake.deleted.isEmpty())
 
         flow.requestDelete("ses_one")
         flow.confirmDelete()
@@ -219,7 +217,6 @@ class SessionsFlowTest {
                 localList.load().isEmpty()
         }
 
-        assertTrue(fake.deleted.isEmpty())
         assertTrue(localList.load().isEmpty())
         assertTrue(flow.state.loaded)
     }
@@ -245,11 +242,9 @@ class SessionsFlowTest {
         assertEquals(listOf("ses_two"), flow.state.sessions!!.map { it.id })
         awaitUntil { localList.load().map { it.sessionId } == listOf("ses_two") }
         assertEquals(listOf("ses_two"), localList.load().map { it.sessionId })
-        assertTrue(fake.deleted.isEmpty())
 
         flow.load()
         awaitUntil { !flow.state.loading && flow.state.sessions?.map { it.id } == listOf("ses_two") }
-        assertTrue(fake.deleted.isEmpty())
     }
 
     @Test
@@ -292,7 +287,6 @@ class SessionsFlowTest {
         assertEquals("Nightly run", shown.title)
         assertEquals("Latest answer", shown.messages.single().text)
         assertEquals(42, shown.messages.single().time)
-        assertTrue(offline.deleted.isEmpty())
     }
 
     @Test
@@ -319,7 +313,6 @@ class SessionsFlowTest {
 
         assertEquals(listOf("ses_one"), cacheStore.removed)
         assertFalse(cacheStore.contains("ses_one"))
-        assertTrue(fake.deleted.isEmpty())
     }
 
     @Test
@@ -637,7 +630,6 @@ class SessionsFlowTest {
                 flow.state.sessions?.map { it.id } == listOf("ses_two")
         }
         assertEquals(listOf("ses_two"), localList.load().map { it.sessionId })
-        assertTrue(fake.deleted.isEmpty())
     }
 
     @Test

@@ -41,25 +41,27 @@ interface SayApi {
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
     ): Reply
+}
 
-    fun say(sessionId: String, text: String): Reply =
-        say(sessionId, text, {}, {})
+fun SayApi.say(sessionId: String, text: String): Reply =
+    say(sessionId, text, {}, {})
 
+/** Same as [say], reporting growing answer text while the bridge turn is pending. */
+fun SayApi.say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
+    say(sessionId, text, onPartial, {})
+
+interface AudioSayApi {
     /** Uploads 16 kHz mono 16-bit PCM and returns the assistant reply. */
-    fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
-        throw UnsupportedOperationException("audio upload not supported")
-
     fun sayAudio(
         sessionId: String,
         pcm16Mono16k: ByteArray,
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
-    ): Reply = sayAudio(sessionId, pcm16Mono16k)
-
-    /** Same as [say], reporting growing answer text while the bridge turn is pending. */
-    fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
-        say(sessionId, text, onPartial, {})
+    ): Reply
 }
+
+fun AudioSayApi.sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+    sayAudio(sessionId, pcm16Mono16k, {}, {})
 
 interface ChatHistoryApi {
     fun history(sessionId: String, limit: Int = 5): List<Message>
@@ -75,7 +77,7 @@ interface ChatHistoryApi {
     fun pendingTurn(sessionId: String): PendingTurn?
 }
 
-interface ChatApi : ChatHistoryApi, SayApi
+interface ChatApi : ChatHistoryApi, SayApi, AudioSayApi
 
 interface DecisionApi {
     fun card(sessionId: String): DecisionCard?
@@ -96,7 +98,7 @@ interface CarPageApi {
         url: String? = null,
         inputs: Map<String, String> = emptyMap(),
         radios: Map<String, String> = emptyMap(),
-    ): CarPage? = carPage(sessionId, url)
+    ): CarPage?
 
     /** Sends one car page interaction to the bridge; returns the refreshed page model. */
     fun interactCarPage(

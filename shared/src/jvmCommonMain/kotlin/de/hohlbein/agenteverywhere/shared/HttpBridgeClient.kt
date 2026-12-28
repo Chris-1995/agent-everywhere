@@ -226,11 +226,7 @@ class HttpBridgeClient(
         return PendingTurn(parseToolActivity(response.optJSONObject("activity")))
     }
 
-    override fun say(sessionId: String, text: String): Reply =
-        say(sessionId, text) {}
 
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
-        say(sessionId, text, onPartial) {}
 
     override fun say(
         sessionId: String,
@@ -244,8 +240,7 @@ class HttpBridgeClient(
         return finishTurn(sessionId, response, text, onPartial, onActivity)
     }
 
-    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
-        sayAudio(sessionId, pcm16Mono16k, {}, {})
+
 
     override fun sayAudio(
         sessionId: String,

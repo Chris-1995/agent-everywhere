@@ -32,6 +32,13 @@ private class PhoneChatFakeClient(
         onSay()
         return sayResult(text)
     }
+
+    override fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = error("unused")
 }
 
 class PhoneChatUiTest {
