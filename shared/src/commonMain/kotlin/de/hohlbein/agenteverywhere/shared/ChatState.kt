@@ -33,7 +33,7 @@ private data class OlderPage(
 )
 
 class ChatState(
-    private val client: BridgeClient,
+    private val client: ChatApi,
     private val sessionId: String,
     private val cache: ChatCacheStore? = null,
     private val historyLimit: Int = CHAT_HISTORY_LIMIT,
@@ -106,22 +106,15 @@ class ChatState(
             runCatching { fetchUpdate() }
         }
         result.onSuccess { update ->
-            val incoming = update.messages.filter { it.text.isNotBlank() }
-            val cleared = update.reset && incoming.isEmpty()
             val current = messages.orEmpty()
             val confirmed = current.filterNot(::isOptimistic)
-            val merged = when {
-                cleared -> emptyList()
-                update.changed -> mergeChatMessages(confirmed, incoming)
-                else -> confirmed
-            }
+            val synced = HistorySync.apply(update, currentCache().copy(messages = confirmed))
+            val incoming = update.messages.filter { it.text.isNotBlank() }
             // History is authoritative for matched messages; unaccepted failed sends go away.
-            messages = merged + remainingOptimistic(current, incoming, confirmed)
-            update.hash?.let { historyHash = it }
-            if (cleared) {
-                olderNext = null
-                olderExhausted = true
-            }
+            messages = synced.messages + remainingOptimistic(current, incoming, confirmed)
+            historyHash = synced.cache.hash
+            olderNext = synced.cache.olderNext
+            olderExhausted = synced.cache.olderExhausted
             hasMoreOlder = !olderExhausted
             error = null
             unreachable = false
@@ -140,6 +133,9 @@ class ChatState(
             applyPending(null)
         }
     }
+
+    private fun currentCache(): ChatCache =
+        ChatCache(historyHash, messages.orEmpty(), olderNext, olderExhausted)
 
     /** Loads the next older page, prepends it without duplicates, and saves the cache. */
     suspend fun loadOlder(): Boolean {
@@ -169,8 +165,8 @@ class ChatState(
                 val latest = messages.orEmpty()
                 val latestConfirmed = latest.filterNot(::isOptimistic)
                 val withOlder = mergeOlderMessages(latestConfirmed, page.older)
-                messages = mergeChatMessages(withOlder, page.newer) +
-                    remainingOptimistic(latest, page.newer, latestConfirmed)
+                val mergedConfirmed = mergeChatMessages(withOlder, page.newer)
+                messages = mergedConfirmed + remainingOptimistic(latest, mergedConfirmed, mergedConfirmed)
                 val more = page.hasMore && page.next != null
                 olderNext = if (more) page.next else null
                 hasMoreOlder = more
@@ -202,7 +198,7 @@ class ChatState(
         val seenCursors = mutableSetOf<String>()
         while (true) {
             val page = client.historyPage(sessionId, cursor, CHAT_OLDER_PAGE) ?: return null
-            accumulated.addAll(0, newPageMessages(page.messages, accumulated))
+            accumulated.addAll(0, HistorySync.newPageMessages(page.messages, accumulated))
             val hasMore = page.hasMore && page.next != null
             val split = splitOlderMessages(current, accumulated)
             if (split.older.isNotEmpty() || !hasMore) {
@@ -442,23 +438,6 @@ class ChatState(
         return true
     }
 
-
-
-    /**
-     * Drops the boundary messages an older raw page repeats from the accumulated window.
-     * Pages are oldest first, so the older page's tail matches the accumulated head.
-     */
-    private fun newPageMessages(page: List<Message>, accumulated: List<Message>): List<Message> {
-        val messages = page.filter { it.text.isNotBlank() }
-        val maxOverlap = minOf(messages.size, accumulated.size)
-        for (overlap in maxOverlap downTo 1) {
-            val start = messages.size - overlap
-            if ((0 until overlap).all { messages[start + it] == accumulated[it] }) {
-                return messages.dropLast(overlap)
-            }
-        }
-        return messages
-    }
 
     private fun isOptimistic(message: Message): Boolean =
         message.state != null && message.state != MessageState.Delivered

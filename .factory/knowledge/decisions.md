@@ -117,8 +117,8 @@ recognition, no cached answers.
   "car", device = "android-auto", agent = "general")`; the blank title lets opencode name
   the session from the context, and the new chat opens immediately while the session is
   added to the device-local list. Creation errors appear as a row and keep the list and
-  retry row usable; the existing loading, error and connection-status rows stay. Pure
-  `CarSessionsState` plus template tests cover the flow.
+  retry row usable; the existing loading, error and connection-status rows stay. Shared
+  `SessionsFlow` plus template tests cover the flow.
 
 - Phone connection status (#48, 2026-12-19): `VpnWatcher` and the `ic_status_*`
   drawables moved into `shared/androidMain` (`StatusIcons.kt`, `statusTone` in
@@ -555,3 +555,11 @@ recognition, no cached answers.
   reload/retry and restores its text through `restoreFailedSend`, merging with any
   newer draft. The car maps the same state-aware list and prefixes user bubbles with
   their state.
+
+- Shared session list controller (#209, 2026-12-27): the car session list moved onto the
+  shared `SessionsFlow` in `commonMain` (channel `car`, device `android-auto`, agent
+  `general`); `SessionsScreen` contains no reload, generation or mutex logic anymore and
+  only renders templates and pushes screens. `SessionsFlow` gained an `agent` parameter
+  with default `general`. `CarSessionsState` was reduced to the car-only pending-delete
+  projection; `PhoneSessionsState` owns the rest. Shared `SessionsFlowTest` covers the
+  car load, create, Add Existing and delete path.

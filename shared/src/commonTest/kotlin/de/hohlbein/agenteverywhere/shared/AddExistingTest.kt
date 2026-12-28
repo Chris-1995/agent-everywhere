@@ -11,38 +11,13 @@ import kotlinx.coroutines.withTimeout
 
 private class AddExistingFakeClient(
     private val pages: (Int, Int, Int) -> List<Session> = { _, _, _ -> emptyList() },
-) : BridgeClient {
+) : ServerSessionsApi {
     val calls = mutableListOf<Triple<Int, Int, Int>>()
 
     override fun serverSessions(limit: Int, offset: Int, historyLimit: Int): List<Session> {
         calls += Triple(limit, offset, historyLimit)
         return pages(limit, offset, historyLimit)
     }
-
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = ""
-
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text), 0)
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean = true
 }
 
 private suspend fun awaitAddExisting(condition: () -> Boolean) {
