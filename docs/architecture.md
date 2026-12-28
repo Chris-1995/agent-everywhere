@@ -211,6 +211,18 @@ boundaries are dropped. `next` and `has_more` are null/false at the start of the
 `?after=<hash>` tail, `/history/hash`, and plain `GET /sessions/<id>/history` routes keep
 their old response shapes.
 
+## Wire format
+
+`BridgeProtocol` in the shared Kotlin module is the owner of the bridge wire format.
+`BridgeProtocolCodec` encodes and decodes `Session`, `Message`, `SessionPage`,
+`HistoryUpdate`, `HistoryPage`, `DecisionCard`, `CarPage`, `ModelInfo`, `PendingTurn`
+and `Reply`; `BridgeProtocol` holds the Lavish review URL validation and extraction
+rules once, and `LavishPages` delegates to them. The fixture set in
+`fixtures/bridge/` is read by both `tests/test_project.py` (against the Python bridge)
+and the Kotlin tests, so a wire or URL-rule change breaks both sides together.
+`HttpBridgeClient` and the chat/model stores delegate wire encode/decode to
+`BridgeProtocolCodec`; test fakes move onto it in #216.
+
 ## Chat behaviour
 
 Chat behaviour for a session lives in `ChatController` (`shared/src/commonMain/kotlin/.../ChatController.kt`), with no Compose UI. `shared` commonMain depends on `compose.runtime`, and `ChatState` and `ModelPickerFlow` expose snapshot state (`mutableStateOf`); `car` depends on `shared` and therefore also gets `compose.runtime`, without using Compose UI. The controller composes `ChatState` for messages, pending turns, cache and errors with `ModelPickerFlow` for the session model, and owns loading, sending, the pending-turn poll loop (one check per second while a turn runs elsewhere), control-event prompts, older pages, model choice and the reconnect retry on VPN changes. `AeChatScreen` reads the snapshot state directly and calls controller actions; the screen keeps focus, link handling, scroll, layout and gestures, and closes the controller when it leaves composition. The controller also exposes change listeners for non-Compose tests. `ChatState` reports a pending turn before notifying, so the first load starts the poll loop. Chat behaviour tests live with the controller in `commonTest/ChatControllerTest.kt`; the instrumented E2E suite keeps layout, gestures, navigation and screen wiring.
