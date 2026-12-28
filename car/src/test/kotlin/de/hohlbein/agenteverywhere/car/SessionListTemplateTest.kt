@@ -8,6 +8,7 @@ import androidx.car.app.model.Row
 import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.PhoneSessionsState
 import de.hohlbein.agenteverywhere.shared.Session
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -484,13 +485,13 @@ class SessionListTemplateTest {
 
     @Test
     fun failedFirstLoadShowsErrorAndRetryInsteadOfTheSpinner() {
-        val state = CarSessionsState().loadStarted()
+        val state = PhoneSessionsState().startLoad()
             .loadFailed("model unavailable", unreachable = false)
 
         val template = buildSessionListTemplate(
             sessions = state.sessions.orEmpty(),
             loading = state.sessions == null,
-            error = state.error,
+            error = state.loadError,
         )
         val titles = template.singleList!!.items.map { (it as Row).title.toString() }
 
