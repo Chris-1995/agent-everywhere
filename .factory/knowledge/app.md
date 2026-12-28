@@ -1697,6 +1697,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   bridge id when the reply carries one, otherwise only a copy that was not in the
   pre-send baseline (a concurrent history refresh), so repeated identical turns with a
   reused timestamp append as separate turns instead of overwriting the older one.
+  Appending uses `matchesSentMessage` (id, provisional copy, exact repeat, or assistant
+  text continuation), not plain `sameMessage`: two assistant answers that share a
+  timestamp but have unrelated text are distinct turns and must both stay visible.
   `messageKey` remains the id-or-`role|time` persistence key. `Message.id` and
   `Message.provisional` are carried by `BridgeProtocolCodec` cache encode/decode and
   `Message.id` by the `history_window.json` fixture; the bridge emits the opencode

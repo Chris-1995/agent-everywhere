@@ -89,6 +89,24 @@ fun sameMessage(
 }
 
 /**
+ * Matches a message a send appended against an entry already in the list: by
+ * bridge id, as a provisional copy once delivered, as an exact repeat, or as a
+ * continued assistant answer. Two assistant messages that share a timestamp but
+ * carry unrelated text are distinct turns and both stay visible.
+ */
+fun matchesSentMessage(candidate: Message, sent: Message): Boolean {
+    val candidateId = messageId(candidate)
+    val sentId = messageId(sent)
+    if (candidateId != null && sentId != null) return candidateId == sentId
+    if (provisionalMatch(candidate, sent) || provisionalMatch(sent, candidate)) return true
+    if (sameMessage(candidate, sent, exactText = true)) return true
+    return candidate.role == "assistant" && sent.role == "assistant" &&
+        candidate.text.isNotBlank() &&
+        candidate.time <= sent.time &&
+        sent.text.startsWith(candidate.text)
+}
+
+/**
  * Splits a bridge page window (oldest first) around the loaded messages.
  * The contiguous overlap is dropped, unmatched entries before it are older and
  * unmatched entries after it are newer. Without any overlap the message times

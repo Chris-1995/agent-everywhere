@@ -30,6 +30,7 @@ private class ChatFakeBridgeClient(
     },
 ) : ChatApi {
     val said = mutableListOf<String>()
+    private val saidLock = Any()
     val cancelled = mutableListOf<String>()
     var onSay: () -> Unit = {}
     var onSayAccepted: ((String, (Message) -> Unit) -> Unit)? = null
@@ -96,7 +97,7 @@ private class ChatFakeBridgeClient(
         onActivity: (ToolActivity?) -> Unit,
         onAccepted: (Message) -> Unit,
     ): Reply {
-        said += text
+        withStateLock(saidLock) { said += text }
         onSay()
         onSayAccepted?.invoke(text, onAccepted)
         onProgressActivity?.let { return it(text, onPartial, onActivity) }
