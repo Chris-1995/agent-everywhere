@@ -24,33 +24,12 @@ fun lavishButtonPlacement(widthDp: Float): LavishButtonPlacement =
 fun lavishButtonsEnabled(vpnConnected: Boolean, bridgeOffline: Boolean): Boolean =
     vpnConnected && !bridgeOffline
 
-private val LAVISH_URL_PATTERN =
-    Regex("""[hH][tT][tT][pP][sS]?://[^\s<>()\[\]{}"'`*_~]*:4387/session/[^\s<>()\[\]{}"'`*_~]+""")
-private val LAVISH_URL_VALID =
-    Regex("^[hH][tT][tT][pP][sS]?://[^\\s/]+:4387/session/[A-Za-z0-9-]+/?(?:[?#].*)?$")
-
-/** True for an http(s) review URL on the Lavish port with a session key. */
-fun isLavishUrl(url: String): Boolean = LAVISH_URL_VALID.matches(url)
-
-/** Lavish review URLs in text, oldest occurrence first, unique (same rules as the bridge). */
-fun extractLavishUrls(text: String): List<String> {
-    if (text.isEmpty()) return emptyList()
-    val urls = mutableListOf<String>()
-    for (match in LAVISH_URL_PATTERN.findAll(text)) {
-        val url = match.value.trimEnd('.', ',', ';', ':', '!', '?')
-        if (!isLavishUrl(url)) continue
-        urls.remove(url)
-        urls.add(url)
-    }
-    return urls
-}
-
 /**
  * Lavish page buttons per message, aligned with [messages]. Only agent messages carry
  * buttons: URLs found in the message text (or the bridge `page` field) attach there in
  * order, and pages without a URL in any message fall back to the next agent message
  * after their registration time. Titles come from the session page list so updates
- * change the button label and target.
+ * change the button label and target. URL extraction delegates to [BridgeProtocol].
  */
 fun messagePageButtons(
     messages: List<Message>,
@@ -63,9 +42,9 @@ fun messagePageButtons(
     messages.forEachIndexed { index, message ->
         if (message.role != "assistant") return@forEachIndexed
         val urls = linkedSetOf<String>()
-        urls.addAll(extractLavishUrls(message.text))
+        urls.addAll(BridgeProtocol.extractLavishUrls(message.text))
         message.page?.trim()?.takeIf { it.isNotEmpty() }?.let { page ->
-            if (isLavishUrl(page)) urls.add(page)
+            if (BridgeProtocol.isLavishUrl(page)) urls.add(page)
         }
         if (urls.isEmpty()) return@forEachIndexed
         urls.forEach { url ->
@@ -83,7 +62,7 @@ fun messagePageButtons(
     // message, so the last button stays the page the message names.
     val fallbackByIndex = mutableMapOf<Int, MutableList<MessagePageButton>>()
     pages.forEach { page ->
-        if (page.url in referenced || !isLavishUrl(page.url)) return@forEach
+        if (page.url in referenced || !BridgeProtocol.isLavishUrl(page.url)) return@forEach
         val index = messages.indexOfFirst { it.role == "assistant" && it.time >= page.updated }
         if (index < 0) return@forEach
         referenced.add(page.url)

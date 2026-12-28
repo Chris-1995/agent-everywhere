@@ -13,6 +13,7 @@ data class Session(
     val status: String = "",
     val childrenRunning: Int = 0,
     val childrenCount: Int = 0,
+    val channel: String? = null,
 )
 
 /** Server-derived list metadata carried by both Session and its local ChatListEntry. */
@@ -110,6 +111,7 @@ data class Reply(
     val user: Message,
     val time: Long = 0,
     val page: String? = null,
+    val accepted: Boolean? = null,
 )
 
 /** A turn the bridge still runs for a session, outside a local send. */

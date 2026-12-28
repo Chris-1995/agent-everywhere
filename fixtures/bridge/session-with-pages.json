@@ -1,0 +1,43 @@
+{
+  "sessions": [
+    {
+      "id": "ses_fixture",
+      "title": "Plan review",
+      "agent": "work",
+      "kind": "work",
+      "updated": 1700000003000,
+      "channel": "phone",
+      "parent_id": null,
+      "status": "done",
+      "children_running": 1,
+      "children_count": 2,
+      "page": "https://opencode-server.tail310833.ts.net:4387/session/second",
+      "pages": [
+        {
+          "url": "https://opencode-server.tail310833.ts.net:4387/session/first",
+          "title": "First review",
+          "updated": 1700000001000
+        },
+        {
+          "url": "https://opencode-server.tail310833.ts.net:4387/session/second",
+          "title": "Second review",
+          "updated": 1700000002000
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Please open the review",
+          "time": 1700000001000
+        },
+        {
+          "role": "assistant",
+          "text": "Review ready: https://opencode-server.tail310833.ts.net:4387/session/second",
+          "time": 1700000002000,
+          "agent": "work",
+          "page": "https://opencode-server.tail310833.ts.net:4387/session/second"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "text": "Earlier question",
+      "time": 1000
+    },
+    {
+      "role": "assistant",
+      "text": "Earlier answer",
+      "time": 2000
+    }
+  ],
+  "next": "cursor+next=",
+  "has_more": true
+}

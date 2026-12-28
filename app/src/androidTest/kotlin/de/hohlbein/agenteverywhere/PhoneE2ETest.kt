@@ -147,6 +147,12 @@ class PhoneE2ETest {
         store.save(store.load().withSession(session))
     }
 
+    private fun fixtureReplyAnswer(): String {
+        val fixtureText = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("reply.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return JSONObject(fixtureText).getString("answer")
+    }
+
     @Test
     fun sessionList_opensChat_andSendsReply() {
         server.addSession(
@@ -196,7 +202,8 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("Hello bridge")
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").assertIsEnabled().performClick()
-        waitForText("Answer from bridge")
+        val answer = fixtureReplyAnswer()
+        waitForText(answer)
         onNodeWithText("Hello bridge").assertIsDisplayed()
         val say = server.requests.last { it.method == "POST" && it.path == "/sessions/work-1/say" }
         assertEquals("Hello bridge", JSONObject(say.body).getString("text"))
@@ -435,7 +442,7 @@ class PhoneE2ETest {
         waitForText("Denkt nach…")
         screenshot("04-chat-waiting")
         server.sayGate?.countDown()
-        waitForText("Answer from bridge")
+        waitForText(fixtureReplyAnswer())
         waitForTag("message_state_delivered")
         assertFalse(hasText("Denkt nach…"))
 
@@ -766,13 +773,38 @@ class PhoneE2ETest {
         onNodeWithTag("chat_input").performTextInput("Plan the garden")
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
-        waitForText("Answer from bridge")
+        waitForText(fixtureReplyAnswer())
         onNodeWithTag("chat_back").performClick()
         waitForTag("session_row_new-session-1")
         waitForText("Plan the garden")
         onNodeWithText("Plan the garden").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithText("(untitled)").fetchSemanticsNodes().isEmpty())
         assertTrue(compose.onAllNodesWithText("Voice session").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun addExisting_showsFixtureSessionFromSharedFixtures() {
+        val fixtureText = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("session-with-pages.json")
+            .bufferedReader(Charsets.UTF_8)
+            .use { it.readText() }
+        val session = JSONObject(fixtureText).getJSONArray("sessions").getJSONObject(0)
+        val sessionId = session.getString("id")
+        val title = session.getString("title")
+        val firstMessage = session.getJSONArray("messages").getJSONObject(0).getString("text")
+
+        launchActivity(vpnConnected = true, seedLocalList = false)
+        waitForTag("add_existing")
+        onNodeWithTag("add_existing").performClick()
+        waitForAddExistingRow("add_existing_row_$sessionId")
+        onNodeWithText(title).assertIsDisplayed()
+        screenshot("14-add-existing-fixture-session")
+        onNodeWithTag("add_existing_row_$sessionId").performClick()
+        waitForTag("chat_input")
+        waitForText(firstMessage)
+        assertTrue(
+            server.requests.any { it.method == "GET" && it.path == "/sessions/$sessionId/history" },
+        )
     }
 
     @Test

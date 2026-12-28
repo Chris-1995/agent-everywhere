@@ -1,0 +1,23 @@
+{
+  "changed": true,
+  "hash": "hash-2",
+  "reset": false,
+  "messages": [
+    {
+      "role": "user",
+      "text": "Next question",
+      "time": 4000
+    },
+    {
+      "role": "assistant",
+      "text": "New answer",
+      "time": 5000,
+      "activity": {
+        "tool": "shell",
+        "label": "Shell",
+        "status": "completed",
+        "input": "pytest -q"
+      }
+    }
+  ]
+}
