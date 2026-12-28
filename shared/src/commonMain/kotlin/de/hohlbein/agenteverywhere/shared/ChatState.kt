@@ -473,12 +473,12 @@ class ChatState(
         val confirmedLastTime = confirmed.maxOfOrNull { it.time } ?: 0L
         return optimistic.filter { message ->
             val matchedByIdentity = incoming.any { sameMessage(message, it) }
-            // A sending bubble has no accepted id/time yet; match it only against a
-            // message newer than the confirmed history, never an older identical text.
+            // A sending bubble has no accepted id/time yet. While one send is in flight
+            // (send/sendAudio refuse concurrent sends) the first newer user message in
+            // history is that send, even when the stored text differs (e.g. voice).
             val matchedSending = message.state == MessageState.Sending &&
                 incoming.any { candidate ->
                     candidate.role == message.role &&
-                        candidate.text == message.text &&
                         candidate.time > confirmedLastTime
                 }
             if (matchedByIdentity || matchedSending) {

@@ -1465,22 +1465,25 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the id-or-`role|time` persistence key.
 - On reload `ChatState` reconciles optimistic bubbles against incoming history, drops a
   matched optimistic copy (history authoritative), drops failed unaccepted sends, and
-  keeps still-pending sends. A `Sending` bubble without an accepted id/time only matches
-  an incoming user message newer than the confirmed history (never an older identical
-  text), and an optimistic bubble is trimmed while the unchanged raw text still goes to
-  `say`; the `Accepted` update copies `accepted.text`/id/time. Starting a new send drops
-  earlier failed bubbles so a retry leaves one copy. `loadOlder` reconciles optimistic
-  bubbles against the page's newer tail the same way. Cache writes exclude optimistic
-  copies. `AeChatScreen` renders one state marker on each user bubble
-  (`Sending`/`Queued`/`Delivered`/`Failed`, test tags `message_state_<state>`), with
-  history bubbles shown as `Delivered`. Car chat and history map messages through
-  `chatMessages(state, includePartial = false)` and prefix each user bubble with its
-  state (`messageStateMarker` in `CarMessaging.kt`).
+  keeps still-pending sends. A `Sending` bubble without an accepted id/time matches the
+  next incoming user message newer than the confirmed history (no text equality, because
+  the bridge may store a different text such as a voice transcript); the single in-flight
+  send constraint keeps that match unambiguous. An optimistic bubble is trimmed while the
+  unchanged raw text still goes to `say`; the `Accepted` update copies
+  `accepted.text`/id/time. Starting a new send drops earlier failed bubbles so a retry
+  leaves one copy. `loadOlder` reconciles optimistic bubbles against the page's newer
+  tail the same way. Cache writes exclude optimistic copies. `AeChatScreen` renders one
+  state marker on each user bubble (`Sending`/`Queued`/`Delivered`/`Failed`, test tags
+  `message_state_<state>`), with history bubbles shown as `Delivered`. Car chat and
+  history map messages through `chatMessages(state, includePartial = false)` and prefix
+  each user bubble with its state (`messageStateMarker` in `CarMessaging.kt`).
 - Tests: shared `ChatStateTest` covers the sending → queued → delivered transitions,
   reload reconciliation without duplicates, a stripped stored text while queued,
-  keeping a sending bubble next to an older identical text, reconciling `loadOlder`
-  against the newer page, retrying after a failed send, and dropping an unaccepted
-  failed bubble; `ChatCacheTest` covers bridge-id merge and no-id cache migration to
-  id-bearing incoming; `PhoneChatUiTest` covers delivered/failed markers; car
-  `ChatTemplateTest` covers the four states in chat and history rows; `PhoneE2ETest`
-  asserts the tags around a gated send and a streamed turn.
+  keeping a sending bubble next to an older identical text, a reload during an
+  in-flight voice send before acceptance when the bridge stored different text,
+  reconciling `loadOlder` against the newer page, retrying after a failed send, and
+  dropping an unaccepted failed bubble; `ChatCacheTest` covers bridge-id merge and
+  no-id cache migration to id-bearing incoming; `PhoneChatUiTest` covers
+  delivered/failed markers; car `ChatTemplateTest` covers the four states in chat and
+  history rows; `PhoneE2ETest` asserts the tags around a gated send and a streamed
+  turn.
