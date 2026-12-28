@@ -74,7 +74,11 @@ fun buildChatTemplate(
     val turns = recentMessages(messages).map(::carMessage)
     val statusItems = statusRows(status)
     val activityRow = activityLine(activity)?.let { Row.Builder().setTitle(it).build() }
-    val voiceError = voice.error?.takeIf { voice.phase == CarVoicePhase.ERROR }
+    val permissionHint = voicePermissionHint(voice, microphoneGranted)
+    // The permission hint row already explains a denied permission; no second error row.
+    val voiceError = voice.error?.takeIf {
+        voice.phase == CarVoicePhase.ERROR && !permissionHint
+    }
     val canDiscardVoice = voice.phase == CarVoicePhase.ERROR && voice.canRetry
     val errorRow = (error ?: voiceError)?.let { text ->
         val row = Row.Builder().setTitle(text)
@@ -148,12 +152,14 @@ fun buildChatTemplate(
         .build()
 }
 
-internal fun voiceRow(state: CarVoiceState, microphoneGranted: Boolean = true): Row? {
+internal fun voicePermissionHint(state: CarVoiceState, microphoneGranted: Boolean): Boolean =
     // The car host drops the permission dialog while driving and shows it on the phone,
     // so a missing grant needs a visible hint instead of a row that looks dead.
-    if (!microphoneGranted && !state.canRetry &&
+    !microphoneGranted && !state.canRetry &&
         (state.phase == CarVoicePhase.IDLE || state.phase == CarVoicePhase.ERROR)
-    ) {
+
+internal fun voiceRow(state: CarVoiceState, microphoneGranted: Boolean = true): Row? {
+    if (voicePermissionHint(state, microphoneGranted)) {
         return Row.Builder()
             .setTitle(VOICE_PERMISSION_TITLE)
             .addText(VOICE_PERMISSION_HINT)

@@ -512,8 +512,13 @@ class ChatTemplateTest {
             microphoneGranted = false,
         )
         val deniedRows = deniedTemplate.singleList!!.items.filterIsInstance<Row>()
-        assertTrue(deniedRows.any { it.title.toString() == VOICE_PERMISSION_TITLE })
-        assertTrue(deniedRows.any { it.title.toString() == "Microphone permission denied" })
+        assertEquals(
+            1,
+            deniedRows.count { it.title.toString() == VOICE_PERMISSION_TITLE },
+        )
+        assertTrue(
+            deniedRows.none { it.title.toString() == "Microphone permission denied" },
+        )
 
         val granted = buildChatTemplate(
             sessionId = "s1",

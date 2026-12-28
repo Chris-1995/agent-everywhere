@@ -230,7 +230,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   needed` with the hint `Allow Microphone in Agent Everywhere on your phone` (#245): the
   host may drop `CarContext.requestPermissions` while driving and shows the dialog on the
   phone, so a bare record row looked dead; tapping the hint row still calls
-  `requestPermissions`. `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
+  `requestPermissions`. While the hint row is shown the voice error row is skipped, so a
+  denied permission renders one row, not two. `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
   `RECORD_AUDIO` permission) on a user tap and requests permission via
   `CarContext.requestPermissions`. Recording reads 16 kHz mono 16-bit PCM
   in 512-byte chunks (`CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE`) until the user stops it
