@@ -7,6 +7,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -183,7 +184,7 @@ class ChatControllerTest {
         val controller = ChatController(
             client,
             "ses_one",
-            CoroutineScope(coroutineContext + controllerJob),
+            CoroutineScope(Dispatchers.Default + controllerJob),
         )
         controller.load()
         awaitControllerUntil {
@@ -320,30 +321,39 @@ class ChatControllerTest {
         )
         val gate = CompletableDeferred<Unit>()
         client.onSayProgress = { _, _, _ ->
-            gate.await()
+            runBlocking { gate.await() }
             throw BridgeResponseException(502, "turn failed")
         }
-        val controller = ChatController(client, "ses_one", this)
+        val controllerJob = Job()
+        val controller = ChatController(
+            client,
+            "ses_one",
+            CoroutineScope(Dispatchers.Default + controllerJob),
+        )
         controller.load()
         awaitControllerUntil { controller.state.loaded && !controller.state.reloading }
         var handled: Boolean? = null
 
-        controller.send("Please retry this") { handled = it }
-        awaitControllerUntil { controller.state.waiting }
+        try {
+            controller.send("Please retry this") { handled = it }
+            awaitControllerUntil { controller.state.waiting }
 
-        assertTrue(controller.state.waiting)
-        assertNull(controller.state.error)
-        assertNull(handled)
-        assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+            assertTrue(controller.state.waiting)
+            assertNull(controller.state.error)
+            assertNull(handled)
+            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
 
-        gate.complete(Unit)
-        awaitControllerUntil { handled != null }
+            gate.complete(Unit)
+            awaitControllerUntil { handled != null }
 
-        assertEquals(true, handled)
-        assertFalse(controller.state.waiting)
-        assertEquals("turn failed", controller.state.error)
-        assertFalse(controller.state.unreachable)
-        assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+            assertEquals(true, handled)
+            assertFalse(controller.state.waiting)
+            assertEquals("turn failed", controller.state.error)
+            assertFalse(controller.state.unreachable)
+            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+        } finally {
+            controllerJob.cancel()
+        }
     }
 
     @Test
@@ -355,40 +365,49 @@ class ChatControllerTest {
         val finish = CompletableDeferred<Unit>()
         client.onSayProgress = { text, onPartial, _ ->
             onPartial("Checking")
-            firstPartial.await()
+            runBlocking { firstPartial.await() }
             onPartial("Checking more")
-            finish.await()
+            runBlocking { finish.await() }
             Reply("Checking more done", Message("user", text, 2), 3)
         }
-        val controller = ChatController(client, "ses_one", this)
+        val controllerJob = Job()
+        val controller = ChatController(
+            client,
+            "ses_one",
+            CoroutineScope(Dispatchers.Default + controllerJob),
+        )
         controller.load()
         awaitControllerUntil { controller.state.loaded && !controller.state.reloading }
         var handled: Boolean? = null
 
-        controller.send("Question") { handled = it }
-        awaitControllerUntil { controller.state.partialAnswer == "Checking" }
+        try {
+            controller.send("Question") { handled = it }
+            awaitControllerUntil { controller.state.partialAnswer == "Checking" }
 
-        assertTrue(controller.state.waiting)
-        assertNull(handled)
-        assertEquals("Checking", phoneChatUi(controller.state, "").messages.last().text)
-        assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+            assertTrue(controller.state.waiting)
+            assertNull(handled)
+            assertEquals("Checking", phoneChatUi(controller.state, "").messages.last().text)
+            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
 
-        firstPartial.complete(Unit)
-        awaitControllerUntil { controller.state.partialAnswer == "Checking more" }
-        assertTrue(controller.state.waiting)
-        assertNull(handled)
-        assertEquals("Checking more", phoneChatUi(controller.state, "").messages.last().text)
+            firstPartial.complete(Unit)
+            awaitControllerUntil { controller.state.partialAnswer == "Checking more" }
+            assertTrue(controller.state.waiting)
+            assertNull(handled)
+            assertEquals("Checking more", phoneChatUi(controller.state, "").messages.last().text)
 
-        finish.complete(Unit)
-        awaitControllerUntil { handled != null }
+            finish.complete(Unit)
+            awaitControllerUntil { handled != null }
 
-        assertEquals(true, handled)
-        assertFalse(controller.state.waiting)
-        assertEquals("", controller.state.partialAnswer)
-        assertEquals(
-            listOf("Hello", "Question", "Checking more done"),
-            controller.state.messages!!.map { it.text },
-        )
+            assertEquals(true, handled)
+            assertFalse(controller.state.waiting)
+            assertEquals("", controller.state.partialAnswer)
+            assertEquals(
+                listOf("Hello", "Question", "Checking more done"),
+                controller.state.messages!!.map { it.text },
+            )
+        } finally {
+            controllerJob.cancel()
+        }
     }
 
     @Test
