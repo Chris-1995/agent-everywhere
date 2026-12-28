@@ -72,6 +72,7 @@ fun AeSessionsScreen(
     onCancelDelete: () -> Unit,
     contentPadding: Dp = DesignTokens.Spacing.Space4.dp,
     headerActions: @Composable RowScope.() -> Unit = {},
+    banner: @Composable () -> Unit = {},
 ) {
     var addExistingOpen by remember { mutableStateOf(false) }
     var aboutOpen by remember { mutableStateOf(false) }
@@ -132,6 +133,7 @@ fun AeSessionsScreen(
                     AeStatusIndicators(status)
                     headerActions()
                 }
+                banner()
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                     val sessions = state.sessions
                     val loadError = state.loadError
