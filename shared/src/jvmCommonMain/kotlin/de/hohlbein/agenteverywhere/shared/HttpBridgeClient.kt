@@ -262,6 +262,14 @@ class HttpBridgeClient(
         pcm16Mono16k: ByteArray,
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity) {}
+
+    override fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
     ): Reply {
         val response = parseObject(
             requestBytes(
@@ -272,6 +280,12 @@ class HttpBridgeClient(
                 AUDIO_READ_TIMEOUT_MS,
             ),
         )
+        if (!response.optBoolean("pending", false)) {
+            val reply = parseReply(response, "")
+            onAccepted(reply.user)
+            return reply
+        }
+        onAccepted(parseReply(response, "").user)
         return finishTurn(sessionId, response, "", onPartial, onActivity)
     }
 
@@ -283,6 +297,7 @@ class HttpBridgeClient(
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
     ): Reply {
+        if (!response.optBoolean("pending", false)) return parseReply(response, fallbackText)
         val turn = response.optString("turn")
         val path = if (turn.isEmpty()) {
             "/sessions/$sessionId/turn"

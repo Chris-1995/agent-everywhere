@@ -286,6 +286,33 @@ class ChatState(
      */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (waiting || messages == null || text.isBlank()) return false
+        val trimmed = text.trim()
+        return sendOptimistic(trimmed, onChanged) { onPartial, onActivity, onAccepted ->
+            sendReply(
+                client,
+                sessionId,
+                text,
+                onPartial = onPartial,
+                onActivity = onActivity,
+                onAccepted = onAccepted,
+            )
+        }
+    }
+
+    /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
+    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
+        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
+        val accepted = sendOptimistic("Voice message", onChanged) { onPartial, onActivity, onAccepted ->
+            client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity, onAccepted)
+        }
+        return if (accepted) AudioSendResult.SENT else AudioSendResult.FAILED
+    }
+
+    private suspend fun sendOptimistic(
+        localText: String,
+        onChanged: () -> Unit,
+        request: ((String) -> Unit, (ToolActivity?) -> Unit, (Message) -> Unit) -> Reply,
+    ): Boolean {
         fun changed() {
             onChanged()
             notifyChanged()
@@ -293,7 +320,7 @@ class ChatState(
         val localId = "local-${++localSendSeq}"
         val optimistic = Message(
             role = "user",
-            text = text.trim(),
+            text = localText,
             state = MessageState.Sending,
             localId = localId,
         )
@@ -312,13 +339,10 @@ class ChatState(
             val updates = Channel<SendUpdate>(Channel.UNLIMITED)
             val reply = async(ioDispatcher) {
                 runCatching {
-                    sendReply(
-                        client,
-                        sessionId,
-                        text,
-                        onPartial = { partial -> updates.trySend(SendUpdate.Partial(partial)) },
-                        onActivity = { activity -> updates.trySend(SendUpdate.Activity(activity)) },
-                        onAccepted = { user -> updates.trySend(SendUpdate.Accepted(user)) },
+                    request(
+                        { partial -> updates.trySend(SendUpdate.Partial(partial)) },
+                        { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                        { user -> updates.trySend(SendUpdate.Accepted(user)) },
                     )
                 }.also { updates.close() }
             }
@@ -412,82 +436,7 @@ class ChatState(
         return true
     }
 
-    /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
-    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
-        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
-        val sent = sendTurn(onChanged) { onPartial, onActivity ->
-            client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
-        }
-        return if (sent) AudioSendResult.SENT else AudioSendResult.FAILED
-    }
 
-    private suspend fun sendTurn(
-        onChanged: () -> Unit,
-        request: ((String) -> Unit, (ToolActivity?) -> Unit) -> Reply,
-    ): Boolean {
-        fun changed() {
-            onChanged()
-            notifyChanged()
-        }
-        waiting = true
-        partialAnswer = ""
-        activity = null
-        error = null
-        changed()
-        val result = coroutineScope {
-            val updates = Channel<SendUpdate>(Channel.UNLIMITED)
-            val reply = async(ioDispatcher) {
-                runCatching {
-                    request(
-                        { partial -> updates.trySend(SendUpdate.Partial(partial)) },
-                        { activity -> updates.trySend(SendUpdate.Activity(activity)) },
-                    )
-                }.also { updates.close() }
-            }
-            for (update in updates) {
-                when (update) {
-                    is SendUpdate.Partial -> if (update.text != partialAnswer) {
-                        partialAnswer = update.text
-                        changed()
-                    }
-                    is SendUpdate.Activity -> if (update.activity != activity) {
-                        activity = update.activity
-                        changed()
-                    }
-                    is SendUpdate.Accepted -> {}
-                }
-            }
-            reply.await()
-        }
-        if (result.isSuccess) {
-            val reply = result.getOrThrow()
-            partialAnswer = ""
-            applyPending(null)
-            // A sent turn is always newer than the cached list; append it even when
-            // the bridge reuses timestamps for several turns.
-            messages = (messages.orEmpty() + listOf(
-                reply.user,
-                Message("assistant", reply.answer, reply.time, page = reply.page),
-            )).filter { it.text.isNotBlank() }
-            unreachable = false
-        } else {
-            val failure = result.exceptionOrNull()!!
-            partialAnswer = ""
-            // A 409 means a turn still runs elsewhere; keep its activity visible.
-            applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
-            error = failure.message ?: FALLBACK_ERROR
-            unreachable = failure.isBridgeUnreachable()
-        }
-        waiting = false
-        changed()
-        if (result.isSuccess && cache != null) {
-            // Keep the old hash: the next open fetches the new tail and merges it,
-            // including other channels' messages sent around this turn. No hash
-            // round trip on the answer/notification path.
-            withContext(ioDispatcher) { saveCache() }
-        }
-        return result.isSuccess
-    }
 
     /**
      * Drops the boundary messages an older raw page repeats from the accumulated window.

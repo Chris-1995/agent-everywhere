@@ -65,6 +65,15 @@ interface BridgeClient {
         onActivity: (ToolActivity?) -> Unit,
     ): Reply = sayAudio(sessionId, pcm16Mono16k)
 
+    /** Same as [sayAudio], also reporting the stored user message once the bridge accepts it. */
+    fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
+
     fun sessionsWithMessages(limit: Int = 20, historyLimit: Int = 5): List<Session> =
         sessions(limit).map { session ->
             session.copy(
