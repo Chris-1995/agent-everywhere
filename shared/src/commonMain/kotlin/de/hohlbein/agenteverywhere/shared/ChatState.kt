@@ -515,7 +515,6 @@ class ChatState(
             // A sending bubble has no accepted id/time yet; match it only against a
             // message newer than the confirmed history, never an older identical text.
             val matchedSending = message.state == MessageState.Sending &&
-                confirmed.isNotEmpty() &&
                 incoming.any { candidate ->
                     candidate.role == message.role &&
                         candidate.text == message.text &&

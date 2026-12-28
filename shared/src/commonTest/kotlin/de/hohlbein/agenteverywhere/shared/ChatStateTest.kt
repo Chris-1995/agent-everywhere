@@ -1875,6 +1875,33 @@ class ChatStateTest {
     }
 
     @Test
+    fun reloadDoesNotDuplicateSendingBubbleWhenHistoryWasEmpty() = runBlocking {
+        val client = ChatFakeBridgeClient(historyResult = { emptyList() })
+        val entered = CompletableDeferred<Unit>()
+        val finishGate = CompletableDeferred<Unit>()
+        client.onSayAccepted = { _, _ ->
+            entered.complete(Unit)
+            runBlocking { finishGate.await() }
+        }
+        client.sayResult = { Reply("Answer", Message("user", "Hi", 100, id = "m1"), 200) }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val job = launch { state.send("Hi") }
+        entered.await()
+
+        // Bridge stored the message before onAccepted was processed; history was empty before.
+        client.historyResult = { listOf(Message("user", "Hi", 100, id = "m1")) }
+        state.load()
+
+        val messages = phoneChatUi(state, "").messages
+        assertEquals(listOf("Hi"), messages.map { it.text })
+        assertEquals(MessageState.Delivered, messages.single().state)
+
+        finishGate.complete(Unit)
+        job.join()
+    }
+
+    @Test
     fun reloadDropsAFailedOptimisticMessageTheBridgeNeverAccepted() = runBlocking {
         val hello = Message("user", "Hello", 1)
         val client = ChatFakeBridgeClient(
