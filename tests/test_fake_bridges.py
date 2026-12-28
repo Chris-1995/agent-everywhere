@@ -42,22 +42,21 @@ class CarFakeBridgeFixtureTest(unittest.TestCase):
     def _fixture(self, name: str):
         return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
-    def test_sessions_come_from_the_shared_fixture(self):
-        expected = self._fixture("session-with-pages.json")["sessions"]
-        payload = self._get("/sessions?limit=10&history=5")
-        self.assertEqual([item["id"] for item in payload["sessions"]],
-                         [item["id"] for item in expected])
-        self.assertEqual(payload["sessions"][0]["title"], expected[0]["title"])
-        self.assertEqual(payload["sessions"][0]["messages"],
-                         expected[0]["messages"][-5:])
+    def test_sessions_serve_car_e2e_set(self):
+        payload = self._get("/sessions?limit=10&history=1")
+        ids = [item["id"] for item in payload["sessions"]]
+        # The car E2E needs >6 sessions and a server-only "Tire check" session.
+        self.assertEqual(ids, [f"ses_car_{n}" for n in range(1, 9)])
+        self.assertEqual(payload["sessions"][0]["title"], "Road trip notes")
+        self.assertEqual(len(payload["sessions"][0]["messages"]), 1)
         payload_without_history = self._get("/sessions?limit=10")
         self.assertTrue(all("messages" not in item
                             for item in payload_without_history["sessions"]))
 
-    def test_history_comes_from_the_shared_fixture(self):
-        session = self._fixture("session-with-pages.json")["sessions"][0]
-        payload = self._get(f"/sessions/{session['id']}/history")
-        self.assertEqual(payload["messages"], session["messages"])
+    def test_history_returns_session_messages(self):
+        payload = self._get("/sessions/ses_car_1/history")
+        self.assertEqual(payload["messages"][0]["text"], "Pack the charger")
+        self.assertEqual(payload["messages"][-1]["text"], "Charger is on the list.")
 
     def test_models_come_from_the_shared_fixture(self):
         self.assertEqual(self._get("/models"), self._fixture("models.json"))
