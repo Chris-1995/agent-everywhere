@@ -46,6 +46,7 @@ class ChatController(
     private var loadInFlight = false
     private var loadOlderInFlight = false
     private var refreshInFlight = false
+    private var inboxInFlight = false
     private var pendingPollJob: Job? = null
     private var lastVpnConnected: Boolean? = null
     private var closed = false
@@ -84,17 +85,26 @@ class ChatController(
         lastVpnConnected = vpnConnected
         load()
         loadModels()
+        scope.launch { refreshInboxLocked() }
     }
 
-    /** Polls a turn that runs on another device until it ends, one check at a time. */
+    /**
+     * Polls a turn that runs here or on another device until it ends, one check at a
+     * time; the inbox is refreshed too so pending prompts stay listed while a turn runs.
+     */
     private fun ensurePendingPolling() {
-        if (closed || !state.pendingElsewhere || pendingPollJob?.isActive == true) return
+        if (closed || (!state.pendingElsewhere && !state.waiting) ||
+            pendingPollJob?.isActive == true
+        ) {
+            return
+        }
         pendingPollJob = scope.launch {
             try {
-                while (state.pendingElsewhere) {
+                while (state.pendingElsewhere || state.waiting) {
                     delay(ACTIVITY_POLL_MS)
-                    if (!state.pendingElsewhere) break
-                    refreshPendingLocked()
+                    if (!state.pendingElsewhere && !state.waiting) break
+                    if (state.pendingElsewhere) refreshPendingLocked()
+                    refreshInboxLocked()
                 }
             } finally {
                 pendingPollJob = null
@@ -109,6 +119,16 @@ class ChatController(
             state.refreshPending()
         } finally {
             refreshInFlight = false
+        }
+    }
+
+    private suspend fun refreshInboxLocked() {
+        if (inboxInFlight) return
+        inboxInFlight = true
+        try {
+            state.refreshInbox()
+        } finally {
+            inboxInFlight = false
         }
     }
 
@@ -150,13 +170,11 @@ class ChatController(
      */
     fun send(text: String, onResult: (Boolean) -> Unit = {}) {
         scope.launch {
-            val handled = state.send(text)
-            if (handled && state.error == null) {
-                state.messages?.lastOrNull()
-                    ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
-                    ?.let(onAssistantAnswer)
-            }
-            onResult(handled)
+            val outcome = state.sendWithOutcome(text)
+            outcome.answer
+                ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
+                ?.let(onAssistantAnswer)
+            onResult(outcome.handled)
         }
     }
 
@@ -182,7 +200,7 @@ class ChatController(
         }
         if (event !is MarkdownControlEvent.ButtonPressed) return
         val text = markdownControlPrompt(message.text, controlState, event.label).trim()
-        if (text.isEmpty() || state.waiting || state.messages == null) return
+        if (text.isEmpty() || state.messages == null) return
         send(text)
     }
 

@@ -282,6 +282,62 @@ class ChatControllerTest {
     }
 
     @Test
+    fun concurrentSendsReportOnlyTheAnswerTheyAppended() = runBlocking {
+        val firstGate = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val client = ChatControllerChatFake(
+            historyResult = {
+                listOf(
+                    Message("user", "Hello", 1),
+                    Message("assistant", "Old answer", 2),
+                )
+            },
+        )
+        client.onSayProgress = { text, _, _ ->
+            if (text == "two") {
+                secondEntered.complete(Unit)
+                runBlocking { secondGate.await() }
+            } else {
+                runBlocking { firstGate.await() }
+            }
+            Reply("New answer", Message("user", text, 10), 20)
+        }
+        val answers = mutableListOf<Message>()
+        val controller = ChatController(
+            chat = client,
+            models = ChatControllerModelFake(),
+            sessionId = "ses_one",
+            scope = this,
+            onAssistantAnswer = { answers += it },
+        )
+        controller.load()
+        awaitControllerUntil { controller.state.loaded && !controller.state.reloading }
+        var firstHandled: Boolean? = null
+        var secondHandled: Boolean? = null
+
+        controller.send("one") { firstHandled = it }
+        awaitControllerUntil { client.said.size >= 1 }
+        controller.send("two") { secondHandled = it }
+        withTimeout(5_000) { secondEntered.await() }
+
+        // The second poll returns first; its completion waits behind the first send.
+        secondGate.complete(Unit)
+        awaitControllerUntil { secondHandled != null }
+        assertEquals(true, secondHandled)
+        assertTrue(answers.isEmpty())
+
+        firstGate.complete(Unit)
+        awaitControllerUntil { firstHandled != null }
+        assertEquals(true, firstHandled)
+        assertEquals(listOf("New answer"), answers.map { it.text })
+        assertEquals(
+            listOf("Hello", "Old answer", "one", "two", "New answer"),
+            controller.state.messages!!.map { it.text },
+        )
+    }
+
+    @Test
     fun failedSendKeepsHistoryAndReportsTheErrorWithoutAnAnswer() = runBlocking {
         val client = ChatControllerChatFake(
             historyResult = { listOf(Message("user", "Hello", 1)) },
@@ -302,7 +358,7 @@ class ChatControllerTest {
         controller.send("Question") { handled = it }
         awaitControllerUntil { handled != null }
 
-        assertEquals(true, handled)
+        assertEquals(false, handled)
         assertEquals("turn failed", controller.state.error)
         assertFalse(controller.state.waiting)
         assertFalse(controller.state.unreachable)
@@ -343,7 +399,7 @@ class ChatControllerTest {
             gate.complete(Unit)
             awaitControllerUntil { handled != null }
 
-            assertEquals(true, handled)
+            assertEquals(false, handled)
             assertFalse(controller.state.waiting)
             assertEquals("turn failed", controller.state.error)
             assertFalse(controller.state.unreachable)

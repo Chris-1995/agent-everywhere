@@ -542,9 +542,14 @@ object BridgeProtocolCodec {
 
     // ------------------------------------------------------------------ reply
 
-    fun decodeReply(obj: Any, fallbackUserText: String = ""): Reply {
+    fun decodeReply(
+        obj: Any,
+        fallbackUserText: String = "",
+        preferredUser: JSONObject? = null,
+        inboxId: String? = null,
+    ): Reply {
         val o = obj as JSONObject
-        val user = o.optJSONObject("user") ?: JSONObject()
+        val user = preferredUser ?: o.optJSONObject("user") ?: JSONObject()
         return Reply(
             answer = o.optString("answer"),
             user = Message(
@@ -556,6 +561,7 @@ object BridgeProtocolCodec {
             time = o.optLong("time", 0L),
             page = optionalString(o, "page"),
             accepted = if (o.has("accepted")) o.optBoolean("accepted") else null,
+            inboxId = inboxId ?: optionalString(o, "user_id"),
         )
     }
 
@@ -570,6 +576,7 @@ object BridgeProtocolCodec {
             .put("user", user)
             .put("time", reply.time)
         reply.page?.let { obj.put("page", it) }
+        reply.inboxId?.let { obj.put("user_id", it) }
         return obj
     }
 
@@ -775,6 +782,7 @@ object BridgeProtocolCodec {
                 agent = item.optString("agent").takeIf { it.isNotBlank() },
                 activity = decodeToolActivity(item.optJSONObject("activity")),
                 page = item.optString("page").takeIf { it.isNotBlank() },
+                provisional = item.optBoolean("provisional", false),
             )
         }
         return ChatCache(
@@ -798,6 +806,7 @@ object BridgeProtocolCodec {
                 .put("time", message.time)
             message.agent?.let { item.put("agent", it) }
             message.page?.let { item.put("page", it) }
+            if (message.provisional) item.put("provisional", true)
             message.activity?.let { item.put("activity", encodeToolActivity(it)) }
             messages.put(item)
         }

@@ -54,8 +54,15 @@ data class OlderSplit(
  * version at the same role/time; user text never changes, so a user message
  * with another text at a replaying timestamp is a distinct turn.
  */
-private fun sameTurn(a: Message, b: Message): Boolean =
-    messageKey(a) == messageKey(b) && (a.role == "assistant" || a.text == b.text)
+private fun sameTurn(a: Message, b: Message): Boolean {
+    if (messageKey(a) == messageKey(b)) return a.role == "assistant" || a.text == b.text
+    return provisionalMatch(a, b) || provisionalMatch(b, a)
+}
+
+/** A sent user message matches its delivered history message once its time changes. */
+private fun provisionalMatch(cached: Message, incoming: Message): Boolean =
+    cached.provisional && cached.role == "user" && incoming.role == "user" &&
+        cached.text == incoming.text && cached.time <= incoming.time
 
 /**
  * Splits a bridge page window (oldest first) around the loaded messages.
@@ -166,12 +173,17 @@ fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Mess
 /** Drops cached entries that the authoritative incoming tail repeats. */
 private fun dropDuplicates(cached: List<Message>, incoming: List<Message>): List<Message> {
     if (cached.isEmpty() || incoming.isEmpty()) return cached
-    val remaining = incoming.groupingBy { messageKey(it) }.eachCount().toMutableMap()
+    val remaining = incoming.toMutableList()
     return cached.filter { message ->
         val key = messageKey(message)
-        val count = remaining[key] ?: 0
-        if (count > 0) {
-            remaining[key] = count - 1
+        var index = remaining.indexOfFirst { messageKey(it) == key }
+        if (index < 0 && message.provisional && message.role == "user") {
+            index = remaining.indexOfFirst {
+                it.role == "user" && it.text == message.text && it.time >= message.time
+            }
+        }
+        if (index >= 0) {
+            remaining.removeAt(index)
             false
         } else {
             true
@@ -182,6 +194,7 @@ private fun dropDuplicates(cached: List<Message>, incoming: List<Message>): List
 /** Same turn; an assistant turn may also continue and replace its cached partial answer. */
 private fun messagesMatch(cached: Message, incoming: Message, continuation: Boolean): Boolean =
     messageKey(cached) == messageKey(incoming) ||
+        provisionalMatch(cached, incoming) ||
         (continuation &&
             cached.role == "assistant" &&
             incoming.role == "assistant" &&

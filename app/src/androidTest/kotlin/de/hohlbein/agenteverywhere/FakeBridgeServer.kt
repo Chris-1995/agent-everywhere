@@ -36,6 +36,8 @@ internal data class FakeMessage(
 
 internal data class FakeOption(val id: String, val label: String, val hint: String? = null)
 
+internal data class FakeInboxItem(val id: String, val text: String)
+
 internal data class FakeQuestion(
     val id: String,
     val label: String,
@@ -85,6 +87,7 @@ internal class FakeBridgeServer {
     private val sessions = mutableListOf<FakeSession>()
     private val cards = mutableMapOf<String, FakeCard>()
     private val channels = mutableMapOf<String, String>()
+    private val inboxItems = mutableMapOf<String, MutableList<FakeInboxItem>>()
     private val sessionModels = mutableMapOf<String, SharedModelRef>()
     private val toolCalls = mutableMapOf<String, List<FakeToolCall>>()
     private val modelsFixture = fixtureText("models.json")
@@ -95,6 +98,10 @@ internal class FakeBridgeServer {
 
     @Volatile private var running = true
     @Volatile var sayGate: CountDownLatch? = null
+    @Volatile var sayGateTimeoutSeconds: Long = 15
+    // Keeps a blocked send's inbox item after the gate so a test can exercise
+    // the pending list without racing the gate timeout.
+    @Volatile var keepInboxAfterSay = false
     @Volatile var deleteGate: CountDownLatch? = null
     @Volatile var sessionListGate: CountDownLatch? = null
     @Volatile var historyGate: CountDownLatch? = null
@@ -356,6 +363,10 @@ internal class FakeBridgeServer {
         }
         val hashMatch = Regex("^/sessions/([^/]+)/history/hash$").matchEntire(path)
         if (method == "GET" && hashMatch != null) return historyHash(hashMatch.groupValues[1])
+        val inboxMatch = Regex("^/sessions/([^/]+)/inbox/([^/]+)$").matchEntire(path)
+        if (method == "DELETE" && inboxMatch != null) {
+            return cancelInbox(inboxMatch.groupValues[1], inboxMatch.groupValues[2])
+        }
         val treeMatch = Regex("^/sessions/([^/]+)/(tree|tools)$").matchEntire(path)
         if (method == "GET" && treeMatch != null) {
             val sessionId = treeMatch.groupValues[1]
@@ -365,7 +376,7 @@ internal class FakeBridgeServer {
                 sessionTools(sessionId)
             }
         }
-        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel|turn|model)$")
+        val match = Regex("^/sessions/([^/]+)/(history|card|decision|say|channel|turn|model|inbox)$")
             .matchEntire(path) ?: return status(404, "Not found")
         val sessionId = match.groupValues[1]
         return when (match.groupValues[2]) {
@@ -376,7 +387,33 @@ internal class FakeBridgeServer {
             "channel" -> channel(sessionId, request.body)
             "turn" -> turn(sessionId, request.query)
             "model" -> model(sessionId, method, request.body)
+            "inbox" -> inbox(sessionId)
             else -> status(404, "Not found")
+        }
+    }
+
+    private fun inbox(sessionId: String): Pair<Int, String> {
+        val items = synchronized(this) { inboxItems[sessionId].orEmpty().toList() }
+        val array = JSONArray()
+        items.forEach { item ->
+            array.put(
+                JSONObject()
+                    .put("id", item.id)
+                    .put("text", item.text)
+                    .put("delivery", "steer"),
+            )
+        }
+        return 200 to JSONObject().put("items", array).toString()
+    }
+
+    private fun cancelInbox(sessionId: String, itemId: String): Pair<Int, String> {
+        val removed = synchronized(this) {
+            inboxItems[sessionId]?.removeAll { it.id == itemId } ?: false
+        }
+        return if (removed) {
+            200 to JSONObject().put("cancelled", true).toString()
+        } else {
+            status(404, "Unknown inbox item")
         }
     }
 
@@ -569,7 +606,16 @@ internal class FakeBridgeServer {
 
     private fun say(sessionId: String, rawBody: String): Pair<Int, String> {
         val text = JSONObject(rawBody).getString("text")
-        sayGate?.await(15, TimeUnit.SECONDS)
+        // A blocked send stays in the inbox, like opencode's undelivered prompt.
+        val item = FakeInboxItem("inbox-$text", text)
+        synchronized(this) { inboxItems.getOrPut(sessionId) { mutableListOf() }.add(item) }
+        try {
+            sayGate?.await(sayGateTimeoutSeconds, TimeUnit.SECONDS)
+        } finally {
+            if (!keepInboxAfterSay) {
+                synchronized(this) { inboxItems[sessionId]?.removeAll { it.id == item.id } }
+            }
+        }
         sayFailureStatus?.let { failure ->
             sayFailureStatus = null
             return status(failure, "Send failed")

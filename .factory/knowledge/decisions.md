@@ -520,6 +520,31 @@ recognition, no cached answers.
   banner below the sessions header only when not granted; `POST_NOTIFICATIONS` stays
   requested only when missing.
 
+- Non-blocking composer (#201, 2026-12-23): decision #195 chose option C, every message
+  goes to opencode immediately and opencode decides. `ChatState.send` no longer refuses
+  while `waiting`; `sending` counts concurrent sends and `waiting` is derived from it, so
+  send and microphone stay enabled and five or more messages can be in flight. The bridge
+  keeps its one turn per session: a prompt during a pending turn is forwarded to
+  `/api/session/<id>/prompt` and answered 202 with that turn (opencode steers by default
+  or queues). A second prompt waits up to 10 s for the turn lock instead of failing; the
+  app retries a 409 up to 20 times without an error row (each attempt can wait 10 s for
+  the lock plus 0.5 s delay, roughly 220 s worst case). The pending list is opencode's inbox mirrored
+  through `GET /sessions/<id>/inbox`: `ChatState.pending` refreshes on chat open and every
+  second while a turn runs, Edit cancels the inbox item and puts its text back into the
+  composer, Cancel deletes it (`DELETE /sessions/<id>/inbox/<item>`). Cancelling a pending
+  row suppresses its in-flight result: a steered reply carries the opencode user message
+  id (`user_id`, the inbox item id) and matches by id; without it (older bridge) typed
+  follow-ups match on trimmed prompt text (the bridge trims prompts), an audio follow-up
+  matches only when it is the sole pending row because its local transcript is empty.
+  A send made while a turn runs elsewhere counts as a follow-up too. Because the list
+  lives in opencode, leaving the chat and coming back shows the same pending messages.
+  Pending rows carry only the user text (context card stripped, non-user inbox entries
+  skipped), and a replaced finished turn stays pollable for an hour so a send accepted
+  during a burst is not failed by a 404 from the turn poll. The optimistic bubble and
+  its states are #202. Round 14: a steered response carries the inbox arrival time, so
+  `ChatState` marks a sent user message provisional and `HistorySync` drops it in favor of
+  the delivered history message; buffered send completions append in local send order; the
+  bridge caches inbox reads for 2 s with invalidation on send/cancel/turn end.
 - Phone locked-screen answer notification (#200, 2026-12-23, decision #183): the answer
   card stays the car `MessagingStyle` helper, now `VISIBILITY_PUBLIC` so the answer text
   shows on the lock screen, one notification id per session so a second answer updates
