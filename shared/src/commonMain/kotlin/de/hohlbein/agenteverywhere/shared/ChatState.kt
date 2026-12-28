@@ -297,8 +297,9 @@ class ChatState(
             state = MessageState.Sending,
             localId = localId,
         )
-        // A retry replaces the earlier failed bubble instead of leaving both copies.
-        messages = messages.orEmpty().filterNot { it.state == MessageState.Failed } + optimistic
+        // No other send can be in flight here; drop stale optimistic bubbles (e.g. a
+        // queued orphan left behind after an accepted poll failure).
+        messages = messages.orEmpty().filterNot(::isOptimistic) + optimistic
         waiting = true
         partialAnswer = ""
         activity = null
@@ -359,9 +360,7 @@ class ChatState(
             applyPending(null)
             // Replace the optimistic bubble with the stored turn, keeping an already
             // loaded copy from a concurrent history refresh in its newest position.
-            val confirmed = messages.orEmpty().filterNot {
-                it.localId == localId || it.state == MessageState.Failed
-            }
+            val confirmed = messages.orEmpty().filterNot(::isOptimistic)
             messages = appendSent(
                 confirmed,
                 listOf(
@@ -516,10 +515,11 @@ class ChatState(
             // A sending bubble has no accepted id/time yet; match it only against a
             // message newer than the confirmed history, never an older identical text.
             val matchedSending = message.state == MessageState.Sending &&
+                confirmed.isNotEmpty() &&
                 incoming.any { candidate ->
                     candidate.role == message.role &&
                         candidate.text == message.text &&
-                        (confirmed.isEmpty() || candidate.time > confirmedLastTime)
+                        candidate.time > confirmedLastTime
                 }
             if (matchedByIdentity || matchedSending) {
                 false
