@@ -29,7 +29,53 @@ internal const val MESSAGES_CHANNEL_ID = "messages"
 // no sound, only the shade entry.
 internal const val OPEN_CHAT_CHANNEL_ID = "messages_open"
 
+private const val ANSWER_LOG_PREFS = "answer-notifications"
+private const val ANSWER_LOG_KEY = "keys"
+private val answerLogLock = Any()
+private val answerLogFallback = AnswerLedger(object : AnswerLedgerStore {
+    private var keys: String? = null
+
+    override fun read(): String? = keys
+
+    override fun write(keys: String) {
+        this.keys = keys
+    }
+})
+
 fun notificationId(sessionId: String): Int = sessionId.hashCode()
+
+private fun prefsAnswerLedger(context: Context): AnswerLedger? {
+    val prefs = runCatching {
+        val app = context.applicationContext ?: context
+        app.getSharedPreferences(ANSWER_LOG_PREFS, Context.MODE_PRIVATE)
+    }.getOrNull() ?: return null
+    return AnswerLedger(object : AnswerLedgerStore {
+        override fun read(): String? = prefs.getString(ANSWER_LOG_KEY, "")
+
+        override fun write(keys: String) {
+            prefs.edit().putString(ANSWER_LOG_KEY, keys).apply()
+        }
+    })
+}
+
+/** Returns false when this exact answer was already posted on this device. */
+private fun rememberAnswerNotification(context: Context, key: String): Boolean =
+    synchronized(answerLogLock) {
+        (prefsAnswerLedger(context) ?: answerLogFallback).remember(key)
+    }
+
+private fun answerLedgerKey(
+    sessionId: String,
+    messages: List<Message>,
+    fingerprint: String?,
+): String? {
+    val answer = messages.lastOrNull { it.role == "assistant" && it.text.isNotBlank() }
+    return when {
+        answer != null -> answerNotificationKey(sessionId, answer)
+        fingerprint != null -> "$sessionId\n$fingerprint"
+        else -> null
+    }
+}
 
 /** One line of a messaging card: plain text, already markdown-free. */
 data class AnswerLine(val text: String, val time: Long, val fromUser: Boolean)
@@ -228,6 +274,12 @@ fun postAnswerNotification(
         // The car session list shows a hint for this; never drop a post without a trace.
         Log.w(TAG, "Answer notification for $sessionId not shown: notifications or the channel are disabled")
         return false
+    }
+    val ledgerKey = answerLedgerKey(sessionId, messages, fingerprint)
+    if (ledgerKey != null && !rememberAnswerNotification(context, ledgerKey)) {
+        // The card already exists; callers may record the answer as delivered.
+        Log.i(TAG, "Answer notification for $sessionId already posted")
+        return true
     }
     return runCatching {
         manager.notify(

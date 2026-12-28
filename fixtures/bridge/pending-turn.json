@@ -1,0 +1,16 @@
+{
+  "accepted": true,
+  "pending": true,
+  "turn": "turn-1",
+  "partial": "Working",
+  "activity": {
+    "tool": "shell",
+    "label": "Shell",
+    "status": "running",
+    "input": "pytest -q"
+  },
+  "user": {
+    "text": "Run the tests",
+    "time": 1000
+  }
+}

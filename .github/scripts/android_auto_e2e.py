@@ -27,6 +27,9 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "outputs" / "car-e2e"
 APK_DIR = ROOT / "build" / "android-auto-apks"
 APP_APK = ROOT / "build" / "apk" / "app-debug.apk"
+FIXTURE_SESSION = json.loads(
+    (ROOT / "fixtures" / "bridge" / "session-with-pages.json").read_text(encoding="utf-8")
+)["sessions"][0]
 
 
 def log(message: str) -> None:
@@ -781,7 +784,9 @@ def check_answer_notification(dhu: Dhu, ui: Ui) -> Dhu:
     if not wait_for_answer_watch_seed():
         raise RuntimeError("the answer watch did not write its first fingerprints")
     seeded = answer_watch_state()
-    response = bridge_post("/sessions/ses_car_1/say", {"text": "Is the car ready?"})
+    session_id = FIXTURE_SESSION["id"]
+    session_title = FIXTURE_SESSION["title"]
+    response = bridge_post(f"/sessions/{session_id}/say", {"text": "Is the car ready?"})
     log(f"fake bridge answered: {response}")
     answer_text = json.loads(response).get("answer", "")
     if not answer_text:
@@ -798,7 +803,7 @@ def check_answer_notification(dhu: Dhu, ui: Ui) -> Dhu:
     (OUT / "dumpsys-notification.txt").write_text(dump, encoding="utf-8")
     checks = {
         "messaging style extras": "android.messages" in dump,
-        "conversation title": "Road trip notes" in dump,
+        "conversation title": session_title in dump,
         "answer text": answer_text in dump,
     }
     # dumpsys does not always print the action's RemoteInput; the phone E2E asserts
