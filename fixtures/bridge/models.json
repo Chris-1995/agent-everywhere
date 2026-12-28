@@ -1,0 +1,18 @@
+{
+  "models": [
+    {
+      "id": "glm-5.3-fast",
+      "providerID": "opencode-go",
+      "name": "GLM-5.3 Fast",
+      "variants": ["low", "high"],
+      "enabled": true
+    },
+    {
+      "id": "savant",
+      "providerID": "opencode-free",
+      "name": "",
+      "variants": [],
+      "enabled": false
+    }
+  ]
+}

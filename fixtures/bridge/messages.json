@@ -1,0 +1,28 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "text": "Show the review",
+      "time": 1000
+    },
+    {
+      "role": "assistant",
+      "text": "Review ready: https://opencode-server.tail310833.ts.net:4387/session/abc",
+      "time": 2000,
+      "agent": "work",
+      "page": "https://opencode-server.tail310833.ts.net:4387/session/abc",
+      "activity": {
+        "tool": "read",
+        "label": "Read",
+        "status": "completed",
+        "input": "docs/architecture.md"
+      }
+    },
+    {
+      "role": "assistant",
+      "text": "No page on this one",
+      "time": 3000,
+      "agent": "work"
+    }
+  ]
+}
