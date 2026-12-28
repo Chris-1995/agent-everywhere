@@ -208,10 +208,10 @@ class BridgeProtocolFixtureTest {
         assertEquals("https://example.test:4387/session/abc", page.url)
         assertEquals("Choose a plan", page.title)
         assertEquals(8, page.blocks.size)
-        val heading = page.blocks[0] as CarPageBlock.Text
+        val heading = page.blocks[1] as CarPageBlock.Text
         assertEquals("Choose a plan", heading.text)
         assertEquals(1, heading.heading)
-        val radio = page.blocks[3] as CarPageBlock.Radio
+        val radio = page.blocks[4] as CarPageBlock.Radio
         assertEquals("plan", radio.id)
         assertEquals("Plan", radio.label)
         assertEquals("Plan", radio.context)
@@ -224,36 +224,38 @@ class BridgeProtocolFixtureTest {
         assertTrue(input.multiline)
         assertEquals("Choose a plan", input.context)
         assertEquals("""textarea[name="note"]""", input.selector)
-        val buttons = page.blocks[5] as CarPageBlock.Buttons
+        val buttons = page.blocks[6] as CarPageBlock.Buttons
         val go = buttons.items.single()
         assertEquals("go", go.id)
         assertTrue(go.enabled)
         assertEquals("Choose a plan", go.context)
         assertEquals("#go", go.selector)
-        val rows = page.blocks[6] as CarPageBlock.Rows
+        val rows = page.blocks[7] as CarPageBlock.Rows
         assertEquals(listOf("First item", "Second item"), rows.items.map { it.title })
-        val image = page.blocks[7] as CarPageBlock.Image
+        val image = page.blocks[0] as CarPageBlock.Image
         assertEquals("https://example.test/diagram.png", image.url)
         assertEquals("Diagram", image.alt)
         assertEquals("Full page on the phone", page.phoneHint)
+        assertEquals("Diagram", page.rows[0].title)
+        assertEquals("https://example.test/diagram.png", page.rows[0].imageUrl)
 
         val encoded = BridgeProtocolCodec.encodeCarPage(page)
         assertEquals(page, BridgeProtocolCodec.decodeCarPage(encoded))
 
-        val rawRadio = rawPage.getJSONArray("blocks").getJSONObject(3)
-        val encodedRadio = encoded.getJSONArray("blocks").getJSONObject(3)
+        val rawRadio = rawPage.getJSONArray("blocks").getJSONObject(4)
+        val encodedRadio = encoded.getJSONArray("blocks").getJSONObject(4)
         assertEquals(rawRadio.getString("context"), encodedRadio.getString("context"))
         assertEquals(
             rawRadio.getJSONArray("options").getJSONObject(0).getString("selector"),
             encodedRadio.getJSONArray("options").getJSONObject(0).getString("selector"),
         )
-        val rawInput = rawPage.getJSONArray("blocks").getJSONObject(4)
-        val encodedInput = encoded.getJSONArray("blocks").getJSONObject(4)
+        val rawInput = rawPage.getJSONArray("blocks").getJSONObject(5)
+        val encodedInput = encoded.getJSONArray("blocks").getJSONObject(5)
         assertEquals(rawInput.getString("context"), encodedInput.getString("context"))
         assertEquals(rawInput.getString("selector"), encodedInput.getString("selector"))
-        val rawButton = rawPage.getJSONArray("blocks").getJSONObject(5)
+        val rawButton = rawPage.getJSONArray("blocks").getJSONObject(6)
             .getJSONArray("items").getJSONObject(0)
-        val encodedButton = encoded.getJSONArray("blocks").getJSONObject(5)
+        val encodedButton = encoded.getJSONArray("blocks").getJSONObject(6)
             .getJSONArray("items").getJSONObject(0)
         assertEquals(rawButton.getString("context"), encodedButton.getString("context"))
         assertEquals(rawButton.getString("selector"), encodedButton.getString("selector"))

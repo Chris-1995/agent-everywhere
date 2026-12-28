@@ -211,6 +211,18 @@ boundaries are dropped. `next` and `has_more` are null/false at the start of the
 `?after=<hash>` tail, `/history/hash`, and plain `GET /sessions/<id>/history` routes keep
 their old response shapes.
 
+## Wire format
+
+`BridgeProtocol` in the shared Kotlin module is the owner of the bridge wire format.
+`BridgeProtocolCodec` encodes and decodes `Session`, `Message`, `SessionPage`,
+`HistoryUpdate`, `HistoryPage`, `DecisionCard`, `CarPage`, `ModelInfo`, `PendingTurn`
+and `Reply`; `BridgeProtocol` holds the Lavish review URL validation and extraction
+rules once, and `LavishPages` delegates to them. The fixture set in
+`fixtures/bridge/` is read by both `tests/test_project.py` (against the Python bridge)
+and the Kotlin tests, so a wire or URL-rule change breaks both sides together.
+`HttpBridgeClient` and the chat/model stores delegate wire encode/decode to
+`BridgeProtocolCodec`; test fakes move onto it in #216.
+
 ## Chat behaviour
 
 Chat behaviour for a session lives in `ChatController` (`shared/src/commonMain/kotlin/.../ChatController.kt`), free of Compose. It composes `ChatState` for messages, pending turns, cache and errors with `ModelPickerFlow` for the session model, and owns loading, sending, pending refresh, control-event prompts, older pages, model choice and the reconnect retry. State changes are forwarded to its change listeners instead of a revision counter. `AeChatScreen` is not rewired to it yet; part 2 will make it render that state and keep layout, focus, links and gestures.
