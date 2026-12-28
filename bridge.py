@@ -974,6 +974,8 @@ def _message_time(msg: dict):
     return ts.get("created") if isinstance(ts, dict) else ts
 
 
+# ------------------------------------------------------------ history window
+
 _HASH_MOD = (1 << 61) - 1
 _HASH_BASES = (911382323, 972663749)
 
@@ -989,12 +991,33 @@ def _history_digest(msg) -> int:
     return int.from_bytes(hashlib.sha256(fingerprint).digest(), "big") % _HASH_MOD
 
 
-class _HistoryHashIndex:
-    """Polynomial prefix hashes over per-message digests: any window is O(1)."""
+def _is_assistant(msg) -> bool:
+    return isinstance(msg, dict) and msg.get("type") == "assistant"
+
+
+def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dict]:
+    messages = chat_turns(raw)
+    # A window cut inside a multi-step answer starts with an incomplete assistant turn.
+    if truncated:
+        while messages and messages[0].get("role") == "assistant":
+            messages.pop(0)
+    if limit <= 0:
+        return []
+    return messages[-limit:]
+
+
+class HistoryWindow:
+    """Raw history window: rolling hash, sliding boundaries and after-hash tail.
+
+    `raw` is oldest first. The canonical window is the latest
+    HISTORY_HASH_LIMIT raw messages; `after` is the hash of an older cached
+    window, which may have slid at most HISTORY_HASH_LOOKBACK messages back.
+    """
 
     def __init__(self, raw: list):
-        self.length = len(raw)
-        digests = [_history_digest(msg) for msg in raw]
+        self.raw = raw if isinstance(raw, list) else []
+        self.length = len(self.raw)
+        digests = [_history_digest(msg) for msg in self.raw]
         self.prefixes = []
         self.powers = []
         for base in _HASH_BASES:
@@ -1018,34 +1041,37 @@ class _HistoryHashIndex:
     def window_hash(self, limit: int = HISTORY_HASH_LIMIT) -> str:
         return self.range_hash(max(0, self.length - limit), self.length)
 
+    def find_end(self, after: str, truncated: bool = False) -> int | None:
+        """Index just past the cached window that matches `after`."""
+        max_back = min(self.length - 1, HISTORY_HASH_LOOKBACK)
+        for back in range(1, max_back + 1):
+            end = self.length - back
+            if truncated and end < HISTORY_HASH_LIMIT:
+                break
+            start = max(0, end - HISTORY_HASH_LIMIT)
+            if self.range_hash(start, end) == after:
+                return end
+        return None
 
-def history_hash(raw: list) -> str:
-    return _HistoryHashIndex(raw).range_hash(0, len(raw))
-
-
-def history_window_hash(raw: list) -> str:
-    """Hash of the canonical latest window, shared by /history/hash and ?after."""
-    return _HistoryHashIndex(raw).window_hash()
-
-
-def _find_history_end(raw: list, after: str, truncated: bool,
-                      index: _HistoryHashIndex | None = None) -> int | None:
-    """Index just past the cached history window that matches `after`.
-
-    The canonical window slides once a session has more than HISTORY_HASH_LIMIT
-    raw messages, so the cached hash is matched against windows ending at each
-    newer boundary instead of only as a prefix from the fetched window start.
-    """
-    index = index or _HistoryHashIndex(raw)
-    max_back = min(index.length - 1, HISTORY_HASH_LOOKBACK)
-    for back in range(1, max_back + 1):
-        end = index.length - back
-        if truncated and end < HISTORY_HASH_LIMIT:
-            break
-        start = max(0, end - HISTORY_HASH_LIMIT)
-        if index.range_hash(start, end) == after:
-            return end
-    return None
+    def delta(self, after: str, limit: int, truncated: bool = False) -> dict:
+        """Response document for `/history?after=<hash>`, reset or full tail."""
+        current = self.window_hash()
+        if after and after == current:
+            return {"changed": False, "hash": current, "messages": []}
+        end = self.find_end(after, truncated) if after else None
+        if end is not None:
+            start = end
+            # Keep a joined assistant answer whole when the cached hash ends mid-answer.
+            if (start < self.length and _is_assistant(self.raw[start])
+                    and _is_assistant(self.raw[end - 1])):
+                while start > 0 and _is_assistant(self.raw[start - 1]):
+                    start -= 1
+            # Return the whole tail: cutting it would skip messages between
+            # the cached prefix and the limit while advancing the hash.
+            tail = chat_turns(self.raw[start:]) if limit > 0 else []
+            return {"changed": True, "hash": current, "reset": False, "messages": tail}
+        window = _visible_history(self.raw, limit, truncated=truncated)
+        return {"changed": True, "hash": current, "reset": True, "messages": window}
 
 
 def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
@@ -1059,19 +1085,21 @@ def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
     return 200, response, raw
 
 
-def _is_assistant(msg) -> bool:
-    return isinstance(msg, dict) and msg.get("type") == "assistant"
+def history_hash_document(sid: str) -> tuple[int, dict]:
+    status, response, raw = history_window(sid)
+    if status != 200:
+        return status, response
+    return 200, {"hash": HistoryWindow(raw).window_hash()}
 
 
-def _visible_history(raw: list, limit: int, truncated: bool = False) -> list[dict]:
-    messages = chat_turns(raw)
-    # A window cut inside a multi-step answer starts with an incomplete assistant turn.
-    if truncated:
-        while messages and messages[0].get("role") == "assistant":
-            messages.pop(0)
-    if limit <= 0:
-        return []
-    return messages[-limit:]
+def history_delta(sid: str, after: str, limit: int = 50) -> tuple[int, dict]:
+    fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
+    status, response, raw = history_window(sid, fetch_limit)
+    if status != 200:
+        return status, response
+    document = HistoryWindow(raw).delta(
+        after, limit, truncated=len(raw) >= fetch_limit)
+    return 200, document
 
 
 def _anchored_messages(raw: list, since: int | None = None,
@@ -1675,11 +1703,16 @@ def _cached_session_messages(sid: str, updated=None):
 
 # ------------------------------------------------------------ car pages
 
-# Limits mirror the Android Auto templates: ListTemplate defaults to six rows
-# on the host, so a page keeps at most five rows and short row texts while
-# driving. Supported blocks stay conservative; everything else is summarized
-# with a phone hint instead of trying to render arbitrary HTML/CSS/JS.
-CAR_PAGE_MAX_ROWS = 5
+# Limits for the car host: ListTemplate defaults to six rows (content_limit_list)
+# and two lines each for a row title and its secondary text. The bridge owns
+# these limits and delivers the final, host-safe rows; the car module only lays
+# them out. Rows the car appends itself are reserved here first: up to two
+# offline status rows and one interaction-error row. Microphone/input rows are
+# planned into the same budget before page content is pruned.
+CAR_PAGE_MAX_ROWS = 6
+CAR_PAGE_STATUS_RESERVE = 2
+CAR_PAGE_ERROR_RESERVE = 1
+CAR_PAGE_CAR_RESERVE = 3
 CAR_PAGE_MAX_OPTIONS = 4
 CAR_PAGE_TITLE_MAX = 64
 CAR_PAGE_TEXT_MAX = 240
@@ -1687,6 +1720,9 @@ CAR_PAGE_ROW_TITLE_MAX = 80
 CAR_PAGE_ROW_TEXT_MAX = 120
 CAR_PAGE_BUTTON_MAX = 40
 CAR_PAGE_PHONE_HINT = "Full page on the phone"
+CAR_PAGE_SPEAK_TITLE = "Speak answer"
+CAR_PAGE_MORE_TITLE = "More on the phone"
+CAR_PAGE_MORE_INPUTS_TITLE = "More fields on the phone"
 CAR_PAGE_HTML_LIMIT = 1_000_000
 LAVISH_HTTP_TIMEOUT = 4.0
 
@@ -1777,6 +1813,207 @@ def _short_text(value, limit: int) -> str:
     if limit <= 0 or len(text) <= limit:
         return text
     return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _car_page_display_row(title, text="", action="", element="",
+                          option="", enabled=True, image="", mic=False):
+    """One final row as the car ListTemplate renders it (already within limits)."""
+    title = _short_text(title, CAR_PAGE_ROW_TITLE_MAX)
+    detail = _short_text(text, CAR_PAGE_ROW_TEXT_MAX)
+    if not title:
+        title = detail or "…"
+        detail = ""
+    row = {"title": title}
+    if detail:
+        row["text"] = detail
+    if action:
+        row["action"] = action
+    if element:
+        row["element"] = element
+    if option:
+        row["option"] = option
+    if not enabled:
+        row["enabled"] = False
+    if image:
+        row["image"] = image
+    if mic:
+        row["mic"] = True
+    return row
+
+
+def _car_page_text_rows(text):
+    """Split clean prose into rows of a 80-char title and optional 120-char text."""
+    remaining = _clean_text(text)
+    rows = []
+    while remaining:
+        title = _short_text(remaining, CAR_PAGE_ROW_TITLE_MAX)
+        if len(remaining) > CAR_PAGE_ROW_TITLE_MAX:
+            rest = remaining[CAR_PAGE_ROW_TITLE_MAX - 1:]
+            detail = _short_text(rest, CAR_PAGE_ROW_TEXT_MAX)
+            consumed = CAR_PAGE_ROW_TEXT_MAX - 1 if len(rest) > CAR_PAGE_ROW_TEXT_MAX else len(rest)
+            remaining = rest[consumed:].lstrip()
+        else:
+            detail = ""
+            remaining = ""
+        rows.append(_car_page_display_row(title, detail))
+    return rows
+
+
+def _car_page_input_label(block):
+    return _clean_text(block.get("label")) or _clean_text(block.get("id")) or "Field"
+
+
+def _car_page_input_value(block):
+    value = _clean_text(block.get("value"))
+    return value or _clean_text(block.get("placeholder"))
+
+
+def _car_page_input_rows(inputs, input_budget, phone_hint):
+    """Rows for the microphone/input area within [input_budget], plus optional summary."""
+    if not inputs:
+        return [], None
+    if len(inputs) == 1:
+        block = inputs[0]
+        label = _clean_text(block.get("label"))
+        value = _car_page_input_value(block)
+        detail = ": ".join(part for part in (label, value) if part)
+        row = _car_page_display_row(
+            CAR_PAGE_SPEAK_TITLE, detail, action="speak",
+            element=_clean_text(block.get("id")), mic=True,
+        )
+        return [row], None
+
+    def input_row(block):
+        return _car_page_display_row(
+            _car_page_input_label(block), _car_page_input_value(block),
+            action="input", element=_clean_text(block.get("id")),
+        )
+
+    if len(inputs) <= input_budget:
+        rows = [input_row(block) for block in inputs]
+        if rows:
+            rows[-1]["mic"] = True
+        return rows, None
+
+    if input_budget <= 1:
+        block = inputs[0]
+        detail = _car_page_input_value(block)
+        omitted = len(inputs) - 1
+        detail = " · ".join(part for part in (detail, f"{omitted} more fields") if part)
+        row = _car_page_display_row(
+            _car_page_input_label(block), detail, action="input",
+            element=_clean_text(block.get("id")), mic=True,
+        )
+        return [row], None
+
+    shown = max(1, input_budget - 1)
+    omitted = len(inputs) - shown
+    rows = [input_row(block) for block in inputs[:shown]]
+    if rows:
+        rows[-1]["mic"] = True
+    hint = _clean_text(phone_hint) or CAR_PAGE_PHONE_HINT
+    summary = _car_page_display_row(
+        CAR_PAGE_MORE_INPUTS_TITLE,
+        f"{omitted} more fields · {hint}",
+        action="input",
+        element=_clean_text(inputs[shown].get("id")),
+    )
+    return rows, summary
+
+
+def _car_page_rows(page):
+    """Final, host-safe display rows for a CarPage dict, within the ListTemplate budget."""
+    blocks = [block for block in (page.get("blocks") or []) if isinstance(block, dict)]
+    content_rows = []
+    text_run = []
+
+    def flush_text_run():
+        if not text_run:
+            return
+        combined = _clean_text(" ".join(text_run))
+        text_run.clear()
+        if combined:
+            content_rows.extend(_car_page_text_rows(combined))
+
+    for block in blocks:
+        kind = block.get("type")
+        if kind != "text":
+            flush_text_run()
+        if kind == "text":
+            text = _clean_text(block.get("text"))
+            if text:
+                text_run.append(text)
+        elif kind == "rows":
+            label = _clean_text(block.get("label"))
+            if label:
+                content_rows.append(_car_page_display_row(label))
+            for item in block.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                title = _clean_text(item.get("title"))
+                if title:
+                    content_rows.append(_car_page_display_row(title, item.get("text", "")))
+        elif kind == "radio":
+            options = [option for option in (block.get("options") or [])
+                       if isinstance(option, dict)]
+            if options:
+                for option in options:
+                    label = _clean_text(option.get("label")) or _clean_text(option.get("id"))
+                    parts = []
+                    option_text = _clean_text(option.get("text"))
+                    if option_text:
+                        parts.append(option_text)
+                    if option.get("selected"):
+                        parts.append("Selected")
+                    content_rows.append(_car_page_display_row(
+                        label, " · ".join(parts), action="select",
+                        element=_clean_text(block.get("id")),
+                        option=_clean_text(option.get("id")),
+                    ))
+            else:
+                label = _clean_text(block.get("label"))
+                if label:
+                    content_rows.append(_car_page_display_row(label))
+        elif kind == "buttons":
+            for button in block.get("items") or []:
+                if not isinstance(button, dict):
+                    continue
+                content_rows.append(_car_page_display_row(
+                    _clean_text(button.get("label")) or "Button",
+                    action="button",
+                    element=_clean_text(button.get("id")),
+                    enabled=button.get("enabled") is not False,
+                ))
+        elif kind == "image":
+            content_rows.append(_car_page_display_row(
+                _clean_text(block.get("alt")) or "Image",
+                image=_clean_text(block.get("url")),
+            ))
+    flush_text_run()
+
+    inputs = [block for block in blocks if block.get("type") == "input"]
+    fallback = _clean_text(page.get("fallback"))
+    phone_hint = _clean_text(page.get("phone_hint")) or CAR_PAGE_PHONE_HINT
+    budget = max(1, CAR_PAGE_MAX_ROWS - CAR_PAGE_CAR_RESERVE)
+    has_content = bool(content_rows) or bool(fallback)
+    if len(inputs) <= 1:
+        input_budget = len(inputs)
+    elif has_content:
+        input_budget = max(1, min(2, budget - 1))
+    else:
+        input_budget = budget
+    input_rows, input_summary = _car_page_input_rows(inputs, input_budget, phone_hint)
+    fixed = len(input_rows) + (1 if input_summary else 0)
+    available = max(0, budget - fixed)
+    hint_needed = bool(fallback) or len(content_rows) > available
+    content_limit = available - 1 if hint_needed and available >= 1 else available
+    rows = list(content_rows[:content_limit])
+    if hint_needed and available >= 1:
+        rows.append(_car_page_display_row(fallback or CAR_PAGE_MORE_TITLE, phone_hint))
+    if input_summary:
+        rows.append(input_summary)
+    rows.extend(input_rows)
+    return rows
 
 
 def _iter_nodes(node):
@@ -2341,13 +2578,15 @@ def lavish_html_to_car_page(html: str, url: str = "", title: str = "") -> dict:
 
     page_title = (_short_text(title, CAR_PAGE_TITLE_MAX)
                   or document_title or first_heading or "Lavish page")
-    return {
+    page = {
         "url": url,
         "title": page_title,
         "blocks": ordered_blocks,
         "fallback": fallback,
         "phone_hint": CAR_PAGE_PHONE_HINT,
     }
+    page["rows"] = _car_page_rows(page)
+    return page
 
 
 def _lavish_key(url: str) -> str:
@@ -2441,7 +2680,8 @@ def latest_page_url(sid: str, messages=None) -> str | None:
     return pages[-1]["url"] if pages else None
 
 
-def car_page_for_session(sid: str, url: str | None = None) -> dict:
+def car_page_for_session(sid: str, url: str | None = None,
+                         form: dict | None = None) -> dict:
     """Fetch and convert the session's Lavish page; raises LookupError when absent."""
     raw_url = url.strip() if isinstance(url, str) else ""
     if raw_url and not is_lavish_url(raw_url):
@@ -2453,7 +2693,11 @@ def car_page_for_session(sid: str, url: str | None = None) -> dict:
     stored = {page["url"]: page for page in get_pages(sid)}
     title = stored.get(raw_url, {}).get("title", "")
     html = fetch_lavish_html(raw_url)
-    return lavish_html_to_car_page(html, raw_url, title)
+    page = lavish_html_to_car_page(html, raw_url, title)
+    if form:
+        _car_page_apply_form(page, form)
+        page["rows"] = _car_page_rows(page)
+    return page
 
 
 def post_lavish_prompt(url: str, text: str, element: str = "",
@@ -2543,6 +2787,41 @@ def _car_page_selector(page: dict, element: str, action: str,
     return ""
 
 
+def _car_page_apply_form(page: dict, data: dict) -> None:
+    """Overlay the car's local input values and radio selections on a fresh page."""
+    inputs = data.get("inputs") if isinstance(data, dict) else None
+    radios = data.get("radios") if isinstance(data, dict) else None
+    if inputs is not None:
+        if not isinstance(inputs, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in inputs.items()):
+            raise ValueError("inputs must be an object of strings")
+    if radios is not None:
+        if not isinstance(radios, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in radios.items()):
+            raise ValueError("radios must be an object of strings")
+    for block in page.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        block_id = block.get("id")
+        if kind == "input" and inputs and block_id in inputs:
+            block["value"] = inputs[block_id]
+        elif kind == "radio" and radios and block_id in radios:
+            choice = radios[block_id]
+            options = [option for option in block.get("options") or []
+                       if isinstance(option, dict)]
+            if any(option.get("id") == choice for option in options):
+                for option in options:
+                    option["selected"] = option.get("id") == choice
+
+
+def _car_page_finish(updated: dict, prompt: str, label: str):
+    updated["rows"] = _car_page_rows(updated)
+    return updated, prompt, label
+
+
 def apply_car_page_interaction(page: dict, element: str, action: str,
                                value: str = "") -> tuple[dict, str, str]:
     """Validate one car interaction against the model and return (page, prompt, label)."""
@@ -2570,13 +2849,13 @@ def apply_car_page_interaction(page: dict, element: str, action: str,
             label = _with_context(
                 block_context, _clean_text(block.get("label") or element))
             choice = _clean_text(option.get("label") or option.get("id") or value)
-            return updated, f"Lavish page: {label} = {choice}", label
+            return _car_page_finish(updated, f"Lavish page: {label} = {choice}", label)
         if kind == "input" and block.get("id") == element:
             block["value"] = value
             label = _with_context(
                 block_context, _clean_text(block.get("label") or element))
             prompt = f"Lavish page: {label} = {value.strip()}"
-            return updated, prompt, label
+            return _car_page_finish(updated, prompt, label)
         if kind == "buttons":
             button = next((item for item in block.get("items") or []
                            if item.get("id") == element), None)
@@ -2590,14 +2869,14 @@ def apply_car_page_interaction(page: dict, element: str, action: str,
                     prompt = f"Lavish page: {context}: pressed {base_label}"
                 else:
                     prompt = f"Lavish page: pressed {base_label}"
-                return updated, prompt, label
+                return _car_page_finish(updated, prompt, label)
         if kind == "rows":
             row = next((item for item in block.get("items") or []
                         if item.get("id") == element), None)
             if row is not None:
                 label = _with_context(
                     block_context, _clean_text(row.get("title") or element))
-                return updated, f"Lavish page: selected {label}", label
+                return _car_page_finish(updated, f"Lavish page: selected {label}", label)
     raise ValueError("unknown element")
 
 
@@ -2624,6 +2903,7 @@ def interact_with_car_page(sid: str, data: dict) -> dict:
     title = stored.get(raw_url, {}).get("title", "")
     html = fetch_lavish_html(raw_url)
     page = lavish_html_to_car_page(html, raw_url, title)
+    _car_page_apply_form(page, data)
     updated, prompt, label = apply_car_page_interaction(page, element, action, value)
     selector = _car_page_selector(updated, _clean_text(element),
                                   _clean_text(action).lower(), value)
@@ -3050,10 +3330,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_turn(turn)
 
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "history" and parts[3] == "hash":
-            status, response, raw = history_window(parts[1])
-            if status != 200:
-                return self._send(status, response)
-            return self._send(200, {"hash": history_window_hash(raw)})
+            status, response = history_hash_document(parts[1])
+            return self._send(status, response)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
             query = parse_qs(path.query, keep_blank_values=True)
@@ -3065,46 +3343,8 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 0
             if "after" in query:
                 after = (query.get("after") or [""])[0]
-                fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
-                status, response, raw = history_window(parts[1], fetch_limit)
-                if status != 200:
-                    return self._send(status, response)
-                index = _HistoryHashIndex(raw)
-                current = index.window_hash()
-                if after and after == current:
-                    return self._send(200, {
-                        "changed": False,
-                        "hash": current,
-                        "messages": [],
-                    })
-                end = None
-                if after:
-                    end = _find_history_end(
-                        raw, after, truncated=len(raw) >= fetch_limit, index=index)
-                if end is not None:
-                    start = end
-                    # Keep a joined assistant answer whole when the cached hash ends mid-answer.
-                    if (start < len(raw) and _is_assistant(raw[start])
-                            and _is_assistant(raw[end - 1])):
-                        while start > 0 and _is_assistant(raw[start - 1]):
-                            start -= 1
-                    # Return the whole tail: cutting it would skip messages between
-                    # the cached prefix and the limit while advancing the hash.
-                    tail = chat_turns(raw[start:]) if limit > 0 else []
-                    return self._send(200, {
-                        "changed": True,
-                        "hash": current,
-                        "reset": False,
-                        "messages": tail,
-                    })
-                window = _visible_history(
-                    raw, limit, truncated=len(raw) >= fetch_limit)
-                return self._send(200, {
-                    "changed": True,
-                    "hash": current,
-                    "reset": True,
-                    "messages": window,
-                })
+                status, response = history_delta(parts[1], after, limit)
+                return self._send(status, response)
             if "before" in query:
                 before = (query.get("before") or [""])[0] or None
                 status, response = history_page(parts[1], limit, before)
@@ -3246,6 +3486,21 @@ class Handler(BaseHTTPRequestHandler):
                 and parts[3] in ("interaction", "interact"):
             try:
                 page = interact_with_car_page(parts[1], data)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except LookupError as exc:
+                return self._send(404, {"error": str(exc)})
+            except RuntimeError as exc:
+                return self._send(502, {"error": str(exc)})
+            return self._send(200, page)
+
+        if len(parts) == 3 and parts[0] == "sessions" \
+                and parts[2] in ("car-page", "carpage", "car_page"):
+            url = data.get("url")
+            if url is not None and not isinstance(url, str):
+                return self._send(400, {"error": "url must be a string"})
+            try:
+                page = car_page_for_session(parts[1], url, data)
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             except LookupError as exc:

@@ -2,7 +2,6 @@ package de.hohlbein.agenteverywhere.shared
 
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 
 /** One JSON file per session under [directory], written atomically. */
 class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
@@ -19,25 +18,8 @@ class FileChatCacheStore(private val directory: Path) : ChatCacheStore {
     }
 
     override fun save(sessionId: String, cache: ChatCache) {
-        Files.createDirectories(directory)
         val body = BridgeProtocolCodec.encodeChatCache(cache).toString()
-        val target = fileFor(sessionId)
-        val temp = Files.createTempFile(directory, target.fileName.toString(), ".tmp")
-        try {
-            Files.write(temp, body.toByteArray(Charsets.UTF_8))
-            runCatching {
-                Files.move(
-                    temp,
-                    target,
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            }.getOrElse {
-                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            runCatching { Files.deleteIfExists(temp) }
-        }
+        writeJsonAtomically(fileFor(sessionId), body)
     }
 
     override fun remove(sessionId: String) {

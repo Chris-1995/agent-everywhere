@@ -9,6 +9,7 @@ import org.json.JSONObject
 
 private const val TURN_POLL_MS = 1_000L
 private const val TURN_POLL_RETRIES = 10
+private const val AUDIO_READ_TIMEOUT_MS = 19 * 60 * 1_000
 
 class HttpBridgeClient(
     private val baseUrl: String = DEFAULT_BRIDGE_URL,
@@ -107,8 +108,40 @@ class HttpBridgeClient(
         val body = BridgeProtocolCodec.encodeSay(text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
         val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
+        return finishTurn(sessionId, response, text, onPartial, onActivity)
+    }
+
+    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
+        sayAudio(sessionId, pcm16Mono16k, {}, {})
+
+    override fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
+        val response = parseObject(
+            requestBytes(
+                "POST",
+                "/sessions/$sessionId/audio",
+                pcm16Mono16k,
+                "audio/l16;rate=16000;channels=1",
+                AUDIO_READ_TIMEOUT_MS,
+            ),
+        )
+        return finishTurn(sessionId, response, "", onPartial, onActivity)
+    }
+
+    /** Same turn-polling contract as /say: 202 pending means poll /turn. */
+    private fun finishTurn(
+        sessionId: String,
+        response: JSONObject,
+        fallbackText: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply {
         if (!BridgeProtocolCodec.isPending(response)) {
-            return BridgeProtocolCodec.decodeReply(response, text)
+            return BridgeProtocolCodec.decodeReply(response, fallbackText)
         }
         val turn = BridgeProtocolCodec.decodeTurnId(response)
         val path = if (turn.isEmpty()) {
@@ -145,7 +178,7 @@ class HttpBridgeClient(
                 }
             })
             if (!BridgeProtocolCodec.isPending(polled)) {
-                return BridgeProtocolCodec.decodeReply(polled, text)
+                return BridgeProtocolCodec.decodeReply(polled, fallbackText)
             }
             update(polled)
         }
@@ -174,18 +207,33 @@ class HttpBridgeClient(
             ?.let { BridgeProtocolCodec.decodeCarPage(parseObject(it)) }
     }
 
+    override fun refreshCarPage(
+        sessionId: String,
+        url: String?,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
+    ): CarPage? {
+        val body = BridgeProtocolCodec.encodeCarPageRefresh(url, inputs, radios).toString()
+        return requestOrNull("POST", "/sessions/$sessionId/car-page", body)
+            ?.let { BridgeProtocolCodec.decodeCarPage(parseObject(it)) }
+    }
+
     override fun interactCarPage(
         sessionId: String,
         elementId: String,
         action: String,
         value: String?,
         url: String?,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
     ): CarPage? {
         val body = BridgeProtocolCodec.encodeCarPageInteraction(
             elementId,
             action,
             value,
             url,
+            inputs,
+            radios,
         ).toString()
         return requestOrNull("POST", "/sessions/$sessionId/page/interaction", body)
             ?.let { BridgeProtocolCodec.decodeCarPage(parseObject(it)) }
@@ -264,6 +312,36 @@ class HttpBridgeClient(
             val status = connection.responseCode
             when {
                 status == 404 && nullOnNotFound -> null
+                status !in 200..299 -> {
+                    val errorBody = runCatching {
+                        connection.errorStream?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull()
+                    throw BridgeResponseException(status, errorMessage(errorBody, status))
+                }
+                else -> connection.inputStream.bufferedReader().use { it.readText() }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun requestBytes(
+        method: String,
+        path: String,
+        body: ByteArray,
+        contentType: String,
+        readTimeoutMs: Int = 30_000,
+    ): String {
+        val connection = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+        connection.requestMethod = method
+        connection.connectTimeout = 5_000
+        connection.readTimeout = readTimeoutMs
+        return try {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", contentType)
+            connection.outputStream.use { it.write(body) }
+            val status = connection.responseCode
+            when {
                 status !in 200..299 -> {
                     val errorBody = runCatching {
                         connection.errorStream?.bufferedReader()?.use { it.readText() }

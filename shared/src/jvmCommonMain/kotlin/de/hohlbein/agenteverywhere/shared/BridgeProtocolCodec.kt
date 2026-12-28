@@ -314,6 +314,7 @@ object BridgeProtocolCodec {
             blocks = blocks,
             fallback = jsonString(obj, "fallback"),
             phoneHint = jsonString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
+            rows = decodeCarPageRows(obj.optJSONArray("rows")),
         )
     }
 
@@ -333,14 +334,7 @@ object BridgeProtocolCodec {
                     .put(
                         "items",
                         JSONArray().apply {
-                            block.items.forEach { row ->
-                                put(
-                                    JSONObject()
-                                        .put("id", row.id)
-                                        .put("title", row.title)
-                                        .put("text", row.text),
-                                )
-                            }
+                            block.items.forEach { row -> put(encodeCarPageRow(row)) }
                         },
                     )
                 is CarPageBlock.Radio -> JSONObject()
@@ -392,12 +386,16 @@ object BridgeProtocolCodec {
             }
             blocks.put(item)
         }
-        return JSONObject()
+        val obj = JSONObject()
             .put("url", page.url)
             .put("title", page.title)
             .put("blocks", blocks)
             .put("fallback", page.fallback)
             .put("phone_hint", page.phoneHint)
+        if (page.rows.isNotEmpty()) {
+            obj.put("rows", JSONArray().apply { page.rows.forEach { put(encodeCarPageRow(it)) } })
+        }
+        return obj
     }
 
     private fun decodeCarPageRows(array: JSONArray?): List<CarPageRow> =
@@ -410,9 +408,29 @@ object BridgeProtocolCodec {
                     id = item.optString("id"),
                     title = item.optString("title"),
                     text = item.optString("text"),
+                    action = item.optString("action"),
+                    element = item.optString("element"),
+                    option = item.optString("option"),
+                    enabled = item.optBoolean("enabled", true),
+                    imageUrl = item.optString("image"),
+                    mic = item.optBoolean("mic", false),
                 )
             }
         }
+
+    private fun encodeCarPageRow(row: CarPageRow): JSONObject {
+        val obj = JSONObject()
+            .put("id", row.id)
+            .put("title", row.title)
+            .put("text", row.text)
+        if (row.action.isNotEmpty()) obj.put("action", row.action)
+        if (row.element.isNotEmpty()) obj.put("element", row.element)
+        if (row.option.isNotEmpty()) obj.put("option", row.option)
+        if (!row.enabled) obj.put("enabled", false)
+        if (row.imageUrl.isNotEmpty()) obj.put("image", row.imageUrl)
+        if (row.mic) obj.put("mic", true)
+        return obj
+    }
 
     private fun decodeCarPageOptions(array: JSONArray?): List<CarPageOption> =
         if (array == null) {
@@ -647,13 +665,44 @@ object BridgeProtocolCodec {
         action: String,
         value: String?,
         url: String?,
+        inputs: Map<String, String> = emptyMap(),
+        radios: Map<String, String> = emptyMap(),
     ): JSONObject {
         val body = JSONObject()
             .put("element", elementId)
             .put("action", action)
         if (value != null) body.put("value", value)
         if (!url.isNullOrBlank()) body.put("url", url.trim())
+        putCarPageForm(body, inputs, radios)
         return body
+    }
+
+    fun encodeCarPageRefresh(
+        url: String?,
+        inputs: Map<String, String> = emptyMap(),
+        radios: Map<String, String> = emptyMap(),
+    ): JSONObject {
+        val body = JSONObject()
+        if (!url.isNullOrBlank()) body.put("url", url.trim())
+        putCarPageForm(body, inputs, radios)
+        return body
+    }
+
+    private fun putCarPageForm(
+        body: JSONObject,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
+    ) {
+        if (inputs.isNotEmpty()) {
+            val json = JSONObject()
+            inputs.forEach { (id, value) -> json.put(id, value) }
+            body.put("inputs", json)
+        }
+        if (radios.isNotEmpty()) {
+            val json = JSONObject()
+            radios.forEach { (id, value) -> json.put(id, value) }
+            body.put("radios", json)
+        }
     }
 
     fun decodeModelRef(obj: JSONObject): ModelRef? {
@@ -842,5 +891,23 @@ object BridgeProtocolCodec {
             array.put(item)
         }
         return JSONObject().put("models", array)
+    }
+
+    // ---------------------------------------------------------- answer seen file
+
+    fun decodeAnswerSeen(obj: JSONObject): AnswerSeen {
+        val answers = obj.optJSONObject("answers") ?: return AnswerSeen()
+        val loaded = mutableMapOf<String, String>()
+        for (key in answers.keys()) {
+            val value = answers.optString(key)
+            if (value.isNotEmpty()) loaded[key] = value
+        }
+        return AnswerSeen(loaded)
+    }
+
+    fun encodeAnswerSeen(seen: AnswerSeen): JSONObject {
+        val answers = JSONObject()
+        seen.answers.forEach { (sessionId, fingerprint) -> answers.put(sessionId, fingerprint) }
+        return JSONObject().put("answers", answers)
     }
 }

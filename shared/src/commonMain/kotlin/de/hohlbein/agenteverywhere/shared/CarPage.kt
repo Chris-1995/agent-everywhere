@@ -9,6 +9,8 @@ data class CarPage(
     val blocks: List<CarPageBlock> = emptyList(),
     val fallback: String = "",
     val phoneHint: String = CAR_PAGE_PHONE_HINT,
+    /** Final host-safe rows delivered by the bridge; the car only lays them out. */
+    val rows: List<CarPageRow> = emptyList(),
 ) {
     val inputs: List<CarPageBlock.Input>
         get() = blocks.filterIsInstance<CarPageBlock.Input>()
@@ -67,6 +69,12 @@ data class CarPageRow(
     val id: String = "",
     val title: String = "",
     val text: String = "",
+    val action: String = "",
+    val element: String = "",
+    val option: String = "",
+    val enabled: Boolean = true,
+    val imageUrl: String = "",
+    val mic: Boolean = false,
 )
 
 data class CarPageOption(

@@ -86,6 +86,22 @@
       }
     ],
     "fallback": "",
-    "phone_hint": "Full page on the phone"
+    "phone_hint": "Full page on the phone",
+    "rows": [
+      {
+        "title": "Choose a plan Pick one option. Plan"
+      },
+      {
+        "title": "More on the phone",
+        "text": "Full page on the phone"
+      },
+      {
+        "title": "Speak answer",
+        "text": "Note: hello",
+        "action": "speak",
+        "element": "note",
+        "mic": true
+      }
+    ]
   }
 }
