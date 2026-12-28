@@ -154,8 +154,9 @@ object BridgeProtocolCodec {
         return item
     }
 
-    fun decodeSessions(raw: JSONObject): List<Session> {
-        val array = raw.optJSONArray("sessions") ?: JSONArray()
+    fun decodeSessions(raw: Any): List<Session> {
+        val obj = raw as JSONObject
+        val array = obj.optJSONArray("sessions") ?: JSONArray()
         return (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
             if (item.optString("id").isEmpty()) null else decodeSession(item)
@@ -170,12 +171,15 @@ object BridgeProtocolCodec {
 
     // --------------------------------------------------------- history update
 
-    fun decodeHistoryUpdate(obj: JSONObject): HistoryUpdate = HistoryUpdate(
-        changed = obj.optBoolean("changed", true),
-        hash = optionalString(obj, "hash"),
-        messages = decodeMessages(obj.optJSONArray("messages")),
-        reset = obj.optBoolean("reset", false),
-    )
+    fun decodeHistoryUpdate(obj: Any): HistoryUpdate {
+        val o = obj as JSONObject
+        return HistoryUpdate(
+            changed = o.optBoolean("changed", true),
+            hash = optionalString(o, "hash"),
+            messages = decodeMessages(o.optJSONArray("messages")),
+            reset = o.optBoolean("reset", false),
+        )
+    }
 
     fun encodeHistoryUpdate(update: HistoryUpdate): JSONObject = JSONObject()
         .put("changed", update.changed)
@@ -185,12 +189,13 @@ object BridgeProtocolCodec {
 
     // ---------------------------------------------------------- history page
 
-    fun decodeHistoryPage(obj: JSONObject): HistoryPage {
-        val next = optionalString(obj, "next")
+    fun decodeHistoryPage(obj: Any): HistoryPage {
+        val o = obj as JSONObject
+        val next = optionalString(o, "next")
         return HistoryPage(
-            messages = decodeMessages(obj.optJSONArray("messages")),
+            messages = decodeMessages(o.optJSONArray("messages")),
             next = next,
-            hasMore = next != null && obj.optBoolean("has_more", false),
+            hasMore = next != null && o.optBoolean("has_more", false),
         )
     }
 
@@ -201,8 +206,9 @@ object BridgeProtocolCodec {
 
     // ---------------------------------------------------------- decision card
 
-    fun decodeDecisionCard(obj: JSONObject): DecisionCard {
-        val questionsJson = obj.optJSONArray("questions") ?: JSONArray()
+    fun decodeDecisionCard(obj: Any): DecisionCard {
+        val o = obj as JSONObject
+        val questionsJson = o.optJSONArray("questions") ?: JSONArray()
         val questions = (0 until questionsJson.length()).mapNotNull { index ->
             val item = questionsJson.optJSONObject(index) ?: return@mapNotNull null
             val id = item.optString("id")
@@ -225,18 +231,18 @@ object BridgeProtocolCodec {
                 recommended = optionalString(item, "recommended"),
             )
         }
-        val answersJson = obj.optJSONObject("answers")
+        val answersJson = o.optJSONObject("answers")
         val answers = buildMap {
             if (answersJson != null) {
                 for (key in answersJson.keys()) put(key, answersJson.optString(key))
             }
         }
         return DecisionCard(
-            title = obj.optString("title"),
-            subtitle = obj.optString("subtitle"),
+            title = o.optString("title"),
+            subtitle = o.optString("subtitle"),
             questions = questions,
             answers = answers,
-            closed = obj.optBoolean("closed", false),
+            closed = o.optBoolean("closed", false),
         )
     }
 
@@ -270,8 +276,9 @@ object BridgeProtocolCodec {
 
     // -------------------------------------------------------------- car page
 
-    fun decodeCarPage(obj: JSONObject): CarPage {
-        val blocksJson = obj.optJSONArray("blocks") ?: JSONArray()
+    fun decodeCarPage(obj: Any): CarPage {
+        val o = obj as JSONObject
+        val blocksJson = o.optJSONArray("blocks") ?: JSONArray()
         val blocks = (0 until blocksJson.length()).mapNotNull { index ->
             val item = blocksJson.optJSONObject(index) ?: return@mapNotNull null
             when (item.optString("type")) {
@@ -313,12 +320,12 @@ object BridgeProtocolCodec {
             }
         }
         return CarPage(
-            url = jsonString(obj, "url"),
-            title = jsonString(obj, "title"),
+            url = jsonString(o, "url"),
+            title = jsonString(o, "title"),
             blocks = blocks,
-            fallback = jsonString(obj, "fallback"),
-            phoneHint = jsonString(obj, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
-            rows = decodeCarPageRows(obj.optJSONArray("rows")),
+            fallback = jsonString(o, "fallback"),
+            phoneHint = jsonString(o, "phone_hint").ifBlank { CAR_PAGE_PHONE_HINT },
+            rows = decodeCarPageRows(o.optJSONArray("rows")),
         )
     }
 
@@ -414,7 +421,7 @@ object BridgeProtocolCodec {
                     element = item.optString("element"),
                     option = item.optString("option"),
                     enabled = item.optBoolean("enabled", true),
-                    imageUrl = item.optString("image_url"),
+                    imageUrl = item.optString("image"),
                     mic = item.optBoolean("mic", false),
                 )
             }
@@ -431,7 +438,7 @@ object BridgeProtocolCodec {
                 if (row.element.isNotEmpty()) obj.put("element", row.element)
                 if (row.option.isNotEmpty()) obj.put("option", row.option)
                 if (!row.enabled) obj.put("enabled", row.enabled)
-                if (row.imageUrl.isNotEmpty()) obj.put("image_url", row.imageUrl)
+                if (row.imageUrl.isNotEmpty()) obj.put("image", row.imageUrl)
                 if (row.mic) obj.put("mic", row.mic)
                 put(obj)
             }
@@ -504,8 +511,9 @@ object BridgeProtocolCodec {
         .put("variants", JSONArray().apply { model.variants.forEach { put(it) } })
         .put("enabled", model.enabled)
 
-    fun decodeModels(obj: JSONObject): List<ModelInfo> {
-        val array = obj.optJSONArray("models") ?: JSONArray()
+    fun decodeModels(obj: Any): List<ModelInfo> {
+        val o = obj as JSONObject
+        val array = o.optJSONArray("models") ?: JSONArray()
         return (0 until array.length()).mapNotNull { index ->
             array.optJSONObject(index)?.let(::decodeModelInfo)
         }
@@ -520,9 +528,10 @@ object BridgeProtocolCodec {
     // ------------------------------------------------------------ pending turn
 
     /** Decodes `GET /sessions/<id>/turn`; null when no turn is pending. */
-    fun decodePendingTurn(obj: JSONObject): PendingTurn? {
-        if (!obj.optBoolean("pending", false)) return null
-        return PendingTurn(decodeToolActivity(obj.optJSONObject("activity")))
+    fun decodePendingTurn(obj: Any): PendingTurn? {
+        val o = obj as JSONObject
+        if (!o.optBoolean("pending", false)) return null
+        return PendingTurn(decodeToolActivity(o.optJSONObject("activity")))
     }
 
     fun encodePendingTurn(turn: PendingTurn): JSONObject {
@@ -533,19 +542,20 @@ object BridgeProtocolCodec {
 
     // ------------------------------------------------------------------ reply
 
-    fun decodeReply(obj: JSONObject, fallbackUserText: String = ""): Reply {
-        val user = obj.optJSONObject("user") ?: JSONObject()
+    fun decodeReply(obj: Any, fallbackUserText: String = ""): Reply {
+        val o = obj as JSONObject
+        val user = o.optJSONObject("user") ?: JSONObject()
         return Reply(
-            answer = obj.optString("answer"),
+            answer = o.optString("answer"),
             user = Message(
                 role = "user",
                 text = user.optString("text", fallbackUserText),
                 time = user.optLong("time", 0L),
                 page = optionalString(user, "page"),
             ),
-            time = obj.optLong("time", 0L),
-            page = optionalString(obj, "page"),
-            accepted = if (obj.has("accepted")) obj.optBoolean("accepted") else null,
+            time = o.optLong("time", 0L),
+            page = optionalString(o, "page"),
+            accepted = if (o.has("accepted")) o.optBoolean("accepted") else null,
         )
     }
 
@@ -561,5 +571,386 @@ object BridgeProtocolCodec {
             .put("time", reply.time)
         reply.page?.let { obj.put("page", it) }
         return obj
+    }
+
+    // ------------------------------------------------------------ tool calls
+
+    fun decodeToolCalls(array: JSONArray?): List<SessionToolCall> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                SessionToolCall(
+                    id = item.optString("id", ""),
+                    tool = item.optString("tool", ""),
+                    command = item.optString("command", ""),
+                    status = item.optString("status", ""),
+                    output = item.optString("output", ""),
+                    time = item.optLong("time", 0L),
+                )
+            }
+        }
+
+    fun decodeToolCallsResponse(obj: Any): List<SessionToolCall> =
+        decodeToolCalls((obj as JSONObject).optJSONArray("tool_calls"))
+
+    fun decodeSessionDetail(obj: Any, fallbackId: String = ""): SessionDetail {
+        val o = obj as JSONObject
+        return SessionDetail(
+            session = decodeSession(o, fallbackId),
+            toolCalls = decodeToolCalls(o.optJSONArray("tool_calls")),
+        )
+    }
+
+    fun decodeSessionTree(obj: Any, fallbackId: String = ""): SessionTree? {
+        val o = obj as JSONObject
+        val session = o.optJSONObject("session")?.let { decodeSession(it, fallbackId) }
+            ?: return null
+        val childrenArray = o.optJSONArray("children") ?: JSONArray()
+        val children = (0 until childrenArray.length()).mapNotNull { index ->
+            childrenArray.optJSONObject(index)?.let { decodeSession(it) }
+        }
+        val callsObj = o.optJSONObject("tool_calls") ?: JSONObject()
+        val toolCalls = callsObj.keys().asSequence().associateWith { key ->
+            decodeToolCalls(callsObj.optJSONArray(key))
+        }
+        return SessionTree(
+            session = session,
+            children = children,
+            toolCalls = toolCalls,
+            depthLimit = o.optInt("depth_limit", 1),
+        )
+    }
+
+    // ----------------------------------------------------------- HTTP slices
+
+    fun parseObject(raw: String): JSONObject = JSONObject(raw)
+
+    fun hasSessionPreviews(obj: Any): Boolean {
+        val array = (obj as JSONObject).optJSONArray("sessions") ?: return false
+        return (0 until array.length()).any { index ->
+            array.optJSONObject(index)?.has("messages") == true
+        }
+    }
+
+    fun decodeHistoryMessages(obj: Any): List<Message> =
+        decodeMessages((obj as JSONObject).optJSONArray("messages"))
+
+    fun decodeSessionId(obj: Any): String? = optionalString(obj as JSONObject, "id")
+
+    fun decodeHistoryHash(obj: Any): String? = optionalString(obj as JSONObject, "hash")
+
+    fun decodeHistoryUpdateResponse(obj: Any): HistoryUpdate? {
+        val o = obj as JSONObject
+        return if (!o.has("changed")) null else decodeHistoryUpdate(o)
+    }
+
+    fun decodeHistoryPageResponse(obj: Any): HistoryPage? {
+        val o = obj as JSONObject
+        return if (!o.has("next") || !o.has("has_more")) null else decodeHistoryPage(o)
+    }
+
+    fun isPending(obj: Any): Boolean = (obj as JSONObject).optBoolean("pending", false)
+
+    fun decodeTurnId(obj: Any): String = jsonString(obj as JSONObject, "turn")
+
+    fun decodePartialText(obj: Any): String = jsonString(obj as JSONObject, "partial")
+
+    fun decodeActivityField(obj: Any): ToolActivity? =
+        decodeToolActivity((obj as JSONObject).optJSONObject("activity"))
+
+    fun decodeError(raw: String?): String? =
+        runCatching { parseObject(raw.orEmpty()).optString("error") }.getOrNull()
+
+    fun encodeCreateSession(
+        title: String,
+        channel: String?,
+        device: String?,
+        agent: String,
+    ): JSONObject {
+        val body = JSONObject()
+            .put("title", title)
+            .put("agent", agent)
+        if (channel != null) body.put("channel", channel)
+        if (device != null) body.put("device", device)
+        return body
+    }
+
+    fun encodeSay(text: String): JSONObject = JSONObject().put("text", text)
+
+    fun encodeDecision(questionId: String, optionId: String, end: Boolean): JSONObject =
+        JSONObject()
+            .put("question", questionId)
+            .put("option", optionId)
+            .put("end", end)
+
+    fun encodeChannel(channel: String): JSONObject = JSONObject().put("channel", channel)
+
+    fun encodeCarPageRefresh(
+        url: String?,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
+    ): JSONObject {
+        val body = JSONObject()
+        if (!url.isNullOrBlank()) body.put("url", url.trim())
+        putCarPageForm(body, inputs, radios)
+        return body
+    }
+
+    fun encodeCarPageInteraction(
+        elementId: String,
+        action: String,
+        value: String?,
+        url: String?,
+        inputs: Map<String, String> = emptyMap(),
+        radios: Map<String, String> = emptyMap(),
+    ): JSONObject {
+        val body = JSONObject()
+            .put("element", elementId)
+            .put("action", action)
+        if (value != null) body.put("value", value)
+        if (!url.isNullOrBlank()) body.put("url", url.trim())
+        putCarPageForm(body, inputs, radios)
+        return body
+    }
+
+    private fun putCarPageForm(
+        body: JSONObject,
+        inputs: Map<String, String>,
+        radios: Map<String, String>,
+    ) {
+        if (inputs.isNotEmpty()) {
+            val obj = JSONObject()
+            inputs.forEach { (key, value) -> obj.put(key, value) }
+            body.put("inputs", obj)
+        }
+        if (radios.isNotEmpty()) {
+            val obj = JSONObject()
+            radios.forEach { (key, value) -> obj.put(key, value) }
+            body.put("radios", obj)
+        }
+    }
+
+    fun decodeModelRef(obj: Any): ModelRef? {
+        val o = obj as JSONObject
+        val id = o.optString("id").trim()
+        val provider = o.optString("providerID").trim()
+        if (id.isEmpty() || provider.isEmpty()) return null
+        return ModelRef(
+            id = id,
+            providerID = provider,
+            variant = optionalString(o, "variant"),
+        )
+    }
+
+    fun encodeSwitchModel(model: ModelRef): JSONObject {
+        val ref = JSONObject()
+            .put("id", model.id)
+            .put("providerID", model.providerID)
+        val variant = model.variant?.trim().orEmpty()
+        if (variant.isNotEmpty() && variant != "default") ref.put("variant", variant)
+        return JSONObject().put("model", ref)
+    }
+
+    // ---------------------------------------------------------- chat cache file
+
+    fun decodeChatCache(obj: Any): ChatCache {
+        val o = obj as JSONObject
+        val messagesJson = o.optJSONArray("messages") ?: error("messages missing")
+        val messages = (0 until messagesJson.length()).map { index ->
+            val item = messagesJson.optJSONObject(index) ?: error("message not an object")
+            val role = item.opt("role") as? String ?: error("role missing")
+            val text = item.opt("text") as? String ?: error("text missing")
+            if (role.isBlank()) error("role blank")
+            val time = if (item.has("time")) {
+                (item.opt("time") as? Number)?.toLong() ?: error("time invalid")
+            } else {
+                0L
+            }
+            Message(
+                role = role,
+                text = text,
+                time = time,
+                agent = item.optString("agent").takeIf { it.isNotBlank() },
+                activity = decodeToolActivity(item.optJSONObject("activity")),
+                page = item.optString("page").takeIf { it.isNotBlank() },
+            )
+        }
+        return ChatCache(
+            hash = if (o.isNull("hash")) null else o.optString("hash").takeIf { it.isNotBlank() },
+            messages = messages,
+            olderNext = if (o.isNull("olderNext")) {
+                null
+            } else {
+                o.optString("olderNext").takeIf { it.isNotBlank() }
+            },
+            olderExhausted = o.optBoolean("olderExhausted", false),
+        )
+    }
+
+    fun encodeChatCache(cache: ChatCache): JSONObject {
+        val messages = JSONArray()
+        cache.messages.forEach { message ->
+            val item = JSONObject()
+                .put("role", message.role)
+                .put("text", message.text)
+                .put("time", message.time)
+            message.agent?.let { item.put("agent", it) }
+            message.page?.let { item.put("page", it) }
+            message.activity?.let { item.put("activity", encodeToolActivity(it)) }
+            messages.put(item)
+        }
+        return JSONObject()
+            .put("hash", cache.hash ?: JSONObject.NULL)
+            .put("messages", messages)
+            .put("olderNext", cache.olderNext ?: JSONObject.NULL)
+            .put("olderExhausted", cache.olderExhausted)
+    }
+
+    // ----------------------------------------------------------- chat list file
+
+    fun decodeChatListEntries(obj: Any): List<ChatListEntry> {
+        val o = obj as JSONObject
+        val array = o.optJSONArray("entries") ?: error("entries missing")
+        return (0 until array.length()).map { index ->
+            val item = array.optJSONObject(index) ?: error("entry not an object")
+            val sessionId = item.optString("sessionId")
+            if (sessionId.isBlank()) error("sessionId missing")
+            ChatListEntry(
+                sessionId = sessionId,
+                title = item.optString("title", ""),
+                preview = item.optString("preview", ""),
+                time = if (item.has("time")) {
+                    (item.opt("time") as? Number)?.toLong() ?: error("time invalid")
+                } else {
+                    0L
+                },
+                kind = SessionKind.fromWire(item.optString("kind")),
+                page = if (item.isNull("page")) {
+                    null
+                } else {
+                    item.optString("page").takeIf { it.isNotBlank() }
+                },
+                pages = decodeStoredPages(item.optJSONArray("pages")),
+            ).applyMeta(
+                SessionMeta(
+                    parentId = if (item.isNull("parentId")) {
+                        null
+                    } else {
+                        item.optString("parentId").takeIf { it.isNotBlank() }
+                    },
+                    agent = if (item.isNull("agent")) {
+                        null
+                    } else {
+                        item.optString("agent").takeIf { it.isNotBlank() }
+                    },
+                    status = item.optString("status", ""),
+                    childrenRunning = item.optInt("childrenRunning", 0),
+                    childrenCount = item.optInt("childrenCount", 0),
+                ),
+            )
+        }
+    }
+
+    private fun decodeStoredPages(array: JSONArray?): List<SessionPage> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val url = item.optString("url")
+                if (url.isBlank()) {
+                    null
+                } else {
+                    SessionPage(
+                        url = url,
+                        title = item.optString("title", ""),
+                        updated = if (item.has("updated")) {
+                            (item.opt("updated") as? Number)?.toLong() ?: 0L
+                        } else {
+                            0L
+                        },
+                    )
+                }
+            }
+        }
+
+    fun encodeChatListEntries(entries: List<ChatListEntry>): JSONObject {
+        val array = JSONArray()
+        entries.forEach { entry ->
+            val item = JSONObject()
+                .put("sessionId", entry.sessionId)
+                .put("title", entry.title)
+                .put("preview", entry.preview)
+                .put("time", entry.time)
+                .put("kind", entry.kind.wire)
+            entry.page?.let { item.put("page", it) }
+            val meta = entry.meta()
+            meta.parentId?.let { item.put("parentId", it) }
+            meta.agent?.let { item.put("agent", it) }
+            if (meta.status.isNotBlank()) item.put("status", meta.status)
+            if (meta.childrenRunning != 0) item.put("childrenRunning", meta.childrenRunning)
+            if (meta.childrenCount != 0) item.put("childrenCount", meta.childrenCount)
+            if (entry.pages.isNotEmpty()) {
+                item.put("pages", encodeSessionPages(entry.pages))
+            }
+            array.put(item)
+        }
+        return JSONObject().put("entries", array)
+    }
+
+    // -------------------------------------------------------- model recents file
+
+    fun decodeModelRecents(obj: Any): List<ModelRef> {
+        val o = obj as JSONObject
+        val array = o.optJSONArray("models") ?: error("models missing")
+        return (0 until array.length()).map { index ->
+            val item = array.optJSONObject(index) ?: error("model not an object")
+            val id = item.optString("id").trim()
+            val provider = item.optString("providerID").trim()
+            if (id.isEmpty() || provider.isEmpty()) error("model missing id")
+            ModelRef(
+                id = id,
+                providerID = provider,
+                variant = if (item.isNull("variant")) {
+                    null
+                } else {
+                    item.optString("variant").trim().takeIf { it.isNotEmpty() }
+                },
+            )
+        }
+    }
+
+    fun encodeModelRecents(models: List<ModelRef>): JSONObject {
+        val array = JSONArray()
+        models.forEach { model ->
+            val item = JSONObject()
+                .put("id", model.id)
+                .put("providerID", model.providerID)
+            model.variant?.let { item.put("variant", it) }
+            array.put(item)
+        }
+        return JSONObject().put("models", array)
+    }
+
+    // ------------------------------------------------------- answer seen file
+
+    fun decodeAnswerSeen(obj: Any): AnswerSeen {
+        val o = obj as JSONObject
+        val answersObj = o.optJSONObject("answers") ?: JSONObject()
+        val answers = buildMap {
+            for (key in answersObj.keys()) {
+                val value = answersObj.optString(key)
+                if (key.isNotBlank() && value.isNotBlank()) put(key, value)
+            }
+        }
+        return AnswerSeen(answers)
+    }
+
+    fun encodeAnswerSeen(seen: AnswerSeen): JSONObject {
+        val answers = JSONObject()
+        seen.answers.forEach { (key, value) -> answers.put(key, value) }
+        return JSONObject().put("answers", answers)
     }
 }

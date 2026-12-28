@@ -1236,6 +1236,36 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionsFlowTest` covers the car list, Add Existing, create and delete path;
   shared `AddExistingTest` covers `unreachable`.
 
+## Shared BridgeProtocol (#215, 2026-12-27)
+
+- `shared/commonMain/.../BridgeProtocol.kt` owns the Lavish URL rules
+  (`isLavishUrl`, `extractLavishUrls`, `messagePage`); `LavishPages.kt` delegates to it.
+- `shared/jvmCommonMain/.../BridgeProtocolCodec.kt` owns JSON encode/decode for
+  `Session`, `Message`, `SessionPage`, `HistoryUpdate`, `HistoryPage`, `DecisionCard`,
+  `CarPage`, `ModelInfo`, `PendingTurn` and `Reply` (plus `ToolActivity`).
+  `HttpBridgeClient` delegates all wire parsing to this codec while keeping its legacy
+  response guards. #217 moves the request bodies, tool calls, model refs and the chat
+  list/cache and model recents files onto the same codec; corrupt store files still
+  fall back to null/empty.
+- Wire fixtures live in `fixtures/bridge/*.json` and are read by both
+  `tests/test_project.py` (`BridgeProtocolFixtureTest`) and
+  `shared/src/desktopTest/.../BridgeProtocolFixtureTest.kt`. That Kotlin test finds the
+  repository root by walking up from `user.dir` to `settings.gradle.kts`.
+- `bridge.py` `LAVISH_PAGE_RE` is case-insensitive so its extraction matches
+  `is_lavish_url` and the Kotlin rule for uppercase schemes.
+
+## Shared codec move (#217, 2026-12-27)
+
+- `HttpBridgeClient` encodes every request body and decodes tool calls, session
+  detail/tree, model refs and error bodies through `BridgeProtocolCodec`; no
+  `org.json` model building remains outside `BridgeProtocolCodec` in shared main code.
+- `FileChatCacheStore`, `FileChatListStore`, `FileModelRecentsStore` and
+  `FileAnswerSeenStore` use the codec; a corrupt or structurally invalid file still
+  falls back to null (cache), an empty list (chat list, recents) or a default
+  `AnswerSeen` (seen store) as before.
+- `HttpBridgeClientTest` includes fixture-backed codec tests that need no HTTP server;
+  `FileChatListStoreTest` covers structurally corrupt list files.
+
 ## Fake bridge fixtures (#216, 2026-12-27)
 
 - The shared wire fixtures live in `fixtures/bridge/*.json`. Both fake bridges load
@@ -1454,21 +1484,3 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the host wraps and truncates visually.
 - Pane/List selection still uses the non-interactive delivered rows plus status rows;
   a single-input page's `Speak answer` row is delivered by the bridge with `mic: true`.
-
-  longer text is truncated while driving, shown in full only when parked). The library
-  sets no character counts, so the 80/120 char caps in `bridge.py` and
-  `CarPageTemplate.kt` are app budgets.
-- `CarPageTemplate` uses the 6-row default as a fixed cap. Status rows take 0-2 rows
-  (plus 1 interaction-error row when present), and a phone-hint row takes 1 when content
-  is pruned. Microphone/input rows: a single input is always 1 row (`Speak answer`).
-  Several inputs with page content take 2 rows when there is no status row (1 input +
-  `More fields on the phone`, via `CAR_PAGE_CONTENT_RESERVE = 4`), but only 1 row with 1
-  or 2 status rows (reserve shrinks to `budget - 1`, detail says `N more fields`).
-  Several inputs without page content (pure form page) have `contentReserve = 0` and may
-  use all `6 - statusRows.size` rows: up to 6 with no status row (6 input rows, or 5 +
-  `More fields on the phone` for >6 inputs), 5 with one, 4 with two. So there is no
-  fixed 3-row reserve: with content it is 1-4 rows including status, and without content
-  the 0-2 status rows sit beside up to 6 - status rows of inputs. `bridge.py` still
-  keeps `CAR_PAGE_MAX_ROWS = 5` assuming one reserved row; #219 makes the bridge own the
-  final row budget. Details in
-  `docs/architecture.md` section "Car template limits".
