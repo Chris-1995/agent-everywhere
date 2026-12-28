@@ -111,10 +111,13 @@ fun AeChatScreen(
             scope = scope,
             cache = cache,
             modelRecents = modelRecents,
-        ).also { it.start(vpnConnected) }
+        )
     }
-    controller.onAssistantAnswer = onAssistantAnswer
-    controller.onControlEvent = onControlEvent
+    LaunchedEffect(controller) { controller.start(vpnConnected) }
+    SideEffect {
+        controller.onAssistantAnswer = onAssistantAnswer
+        controller.onControlEvent = onControlEvent
+    }
     DisposableEffect(controller) {
         onDispose { controller.close() }
     }

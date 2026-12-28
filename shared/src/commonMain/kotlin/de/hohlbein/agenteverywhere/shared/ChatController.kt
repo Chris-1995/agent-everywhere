@@ -1,5 +1,6 @@
 package de.hohlbein.agenteverywhere.shared
 
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -22,7 +23,9 @@ class ChatController(
     onChange: () -> Unit = {},
 ) {
     /** Host callbacks; updated by the screen so they always read the current props. */
+    @Volatile
     var onAssistantAnswer: (Message) -> Unit = onAssistantAnswer
+    @Volatile
     var onControlEvent: ((MarkdownControlEvent) -> Unit)? = onControlEvent
 
     private val listeners = mutableListOf(onChange)
