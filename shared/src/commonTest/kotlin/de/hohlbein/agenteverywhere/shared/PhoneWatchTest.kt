@@ -5,46 +5,29 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-private class WatchFakeClient : BridgeClient {
+private class WatchFakeClient : ChatHistoryApi {
     val pending = mutableMapOf<String, PendingTurn?>()
     val histories = mutableMapOf<String, List<Message>>()
     var pendingCalls = 0
     var pendingFailure: Throwable? = null
     var historyFailure: Throwable? = null
 
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = "ses_new"
-
     override fun history(sessionId: String, limit: Int): List<Message> {
         historyFailure?.let { throw it }
         return histories[sessionId].orEmpty()
     }
+
+    override fun historyHash(sessionId: String): String? = null
+
+    override fun historyUpdate(sessionId: String, after: String?, limit: Int): HistoryUpdate? = null
+
+    override fun historyPage(sessionId: String, before: String?, limit: Int): HistoryPage? = null
 
     override fun pendingTurn(sessionId: String): PendingTurn? {
         pendingCalls++
         pendingFailure?.let { throw it }
         return pending[sessionId]
     }
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text, 0L), 0L)
-
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
-        sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
-
-    override fun deleteSession(sessionId: String): Boolean = true
 }
 
 class PhoneWatchTest {

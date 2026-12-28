@@ -30,6 +30,11 @@ class HttpBridgeClient(
         }
     }
 
+    override fun serverSessions(limit: Int, offset: Int, historyLimit: Int): List<Session> =
+        sessionsWithMessages(limit = offset + limit, historyLimit = historyLimit)
+            .drop(offset)
+            .take(limit)
+
     override fun createSession(
         title: String,
         channel: String?,
@@ -91,11 +96,7 @@ class HttpBridgeClient(
         return BridgeProtocolCodec.decodePendingTurn(parseObject(raw))
     }
 
-    override fun say(sessionId: String, text: String): Reply =
-        say(sessionId, text) {}
 
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
-        say(sessionId, text, onPartial) {}
 
     override fun say(
         sessionId: String,
@@ -109,8 +110,7 @@ class HttpBridgeClient(
         return finishTurn(sessionId, response, text, onPartial, onActivity)
     }
 
-    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
-        sayAudio(sessionId, pcm16Mono16k, {}, {})
+
 
     override fun sayAudio(
         sessionId: String,

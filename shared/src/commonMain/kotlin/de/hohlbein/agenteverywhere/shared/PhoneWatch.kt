@@ -50,7 +50,7 @@ fun Message.watchAnswerKey(): String = "$time|${text.hashCode()}|${text.length}"
  * when a pending turn ends. [step] is synchronous and runs on the caller's IO thread.
  */
 class PhoneWatcher(
-    private val client: BridgeClient,
+    private val client: ChatHistoryApi,
     private val timeoutMs: Long = WATCH_ANSWER_TIMEOUT_MS,
     private val clock: () -> Long = { currentTimeMillis() },
 ) {

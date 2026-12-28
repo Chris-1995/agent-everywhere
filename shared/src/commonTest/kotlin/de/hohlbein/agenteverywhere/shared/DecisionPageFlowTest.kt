@@ -29,21 +29,7 @@ private val flowCard = DecisionCard(
 private class DecisionFlowFakeClient(
     private val cardResult: () -> DecisionCard? = { flowCard },
     private val decisionResult: (String, String, Boolean) -> DecisionCard? = { _, _, _ -> flowCard },
-) : BridgeClient {
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = "ses_new"
-
-    override fun history(sessionId: String, limit: Int): List<Message> = emptyList()
-
-    override fun say(sessionId: String, text: String): Reply =
-        Reply("", Message("user", text), 0)
-
+) : DecisionApi {
     override fun card(sessionId: String): DecisionCard? = cardResult()
 
     override fun decision(
@@ -52,8 +38,6 @@ private class DecisionFlowFakeClient(
         optionId: String,
         end: Boolean,
     ): DecisionCard? = decisionResult(questionId, optionId, end)
-
-    override fun deleteSession(sessionId: String): Boolean = true
 }
 
 private suspend fun awaitDecisionUntil(condition: () -> Boolean) {

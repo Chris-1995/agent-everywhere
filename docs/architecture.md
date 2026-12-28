@@ -12,7 +12,10 @@ bridge on the Pi  ──►  opencode service (agent general, knowledge base)
 device speaks
 ```
 
-No vendor in between, no eight-second limit, no cloud that sees the audio.
+For a typed sentence: no vendor in between, no eight-second limit, no cloud that sees the
+audio. A voice message is the one exception - the bridge sends the recording to OpenCode Go
+for transcription (see [operations.md](operations.md#voice-messages-audio)), because the Pi
+does not run a speech recognizer.
 
 ## The three channels
 
@@ -229,6 +232,8 @@ window hash, sliding boundary match, unchanged/tail/reset documents and assistan
 alignment. The HTTP routes only parse `limit` and `after` and send the returned document.
 Fixed raw-message boundary cases live in `tests/fixtures/history_window.json`; the Python
 tests check `HistoryWindow` against them and the Kotlin tests read the same fixture.
+On the client `HistorySync.apply(update, cache)` owns the delta/reset window rules and the
+message merge math; `ChatState` and the cache call it.
 
 ## Building blocks
 
