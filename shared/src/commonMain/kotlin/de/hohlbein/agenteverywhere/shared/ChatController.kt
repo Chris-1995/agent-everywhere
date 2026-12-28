@@ -72,6 +72,16 @@ class ChatController(
         pendingPollJob = null
     }
 
+    /**
+     * Starts the first load for this session and arms VPN reconnect handling.
+     * Safe to call once when the screen binds to the controller.
+     */
+    fun start(vpnConnected: Boolean) {
+        lastVpnConnected = vpnConnected
+        load()
+        loadModels()
+    }
+
     /** Polls a turn that runs on another device until it ends, one check at a time. */
     private fun ensurePendingPolling() {
         if (closed || !state.pendingElsewhere || pendingPollJob?.isActive == true) return

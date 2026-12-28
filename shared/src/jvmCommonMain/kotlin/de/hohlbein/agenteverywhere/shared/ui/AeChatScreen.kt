@@ -38,6 +38,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,11 +111,13 @@ fun AeChatScreen(
             scope = scope,
             cache = cache,
             modelRecents = modelRecents,
-        )
+        ).also { it.start(vpnConnected) }
     }
     controller.onAssistantAnswer = onAssistantAnswer
     controller.onControlEvent = onControlEvent
-    val changeTick = rememberChatChanges(controller)
+    DisposableEffect(controller) {
+        onDispose { controller.close() }
+    }
     val state = controller.state
     var pullRefreshing by remember(session.id) { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
@@ -135,20 +138,13 @@ fun AeChatScreen(
 
     LaunchedEffect(session.id) {
         if (focusInputOnOpen) focusRequester.requestFocus()
-        controller.load()
-        controller.loadModels()
     }
+    SideEffect { controller.onVpnChanged(vpnConnected) }
 
-    LaunchedEffect(session.id, vpnConnected) {
-        controller.onVpnChanged(vpnConnected)
-    }
-
-    val messages = remember(changeTick, state.messages, state.partialAnswer, state.waiting) {
+    val messages = remember(state.messages, state.partialAnswer, state.waiting) {
         phoneChatMessages(state)
     }
-    val ui = remember(changeTick, messages, input, state.activity) {
-        phoneChatUi(messages, state, input)
-    }
+    val ui = phoneChatUi(messages, state, input)
     val modelState = controller.modelState
     val pageButtons = remember(ui.messages, session.pages, session.page) {
         messagePageButtons(ui.messages, session.lavishPages)
@@ -440,20 +436,6 @@ internal fun composerFieldValue(current: TextFieldValue, input: String): TextFie
     } else {
         TextFieldValue(input, selection = TextRange(input.length))
     }
-
-@Composable
-private fun rememberChatChanges(controller: ChatController): Int {
-    val changes = remember(controller) { mutableStateOf(0) }
-    DisposableEffect(controller) {
-        val listener: () -> Unit = { changes.value = changes.value + 1 }
-        controller.addOnChangeListener(listener)
-        onDispose {
-            controller.removeOnChangeListener(listener)
-            controller.close()
-        }
-    }
-    return changes.value
-}
 
 private class InputDraft(var value: String)
 

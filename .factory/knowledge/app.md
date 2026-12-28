@@ -1248,14 +1248,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   controller. (`AeDecisionPage` still uses `DecisionPageFlow` and `rememberReconnect`;
   the car `ChatScreen` keeps its own poll loop.)
 - `AeChatScreen` only reads `ChatController` state and calls its actions: the controller
-  is remembered per session, `rememberChatChanges` subscribes a change listener to a
-  Compose state tick for recomposition (no `revision++` and no call-site invalidation
-  callbacks) and calls `controller.close()` on dispose so a replaced session's poll
-  stops, and initial load/model load, the VPN reconnect effect and pull-to-refresh
-  call `load`, `loadModels`, `onVpnChanged`, `loadOlder`, `send`,
-  `handleControlEvent` and `selectModel`. Layout, focus, link/page chooser, scroll-to-newest
-  and the pull-refresh frame hold stay in the screen. `PhoneChatScreen`,
-  `DesktopChatScreen` and the car `ChatScreen` keep their existing surfaces.
+  is remembered per session and started once (`start` loads history/models and arms VPN
+  reconnect), a `SideEffect` forwards later VPN changes to `onVpnChanged`, and a
+  `DisposableEffect` calls `close()` on dispose so a replaced session's poll stops.
+  Chat and model state is snapshot-observable (`mutableStateOf` in `ChatState` and
+  `ModelPickerFlow`), so the screen reads it directly with no revision tick or
+  screen-side polling loop. Layout, focus, link/page chooser, scroll-to-newest and the
+  pull-refresh frame hold stay in the screen. `PhoneChatScreen`, `DesktopChatScreen` and
+  the car `ChatScreen` keep their existing surfaces.
 - Unit tests in `commonTest/ChatControllerTest.kt` cover load, pending polling and
   refresh, reconnect, control events, failed send, model choice, older pages, listener
   removal and closing the controller; the instrumented E2E suite keeps layout, gestures,
