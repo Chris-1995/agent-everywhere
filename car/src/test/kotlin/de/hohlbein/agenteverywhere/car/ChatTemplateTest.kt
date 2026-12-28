@@ -191,12 +191,13 @@ class ChatTemplateTest {
         val history = buildChatHistoryTemplate("Nightly run", messages)
         val rows = history.singleList!!.items.filterIsInstance<Row>()
             .filter { it.title.toString() == "Me" }
+        // History rows are newest first, like the rest of the car history screen.
         assertEquals(
             listOf(
-                "Sending · Sending",
-                "Queued · Queued",
-                "Delivered · Stored",
                 "Failed · Broken",
+                "Delivered · Stored",
+                "Queued · Queued",
+                "Sending · Sending",
             ),
             rows.map { it.texts.single().toString() },
         )
