@@ -8,13 +8,14 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
 
 - Source: `app/src/androidTest/kotlin/de/hohlbein/agenteverywhere/`.
 - `FakeBridgeServer` listens on `127.0.0.1` and implements the bridge calls used by the
-  phone: sessions, history, create, say, card, decision, delete and turn polling. It
-  records every request so assertions can check method, path and JSON body. With
-  `streamingSay` it answers `/say` with a 202 pending turn and serves the growing
-  `partial` and final answer through `/sessions/<id>/turn`. It reads the shared wire
-  fixtures `fixtures/bridge/models.json` and `fixtures/bridge/session-with-pages.json`
-  through the androidTest assets (wired in `app/build.gradle.kts`) and encodes dynamic
-  responses with the shared `BridgeProtocolCodec`.
+  phone: sessions, history, create, say, card, decision and delete; `/sessions/<id>/turn`
+  answers 404 because no E2E scenario leaves a turn pending. It records every request so
+  assertions can check method, path and JSON body. Waiting, failed send and streaming
+  answers are covered by `commonTest/ChatControllerTest.kt`, not the E2E suite. It reads
+  the shared wire fixtures `fixtures/bridge/models.json` and
+  `fixtures/bridge/session-with-pages.json` through the androidTest assets (wired in
+  `app/build.gradle.kts`) and encodes dynamic responses with the shared
+  `BridgeProtocolCodec`.
 - Debug builds accept the intent extras `bridge_url` (`MainActivity.EXTRA_BRIDGE_URL`)
   and `vpn_connected` (`MainActivity.EXTRA_VPN_CONNECTED`, to pin the VPN/bridge status
   in status-pill assertions); release builds ignore both. `app/src/debug/AndroidManifest.xml`
@@ -30,7 +31,8 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   `battery_banner`, `battery_dialog`, `battery_title`, `battery_body`,
   `battery_later`, `battery_open_settings`,
   `status_bridge`, `status_vpn`,
-  `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `message_page_<url>`,
+  `chat_back`, `chat_input`, `chat_send`, `chat_activity`, `chat_pending`,
+  `pending_row_<id>`, `pending_edit_<id>`, `pending_cancel_<id>`, `message_page_<url>`,
   `page_overlay`, `page_close`, `page_loading`, `page_error`, `page_retry`,
   `markdown_code`, `markdown_table`,
   `link_chooser`, `link_chooser_browser`, `link_chooser_in_app`, `decision_back`,
@@ -62,6 +64,13 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   once when nothing rendered, and fails with the dialog state and search text when the
   second wait misses too. A dialog that rendered without the expected row is not
   retried, it fails immediately.
+- Answer notifications are high importance; their heads-up pins for about 5.7 s and
+  when it unpins SystemUI hides the current IME, which interrupted a Send tap in the
+  following test. `PhoneE2ETest` cancels all notifications in `setUp` and `tearDown`.
+  Focusing the field opens the keyboard and `safeDrawing` moves the composer above it
+  only after the IME inset reaches Compose; `clickChatSend` waits for the send button to
+  sit in the upper 75 % of the root and hold still before tapping, because a tap at the
+  old bottom position lands on the keyboard or gesture bar and the message is never sent.
 - `.github/scripts/emulator-e2e.sh` sets `hide_error_dialogs 1` before the suite. A
   Pixel Launcher ANR dialog takes window focus, and Android denies clipboard reads to an
   unfocused app, which otherwise breaks the composer paste semantics action. Compose
@@ -78,8 +87,8 @@ Cases in `PhoneE2ETest`:
 | `pullToRefresh_showsContentIndicatorOnlyDuringGesture` | A swipe-down gesture triggers a second `GET /sessions` and shows the `sessions_reloading` content row and one indeterminate spinner until the response arrives |
 | `chat_composer_pastesShortAndLongMultilineText_atCursor` | Short and long multi-line text in the composer stays visible, keeps the cursor after the inserted text (including an insertion in the middle) and enables Send |
 | `markdown_rendersFormatted_inPreviewAndChat` | Markdown headings, lists, quotes, fenced code with Copy, a wrapping horizontally scrolling table and links render formatted in the list preview and chat; tapping a link opens the chooser and "Open in app" opens the in-app page overlay |
-| `chat_showsWaiting_andSendFailureKeepsText` | Pending answer shows the `Denkt nach…` thinking state and then clears the activity box; an HTTP 503 restores the failed draft and shows the error |
-| `chat_streamsPartialAnswer_beforeTurnEnds` | Pending turn shows the growing partial text, then the final answer replaces it once with the user message and no duplicate preview |
+| `chat_sendsWhileTurnRuns_andPendingListKeepsEditAndCancel` | Five sends stay in flight while the composer stays enabled and no 409 row appears, optimistic bubbles show `Sending` and become `Delivered`; the pending list shows each inbox item, Cancel drops a row, Edit drops a row and restores its text, and leaving the chat and coming back keeps the remaining list |
+| `chat_failedSendShowsFailedStateAndRestoresTheText` | A 503 send shows the error row, marks the optimistic user bubble `Failed` and puts the text back into the composer |
 | `decision_selectsAnswers_andEndsCard` | Select and send an option, select a second one, send and end, assert posted question/option/end flags and closed UI |
 | `removeFromList_asksFirst_andRemovesOnlyLocalEntry` | Open the Remove from list dialog, check its token shape and padding, text wrapping and action separation, cancel (keeps the row, no DELETE) and confirm (removes only the local entry, server session stays, no DELETE request) |
 | `removedSessionStaysGoneAfterReload_andServerKeepsIt` | Confirm local removal, return from a chat to reload the list while the server still lists the session: the row stays gone, the server keeps it and no DELETE is sent |
@@ -287,19 +296,27 @@ because Google's APK is not in the Android SDK and is not redistributed in this
 repository. It installs the SDK package `extras;google;auto` for the Linux x86_64 DHU
 binary plus `libc++1` and `libc++abi1`, installs the debug app APK from artifact
 `agent-everywhere-debug`, and runs `.github/scripts/android_auto_e2e.py` inside
-`reactivecircus/android-emulator-runner`.
+`reactivecircus/android-emulator-runner`. The DHU starts with `-i hybrid` so touch
+taps and rotary navigation both work: in the default touch-only input mode `dpad`
+commands send nothing, so a list row below the fold (the paging `More` row) could not
+be reached. The driver uses taps for the picker and rotary focus plus click for the
+More row.
 
 The driver provisions Android Auto through its settings UI with `uiautomator dump`:
 developer mode (Version tapped ten times), Unknown sources, Start head unit server
 (port 5277) and the notification listener grant. It connects the DHU headless under
 Xvfb with SDL software rendering (`desktop-head-unit --headless`) through
-`adb emu redir add tcp:5277:5277`, accepts the first-connect onboarding on the emulator
+`adb forward tcp:5277 tcp:5277` (re-asserted before each DHU attempt, after removing any
+leftover `adb emu redir`), accepts the first-connect onboarding on the emulator
 screen, opens the Android Auto app grid and taps Agent Everywhere (pinned Android Auto
 18.2, 720p DHU layout), and asserts that the car screen requests
 `GET /sessions?limit=10&history=5` from the fake bridge. Accepting onboarding can drop
 the DHU connection; the driver reconnects before continuing when the DHU process exited. DHU screenshots, the emulator's
 `logcat` and UI dumps are uploaded under `build/outputs/car-e2e/` as artifact
-`car-e2e-results`.
+`car-e2e-results`. Right after boot the driver disables the Play Store
+(`pm disable-user --user 0 com.android.vending`, `settings put global auto_update_apps 0`);
+otherwise an automatic Play services update can kill the Android Auto projection process
+mid-test and the DHU TLS handshake never completes.
 
 The same run checks the background answer notification. It grants
 `POST_NOTIFICATIONS` with `pm grant` (the car-only path, without opening the phone
@@ -325,7 +342,9 @@ sessions without the tailnet bridge. The car fake answers from the same shared f
 Limits: the APKMirror step can break when the mirror changes or blocks requests; its
 Android Auto version is pinned so the UI automation and DHU layout stay fixed. The job
 accepts Android Auto's onboarding terms on the throwaway emulator only. The DHU
-connection itself is the flaky part: its TLS handshake can time out on every attempt
-while the head unit server listens, so a red `car-e2e` is re-run before it is attributed
-to a change. A physical phone remains the check for MIUI/HyperOS memory management, real
+connection itself was the flaky part: with the QEMU console redirect (`adb emu redir`)
+its TLS handshake could time out on every attempt while the head unit server listened,
+because QEMU sometimes accepted the host connection without forwarding it to the guest.
+The driver now forwards port 5277 through `adb forward` (through adbd, like the manual
+steps) and re-asserts it before each DHU attempt. A physical phone remains the check for MIUI/HyperOS memory management, real
 head units and Play signing.

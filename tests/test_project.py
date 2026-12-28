@@ -1234,6 +1234,122 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertGreaterEqual(seen[1][1], 120)
         self.assertEqual(seen[2][0][3], "/api/session/ses_x/message?order=asc&limit=50")
 
+    def test_say_while_turn_runs_steers_into_the_same_turn(self):
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_1",
+            "state": "pending",
+            "created": 1,
+            "user": {"text": "first", "time": 1000},
+            "user_id": "msg_u",
+        })
+        prompts = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if not path.endswith("/prompt"):
+                raise AssertionError(path)
+            prompts.append(json.loads(cmd[-1])["text"])
+            user = {"id": "msg_u2", "type": "user",
+                    "time": {"created": 2000}, "text": "second"}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post("/sessions/ses_x/say", {"text": "second"})
+
+        self.assertEqual(code, 202)
+        self.assertTrue(body["pending"])
+        self.assertEqual(body["turn"], "turn_1")
+        # The accepted prompt is reported back so the client appends the right message.
+        self.assertEqual(body["user"]["text"], "second")
+        # Its opencode user message id is the inbox item id used to cancel the send.
+        self.assertEqual(body["user_id"], "msg_u2")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("second", prompts[0])
+        # The running turn keeps its first prompt; opencode owns the inbox.
+        self.assertEqual(self.bridge.get_turn("ses_x")["user"]["text"], "first")
+
+    def test_inbox_lists_pending_prompts(self):
+        calls = []
+
+        def fake_api(method, path, **kwargs):
+            calls.append((method, path))
+            return 200, {"data": [
+                {"id": "msg_1", "type": "user", "payload": {"text": "one"},
+                 "delivery": "steer"},
+                {"id": "msg_2", "type": "user", "payload": {"text": "two"},
+                 "delivery": "queue"},
+                {"type": "user"},
+                # Synthetic, compaction and move entries are not user prompts.
+                {"id": "msg_3", "type": "synthetic",
+                 "payload": {"text": "compacted summary"}},
+                {"id": "msg_4", "type": "compaction"},
+                # The internal context card never reaches the pending list.
+                {"id": "msg_5", "type": "user",
+                 "payload": {"text": "[context card channel: phone | rules: keep it short]"
+                                     "\n\nreal prompt"}},
+            ]}
+
+        with unittest.mock.patch.object(self.bridge, "_api", side_effect=fake_api):
+            code, body = self._get("/sessions/ses_x/inbox")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"items": [
+            {"id": "msg_1", "text": "one", "delivery": "steer"},
+            {"id": "msg_2", "text": "two", "delivery": "queue"},
+            {"id": "msg_5", "text": "real prompt", "delivery": "steer"},
+        ]})
+        self.assertEqual(calls, [("GET", "/api/session/ses_x/inbox")])
+
+    def test_inbox_cancel_deletes_the_prompt(self):
+        calls = []
+
+        def fake_api(method, path, **kwargs):
+            calls.append((method, path))
+            return 204, {}
+
+        with unittest.mock.patch.object(self.bridge, "_api", side_effect=fake_api):
+            code, body = self._delete("/sessions/ses_x/inbox/msg_1")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(body, {"cancelled": True})
+        self.assertEqual(calls, [("DELETE", "/api/session/ses_x/inbox/msg_1")])
+
+    def test_inbox_is_cached_briefly_and_cancel_invalidates_it(self):
+        calls = []
+        items = [{"id": "msg_1", "type": "user", "payload": {"text": "one"}}]
+
+        def fake_api(method, path, **kwargs):
+            calls.append((method, path))
+            if method == "DELETE":
+                items.clear()
+                return 204, {}
+            return 200, {"data": list(items)}
+
+        with unittest.mock.patch.object(self.bridge, "_api", side_effect=fake_api):
+            first = self._get("/sessions/ses_x/inbox")
+            second = self._get("/sessions/ses_x/inbox")
+            self.assertEqual(first, second)
+            self.assertEqual(calls, [("GET", "/api/session/ses_x/inbox")])
+
+            code, body = self._delete("/sessions/ses_x/inbox/msg_1")
+            self.assertEqual(code, 200)
+            self.assertEqual(body, {"cancelled": True})
+            code, body = self._get("/sessions/ses_x/inbox")
+            self.assertEqual(code, 200)
+            self.assertEqual(body, {"items": []})
+            self.assertEqual(
+                calls,
+                [
+                    ("GET", "/api/session/ses_x/inbox"),
+                    ("DELETE", "/api/session/ses_x/inbox/msg_1"),
+                    ("GET", "/api/session/ses_x/inbox"),
+                ],
+            )
+
+            self.bridge.INBOX_CACHE_TTL = 0
+            self._get("/sessions/ses_x/inbox")
+            self.assertEqual(len(calls), 4)
+
     def test_history_strips_context_card_from_user_text(self):
         history = {"data": [
             {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
@@ -1480,6 +1596,31 @@ class BridgeHttpTest(unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(code, 200)
         self.assertEqual(done["answer"], "Recovered")
+
+    def test_finished_turn_stays_pollable_after_a_newer_turn_starts(self):
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_1",
+            "state": "done",
+            "created": 1,
+            "user": {"text": "first", "time": 1000},
+            "answer": "first answer",
+            "time": 2000,
+        })
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_2",
+            "state": "pending",
+            "created": 2,
+            "user": {"text": "second", "time": 3000},
+        })
+
+        code, done = self._get("/sessions/ses_x/turn?turn=turn_1")
+
+        self.assertEqual(code, 200)
+        self.assertEqual(done["answer"], "first answer")
+        self.assertEqual(done["user"], {"text": "first", "time": 1000})
+        self.assertEqual(self.bridge.get_turn("ses_x")["id"], "turn_2")
+        code, _ = self._get("/sessions/ses_x/turn?turn=turn_missing")
+        self.assertEqual(code, 404)
 
     def test_pending_turn_response_carries_latest_activity(self):
         self.bridge.TURN_GRACE = 0.05
@@ -3516,16 +3657,19 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(raw)["answers"], {"q1": "a", "q2": "b"})
 
-    def test_second_say_while_a_turn_runs_returns_409(self):
+    def test_second_say_while_a_turn_runs_is_accepted(self):
         started = threading.Event()
         release = threading.Event()
+        prompts = []
 
         def run(cmd, **kwargs):
             path = cmd[3]
             if path.endswith("/prompt"):
-                started.set()
-                release.wait(5)
-                user = {"id": "msg_u", "type": "user",
+                prompts.append(json.loads(cmd[-1])["text"])
+                if len(prompts) == 1:
+                    started.set()
+                    release.wait(5)
+                user = {"id": f"msg_u{len(prompts)}", "type": "user",
                         "time": {"created": 1000}, "text": "hello"}
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": user}), "")
             if path.endswith("/wait"):
@@ -3545,9 +3689,12 @@ class BridgeHttpTest(unittest.TestCase):
             release.set()
             thread.join()
 
-        self.assertEqual(code, 409)
-        self.assertFalse(body["accepted"])
+        # The second prompt waits for the first prompt call, then goes to opencode.
+        self.assertIn(code, (200, 202))
+        self.assertTrue(body["accepted"])
         self.assertEqual(first["result"][0], 200)
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("two", prompts[1])
 
     def test_decision_while_a_say_turn_runs_returns_409_and_keeps_card_unchanged(self):
         self._post_json("/sessions/ses_x/card", self.CARD)
@@ -3595,22 +3742,27 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(card_code, 200)
         self.assertEqual(json.loads(raw).get("answers") or {}, {})
 
-    def test_say_while_a_decision_prompt_runs_returns_409(self):
+    def test_say_while_a_decision_prompt_runs_waits_for_the_lock(self):
         self._post_json("/sessions/ses_x/card", self.CARD)
         started = threading.Event()
         release = threading.Event()
         prompts = []
 
         def run(cmd, **kwargs):
-            if cmd[3].endswith("/prompt"):
+            path = cmd[3]
+            if path.endswith("/prompt"):
                 prompts.append(cmd)
-                started.set()
-                release.wait(5)
+                if len(prompts) == 1:
+                    started.set()
+                    release.wait(5)
                 return subprocess.CompletedProcess(
-                    cmd, 0, json.dumps({"data": {"id": "msg_u"}}), "")
-            raise AssertionError(f"unexpected opencode call: {cmd}")
+                    cmd, 0, json.dumps({"data": {"id": f"msg_{len(prompts)}"}}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": []}), "")
 
         decision_result = {}
+        say_result = {}
 
         def decision_first():
             decision_result["value"] = self._post_json(
@@ -3618,18 +3770,25 @@ class BridgeHttpTest(unittest.TestCase):
                 {"question": "q1", "option": "a", "end": False},
             )[0]
 
+        def say_second():
+            say_result["value"] = self._post("/sessions/ses_x/say", {"text": "hello"})
+
         with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
             thread = threading.Thread(target=decision_first)
             thread.start()
             self.assertTrue(started.wait(5))
-            code, body = self._post("/sessions/ses_x/say", {"text": "hello"})
+            say_thread = threading.Thread(target=say_second)
+            say_thread.start()
+            time.sleep(0.2)
             release.set()
+            say_thread.join()
             thread.join()
 
-        self.assertEqual(code, 409)
-        self.assertFalse(body["accepted"])
+        code, body = say_result["value"]
+        self.assertIn(code, (200, 202))
+        self.assertTrue(body["accepted"])
         self.assertEqual(decision_result["value"], 200)
-        self.assertEqual(len(prompts), 1)
+        self.assertEqual(len(prompts), 2)
 
     def test_sessions_fetches_blank_title_histories_in_parallel(self):
         sessions = {"data": [
@@ -4235,6 +4394,98 @@ class BridgeHttpTest(unittest.TestCase):
             lock.release()
         self.assertEqual(code, 409)
         self.assertFalse(body["accepted"])
+
+    def test_audio_transcription_does_not_block_a_typed_say(self):
+        transcribing = threading.Event()
+        release = threading.Event()
+        prompts = []
+
+        def transcribe(data, session):
+            transcribing.set()
+            self.assertTrue(release.wait(10))
+            return 200, "Hallo"
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                text = json.loads(cmd[-1])["text"]
+                prompts.append(text)
+                user = {
+                    "id": f"msg_{len(prompts)}", "type": "user",
+                    "time": {"created": 1000 * len(prompts)},
+                    "payload": {"text": text},
+                }
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": "Hi"}]},
+                {"id": "msg_idle", "type": "idle", "outcome": "succeeded",
+                 "time": {"created": 2001}},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        uploaded = {}
+
+        def upload():
+            uploaded["reply"] = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm", side_effect=transcribe), \
+                unittest.mock.patch.object(
+                    self.bridge.subprocess, "run", side_effect=run):
+            thread = threading.Thread(target=upload)
+            thread.start()
+            self.assertTrue(transcribing.wait(5))
+            code, _ = self._post("/sessions/ses_x/say", {"text": "typed"})
+            self.assertEqual(code, 200)
+            self.assertTrue(any("typed" in prompt for prompt in prompts))
+            release.set()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+
+        self.assertIn(uploaded["reply"][0], (200, 202))
+        self.assertTrue(any("Hallo" in prompt for prompt in prompts))
+
+    def test_audio_while_turn_runs_steers_into_the_same_turn(self):
+        self.bridge.set_turn("ses_x", {
+            "id": "turn_1",
+            "state": "pending",
+            "created": 1,
+            "user": {"text": "first", "time": 1000},
+            "user_id": "msg_u",
+        })
+        prompts = []
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if not path.endswith("/prompt"):
+                raise AssertionError(path)
+            prompts.append(json.loads(cmd[-1])["text"])
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                json.dumps({"data": {"id": "msg_u2", "type": "user",
+                                     "time": {"created": 2000}, "text": "Hallo"}}),
+                "",
+            )
+
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm", return_value=(200, "Hallo")), \
+                unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            code, body = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        self.assertEqual(code, 202)
+        self.assertTrue(body["pending"])
+        self.assertEqual(body["turn"], "turn_1")
+        self.assertEqual(body["user"]["text"], "Hallo")
+        self.assertEqual(body["user_id"], "msg_u2")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("Hallo", prompts[0])
+        self.assertEqual(self.bridge.get_turn("ses_x")["user"]["text"], "first")
 
     def test_audio_route_reports_transcription_error(self):
         with unittest.mock.patch.object(

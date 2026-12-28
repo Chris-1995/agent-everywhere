@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import androidx.car.app.CarContext
+import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.media.CarAudioRecord
 import androidx.car.app.model.Template
@@ -161,21 +162,10 @@ class ChatScreen(
 
     private fun reply(text: String) {
         scope.launch {
-            val handled = state.send(text, ::invalidate)
+            val outcome = state.sendWithOutcome(text, ::invalidate)
             followPendingTurn()
-            if (!handled) {
-                if (state.waiting && text.isNotBlank()) {
-                    postReplyFailureNotification(
-                        carContext,
-                        session.id,
-                        sessionTitle(session.title),
-                        "A turn is already running",
-                        text,
-                        session.kind,
-                    )
-                }
-            } else if (state.error == null) {
-                state.messages?.lastOrNull()
+            if (outcome.handled) {
+                outcome.answer
                     ?.takeIf { it.role == "assistant" }
                     ?.let {
                         postAnswerAndRemember(
@@ -186,7 +176,13 @@ class ChatScreen(
                             session.kind,
                         )
                     }
+                return@launch
             }
+            CarToast.makeText(
+                carContext,
+                state.error ?: "Message not sent. Try again.",
+                CarToast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -203,7 +199,8 @@ class ChatScreen(
     }
 
     private fun startRecording() {
-        if (state.loading || state.waiting) return
+        // The composer stays available while a turn runs; only block before history loads.
+        if (state.messages == null) return
         if (carContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             // Parked-safe path: user initiated the recording action.
             carContext.requestPermissions(listOf(Manifest.permission.RECORD_AUDIO)) { granted, _ ->
@@ -369,11 +366,12 @@ class ChatScreen(
 
     private fun uploadVoice(pcm: ByteArray) {
         scope.launch {
-            when (state.sendAudio(pcm, ::invalidate)) {
+            val outcome = state.sendAudioWithOutcome(pcm, ::invalidate)
+            when (outcome.result) {
                 AudioSendResult.SENT -> {
                     followPendingTurn()
                     voice.sent()
-                    state.messages?.lastOrNull()
+                    outcome.answer
                         ?.takeIf { it.role == "assistant" }
                         ?.let {
                             postAnswerAndRemember(
@@ -394,9 +392,9 @@ class ChatScreen(
                     )
                 }
                 AudioSendResult.REFUSED -> {
-                    // A turn started elsewhere while recording; keep the PCM retryable.
+                    // Not ready to send (history not loaded or empty audio); keep the PCM.
                     voice.failed(
-                        state.error ?: "A turn is already running",
+                        state.error ?: "Message not ready. Try again.",
                         keepForRetry = true,
                     )
                 }

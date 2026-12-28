@@ -53,13 +53,19 @@ data class OlderSplit(
     val newer: List<Message>,
 )
 
+/** A sent user message matches its delivered history message once its time changes. */
+private fun provisionalMatch(cached: Message, incoming: Message): Boolean =
+    cached.provisional && cached.role == "user" && incoming.role == "user" &&
+        cached.text == incoming.text && cached.time <= incoming.time
+
 /**
  * One identity rule for a pair of messages across cache merge, reload reconciliation
  * and send append. When both sides have a bridge id, only the id decides. A missing
  * id falls back to role and time, with user text required to agree because two user
- * turns can share a timestamp; assistant text may be replaced in place. With
- * [continuation] a newer assistant answer that starts with the cached partial text
- * also matches.
+ * turns can share a timestamp; assistant text may be replaced in place. A provisional
+ * sent user message matches its stored history copy once the delivery time arrives.
+ * With [continuation] a newer assistant answer that starts with the cached partial
+ * text also matches.
  */
 fun sameMessage(
     a: Message,
@@ -70,6 +76,7 @@ fun sameMessage(
     val aId = messageId(a)
     val bId = messageId(b)
     if (aId != null && bId != null) return aId == bId
+    if (!exactText && (provisionalMatch(a, b) || provisionalMatch(b, a))) return true
     if (a.role == b.role && a.time == b.time) {
         if (exactText) return a.text == b.text
         if (a.role == "assistant" || a.text == b.text) return true

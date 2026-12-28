@@ -15,6 +15,7 @@ kotlin {
             dependencies {
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
                 implementation("org.jetbrains:markdown:0.7.18")
+                implementation(compose.runtime)
             }
         }
         // HttpBridgeClient and Dispatchers.IO are plain JVM code shared by Android and desktop.
@@ -69,5 +70,9 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }

@@ -11,6 +11,7 @@ data class PhoneChatUi(
     val activity: ActivityState = ActivityState.None,
     val hasMoreOlder: Boolean = false,
     val loadingOlder: Boolean = false,
+    val pending: List<PendingMessage> = emptyList(),
 )
 
 fun phoneChatUi(state: ChatState, input: String): PhoneChatUi =
@@ -83,10 +84,13 @@ fun phoneChatUi(
         // An unreachable bridge belongs in the status indicator, not an error row.
         error = state.error?.takeIf { !state.unreachable },
         bridgeOffline = state.unreachable,
-        canSend = !state.loading && input.isNotBlank(),
+        // A running turn never blocks the composer; a history reload does, so a send
+        // cannot race the fetched merge and land before older messages.
+        canSend = state.messages != null && !state.reloading && input.isNotBlank(),
         activity = state.activityState,
         hasMoreOlder = state.hasMoreOlder,
         loadingOlder = state.loadingOlder,
+        pending = state.pending,
     )
 
 /** Sender label shown above a chat message. */

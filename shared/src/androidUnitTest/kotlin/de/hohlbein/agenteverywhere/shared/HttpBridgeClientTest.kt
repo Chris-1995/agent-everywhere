@@ -462,6 +462,59 @@ class HttpBridgeClientTest {
     }
 
     @Test
+    fun inboxParsesItemsAndDefaultsAMissingDelivery() = withStub(
+        body = """{"items":[
+            {"id":"msg_1","text":"first","delivery":"steer"},
+            {"id":"msg_2","text":"second"},
+            {"id":"msg_3","text":"queued","delivery":""},
+            {"text":"no id"},
+            {"id":"  ","text":"blank id"}
+        ]}""",
+    ) { stub ->
+        val items = HttpBridgeClient(stub.url).inbox("ses_one")
+
+        assertEquals(
+            listOf(
+                PendingMessage("msg_1", "first", "steer"),
+                PendingMessage("msg_2", "second", "steer"),
+                PendingMessage("msg_3", "queued", "steer"),
+            ),
+            items,
+        )
+        assertEquals("GET", stub.requests.single().method)
+        assertEquals("/sessions/ses_one/inbox", stub.requests.single().path)
+    }
+
+    @Test
+    fun inboxReturnsEmptyOn404() = withStub(
+        status = 404,
+        body = """{"error":"unknown path"}""",
+    ) { stub ->
+        assertEquals(emptyList(), HttpBridgeClient(stub.url).inbox("ses_one"))
+    }
+
+    @Test
+    fun cancelInboxDeletesTheItemPath() = withStub(
+        routes = mapOf(
+            "/sessions/ses_one/inbox/msg_1" to (200 to """{"cancelled":true}"""),
+        ),
+    ) { stub ->
+        assertTrue(HttpBridgeClient(stub.url).cancelInbox("ses_one", "msg_1"))
+
+        val request = stub.requests.single()
+        assertEquals("DELETE", request.method)
+        assertEquals("/sessions/ses_one/inbox/msg_1", request.path)
+    }
+
+    @Test
+    fun cancelInboxReturnsFalseFor404() = withStub(
+        status = 404,
+        body = """{"error":"unknown inbox item"}""",
+    ) { stub ->
+        assertFalse(HttpBridgeClient(stub.url).cancelInbox("ses_one", "msg_gone"))
+    }
+
+    @Test
     fun historyParsesTheAssistantAgent() = withStub(
         body = """{"messages":[
             {"role":"user","text":"Hi","time":1},
@@ -568,7 +621,7 @@ class HttpBridgeClientTest {
             seen += "${exchange.requestMethod} ${exchange.requestURI}"
             val (status, body) = when {
                 exchange.requestMethod == "POST" -> 202 to """{"accepted":true,"pending":true,
-                    "turn":"t1","partial":"",
+                    "turn":"t1","partial":"","user_id":"msg_u2",
                     "user":{"text":"hello","time":1}}"""
                 ++polls == 1 -> 202 to """{"accepted":true,"pending":true,"turn":"t1",
                     "partial":"Long ",
@@ -595,6 +648,7 @@ class HttpBridgeClientTest {
             assertEquals(3L, reply.time)
             assertEquals("hello", reply.user.text)
             assertEquals(1L, reply.user.time)
+            assertEquals("msg_u2", reply.inboxId)
             assertEquals("POST /sessions/ses_one/say", seen[0])
             assertEquals("GET /sessions/ses_one/turn?turn=t1", seen[1])
             assertEquals("GET /sessions/ses_one/turn?turn=t1", seen[2])

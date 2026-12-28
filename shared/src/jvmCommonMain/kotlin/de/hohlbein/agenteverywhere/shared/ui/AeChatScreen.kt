@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,13 +39,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -57,22 +61,20 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import de.hohlbein.agenteverywhere.shared.ACTIVITY_POLL_MS
 import de.hohlbein.agenteverywhere.shared.ActivityState
 import de.hohlbein.agenteverywhere.shared.BridgeClient
 import de.hohlbein.agenteverywhere.shared.ChatCacheStore
-import de.hohlbein.agenteverywhere.shared.ChatState
+import de.hohlbein.agenteverywhere.shared.ChatController
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.DesignTokens
-import de.hohlbein.agenteverywhere.shared.InMemoryModelRecentsStore
 import de.hohlbein.agenteverywhere.shared.LavishButtonPlacement
 import de.hohlbein.agenteverywhere.shared.MarkdownControlEvent
 import de.hohlbein.agenteverywhere.shared.MarkdownControlState
 import de.hohlbein.agenteverywhere.shared.Message
 import de.hohlbein.agenteverywhere.shared.MessagePageButton
 import de.hohlbein.agenteverywhere.shared.MessageState
-import de.hohlbein.agenteverywhere.shared.ModelPickerFlow
 import de.hohlbein.agenteverywhere.shared.ModelRecentsStore
+import de.hohlbein.agenteverywhere.shared.PendingMessage
 import de.hohlbein.agenteverywhere.shared.PhoneChatUi
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionKind
@@ -80,14 +82,12 @@ import de.hohlbein.agenteverywhere.shared.bridgeStatus
 import de.hohlbein.agenteverywhere.shared.lavishButtonPlacement
 import de.hohlbein.agenteverywhere.shared.lavishButtonsEnabled
 import de.hohlbein.agenteverywhere.shared.lavishPages
-import de.hohlbein.agenteverywhere.shared.markdownControlPrompt
 import de.hohlbein.agenteverywhere.shared.messagePageButtons
 import de.hohlbein.agenteverywhere.shared.messageStateLabel
 import de.hohlbein.agenteverywhere.shared.messageSenderLabel
 import de.hohlbein.agenteverywhere.shared.phoneChatMessages
 import de.hohlbein.agenteverywhere.shared.phoneChatUi
 import de.hohlbein.agenteverywhere.shared.restoreFailedSend
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,29 +109,31 @@ fun AeChatScreen(
     modelRecents: ModelRecentsStore? = null,
     onControlEvent: ((MarkdownControlEvent) -> Unit)? = null,
 ) {
-    val state = remember(session.id) { ChatState(client, session.id, cache) }
-    var revision by remember(session.id) { mutableStateOf(0) }
-    var loadInFlight by remember(session.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val controller = remember(session.id, client, modelRecents) {
+        ChatController(
+            chat = client,
+            models = client,
+            sessionId = session.id,
+            scope = scope,
+            cache = cache,
+            modelRecents = modelRecents,
+        )
+    }
+    LaunchedEffect(controller) { controller.start(vpnConnected) }
+    SideEffect {
+        controller.onAssistantAnswer = onAssistantAnswer
+        controller.onControlEvent = onControlEvent
+    }
+    DisposableEffect(controller) {
+        onDispose { controller.close() }
+    }
+    val state = controller.state
     var pullRefreshing by remember(session.id) { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     var pendingLink by remember(session.id) { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
     var pickerOpen by remember(session.id) { mutableStateOf(false) }
-    var modelRevision by remember(session.id) { mutableStateOf(0) }
-    val recentsStore = remember(session.id, modelRecents) {
-        modelRecents ?: InMemoryModelRecentsStore()
-    }
-    val modelPicker = remember(session.id, client, recentsStore) {
-        ModelPickerFlow(
-            client = client,
-            sessionId = session.id,
-            scope = scope,
-            recents = recentsStore,
-            onChange = { modelRevision++ },
-        )
-    }
-    val modelState = remember(modelRevision, modelPicker) { modelPicker.state }
     // Plain holder: a fast failed send must see the cleared field before recomposition runs.
     val draft = remember { InputDraft(input) }
     draft.value = input
@@ -139,59 +141,21 @@ fun AeChatScreen(
         draft.value = value
         onInputChange(value)
     }
-    val currentOnAssistantAnswer by rememberUpdatedState(onAssistantAnswer)
     var fieldValue by remember(session.id) {
         mutableStateOf(TextFieldValue(input, selection = TextRange(input.length)))
     }
     fieldValue = composerFieldValue(fieldValue, input)
 
-    val load: () -> Unit = {
-        if (!loadInFlight) {
-            loadInFlight = true
-            state.beginLoad()
-            scope.launch {
-                state.load()
-                loadInFlight = false
-                revision++
-            }
-        }
-    }
-
     LaunchedEffect(session.id) {
         if (focusInputOnOpen) focusRequester.requestFocus()
-        load()
-        modelPicker.load()
     }
+    SideEffect { controller.onVpnChanged(vpnConnected) }
 
-    val remotePending = remember(state, revision, loadInFlight) { state.pendingElsewhere }
-    LaunchedEffect(session.id, remotePending) {
-        while (state.pendingElsewhere) {
-            delay(ACTIVITY_POLL_MS)
-            state.refreshPending()
-            revision++
-        }
-    }
-
-    rememberReconnect(
-        key = session.id,
-        vpnConnected = vpnConnected,
-        loaded = state.loaded,
-        unreachable = state.unreachable || modelPicker.state.unreachable,
-    ) {
-        load()
-        modelPicker.reloadIfNeeded()
-    }
-
-    LaunchedEffect(session.id, vpnConnected) {
-        if (vpnConnected) modelPicker.reloadIfNeeded()
-    }
-
-    val messages = remember(state, state.messages, state.partialAnswer, state.waiting) {
+    val messages = remember(state.messages, state.partialAnswer, state.waiting) {
         phoneChatMessages(state)
     }
-    val ui = remember(state, messages, revision, loadInFlight, input, state.activity) {
-        phoneChatUi(messages, state, input)
-    }
+    val ui = phoneChatUi(messages, state, input)
+    val modelState = controller.modelState
     val pageButtons = remember(ui.messages, session.pages, session.page) {
         messagePageButtons(ui.messages, session.lavishPages)
     }
@@ -222,14 +186,9 @@ fun AeChatScreen(
         if (ui.canSend) {
             val text = input
             updateInput("")
-            scope.launch {
-                val handled = state.send(text) { revision++ }
+            controller.send(text) { handled ->
                 if (!handled) {
                     updateInput(restoreFailedSend(text, draft.value))
-                } else if (state.error == null) {
-                    state.messages?.lastOrNull()
-                        ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
-                        ?.let { currentOnAssistantAnswer(it) }
                 }
             }
         }
@@ -238,21 +197,7 @@ fun AeChatScreen(
     // host supplies its own handler. The message carries the form state (selected radio
     // labels and text box values) plus the button label.
     val handleControlEvent: (MarkdownControlEvent, Message, MarkdownControlState) -> Unit = { event, message, controlState ->
-        if (onControlEvent != null) {
-            onControlEvent(event)
-        } else if (event is MarkdownControlEvent.ButtonPressed) {
-            val text = markdownControlPrompt(message.text, controlState, event.label).trim()
-            if (text.isNotEmpty() && !state.waiting && state.messages != null) {
-                scope.launch {
-                    val handled = state.send(text) { revision++ }
-                    if (handled && state.error == null) {
-                        state.messages?.lastOrNull()
-                            ?.takeIf { it.role == "assistant" && it.text.isNotBlank() }
-                            ?.let { currentOnAssistantAnswer(it) }
-                    }
-                }
-            }
-        }
+        controller.handleControlEvent(event, message, controlState)
     }
 
     Surface(
@@ -369,14 +314,14 @@ fun AeChatScreen(
                             onRefresh = {
                                 if (!pullRefreshing) {
                                     pullRefreshing = true
-                                    scope.launch {
-                                        state.loadOlder()
-                                        revision++
-                                        // Keep the indicator visible through at least one
-                                        // composition frame; a fast page may finish before
-                                        // the refresh state is ever observed.
-                                        repeat(2) { withFrameNanos { } }
-                                        pullRefreshing = false
+                                    controller.loadOlder {
+                                        scope.launch {
+                                            // Keep the indicator visible through at least one
+                                            // composition frame; a fast page may finish before
+                                            // the refresh state is ever observed.
+                                            repeat(2) { withFrameNanos { } }
+                                            pullRefreshing = false
+                                        }
                                     }
                                 }
                             },
@@ -396,6 +341,23 @@ fun AeChatScreen(
                         state = modelState,
                         enabled = modelChipEnabled,
                         onClick = { pickerOpen = true },
+                    )
+                }
+                if (ui.pending.isNotEmpty()) {
+                    PendingList(
+                        items = ui.pending,
+                        onEdit = { item ->
+                            scope.launch {
+                                if (state.cancelPending(item.id)) {
+                                    updateInput(restoreFailedSend(item.text, draft.value))
+                                }
+                            }
+                        },
+                        onCancel = { item ->
+                            scope.launch {
+                                state.cancelPending(item.id)
+                            }
+                        },
                     )
                 }
                 Row(
@@ -440,15 +402,7 @@ fun AeChatScreen(
                             disabledContentColor = AeTheme.colors.inkMuted,
                         ),
                     ) {
-                        if (ui.waiting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(DesignTokens.Spacing.Space4.dp),
-                                color = LocalContentColor.current,
-                                strokeWidth = (DesignTokens.Spacing.Space1 / 2f).dp,
-                            )
-                        } else {
-                            Text("Send", style = AeTheme.type.label)
-                        }
+                        Text("Send", style = AeTheme.type.label)
                     }
                 }
             }
@@ -458,9 +412,9 @@ fun AeChatScreen(
         AeModelPickerDialog(
             state = modelState,
             onDismiss = { pickerOpen = false },
-            onRetry = { modelPicker.load() },
+            onRetry = { controller.loadModels() },
             onSelect = { model, variant ->
-                modelPicker.select(model, variant) { ok ->
+                controller.selectModel(model, variant) { ok ->
                     if (ok) pickerOpen = false
                 }
             },
@@ -573,6 +527,67 @@ private fun AeActivityBox(state: ActivityState) {
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingList(
+    items: List<PendingMessage>,
+    onEdit: (PendingMessage) -> Unit,
+    onCancel: (PendingMessage) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            // Twenty pending messages must not push the composer off the screen.
+            .heightIn(max = 200.dp)
+            .verticalScroll(rememberScrollState())
+            .testTag("chat_pending"),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space1.dp),
+    ) {
+        Text(
+            "Pending · ${items.size}",
+            style = AeTheme.type.caption,
+            color = AeTheme.colors.inkMuted,
+        )
+        items.forEach { item ->
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("pending_row_${item.id}"),
+                shape = RoundedCornerShape(DesignTokens.Radius.Small.dp),
+                color = AeTheme.colors.surfaceSunken,
+                contentColor = AeTheme.colors.ink,
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        start = DesignTokens.Spacing.Space3.dp,
+                        end = DesignTokens.Spacing.Space1.dp,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.Spacing.Space2.dp),
+                ) {
+                    Text(
+                        item.text,
+                        modifier = Modifier.weight(1f),
+                        style = AeTheme.type.body,
+                        color = AeTheme.colors.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = { onEdit(item) },
+                        modifier = Modifier.testTag("pending_edit_${item.id}"),
+                    ) {
+                        Text("Edit", style = AeTheme.type.label)
+                    }
+                    TextButton(
+                        onClick = { onCancel(item) },
+                        modifier = Modifier.testTag("pending_cancel_${item.id}"),
+                    ) {
+                        Text("Cancel", style = AeTheme.type.label)
+                    }
                 }
             }
         }

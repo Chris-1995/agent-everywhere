@@ -105,6 +105,7 @@ class PhoneE2ETest {
     @Before
     fun setUp() {
         clearChatCache()
+        clearNotifications()
         server = FakeBridgeServer().start()
     }
 
@@ -120,6 +121,12 @@ class PhoneE2ETest {
         scenario = null
         server.stop()
         clearChatCache()
+        clearNotifications()
+    }
+
+    private fun clearNotifications() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancelAll()
     }
 
     private fun clearChatCache() {
@@ -426,27 +433,71 @@ class PhoneE2ETest {
     }
 
     @Test
-    fun chat_showsWaiting_andSendFailureKeepsText() {
-        server.addSession(FakeSession(id = "chat-1", title = "Treadmill question"))
+    fun chat_sendsWhileTurnRuns_andPendingListKeepsEditAndCancel() {
+        server.addSession(FakeSession(id = "busy-1", title = "Busy chat"))
         server.sayGate = CountDownLatch(1)
+        // Below HttpBridgeClient's 30 s read timeout. The fake keeps each inbox
+        // item until it is cancelled, so the pending-list assertions do not
+        // depend on when the gate releases.
+        server.sayGateTimeoutSeconds = 20
+        server.keepInboxAfterSay = true
         launchActivity()
-        waitForTag("session_row_chat-1")
-        onNodeWithTag("session_row_chat-1").performClick()
+        waitForTag("session_row_busy-1")
+        onNodeWithTag("session_row_busy-1").performClick()
         waitForTag("chat_input")
         waitForText("No messages yet")
-        onNodeWithTag("chat_input").performTextInput("What happened last night?")
+
+        onNodeWithTag("chat_input").performTextInput("one")
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
-        waitForText("What happened last night?")
+        waitForText("one")
         waitForTag("message_state_sending")
         waitForText("Denkt nach…")
-        screenshot("04-chat-waiting")
+
+        // Five messages in flight: the composer stays usable during the turn.
+        for (text in listOf("two", "three", "four", "five")) {
+            onNodeWithTag("chat_input").performTextInput(text)
+            onNodeWithTag("chat_send").assertIsEnabled()
+            onNodeWithTag("chat_send").performClick()
+        }
+        waitUntil {
+            server.requests.count { it.method == "POST" && it.path.endsWith("/say") } >= 5
+        }
+        assertFalse(hasText("a turn is already running in this session"))
+
+        // The undelivered prompts are the pending list, each with edit and cancel.
+        waitForTag("pending_row_inbox-five")
+        waitForTag("pending_row_inbox-two")
+
+        onNodeWithTag("pending_cancel_inbox-five").performScrollTo().performClick()
+        waitUntil { !hasTag("pending_row_inbox-five") }
+
+        onNodeWithTag("pending_edit_inbox-four").performScrollTo().performClick()
+        waitUntil { !hasTag("pending_row_inbox-four") }
+        waitForInputText("four")
+
+        // Leaving the chat and coming back keeps the pending list.
+        onNodeWithTag("chat_back").performClick()
+        waitForTag("session_row_busy-1")
+        onNodeWithTag("session_row_busy-1").performClick()
+        waitForTag("pending_row_inbox-three")
+        waitForTag("pending_row_inbox-one")
+
         server.sayGate?.countDown()
         waitForText(fixtureReplyAnswer())
         waitForTag("message_state_delivered")
-        assertFalse(hasText("Denkt nach…"))
+    }
 
+    @Test
+    fun chat_failedSendShowsFailedStateAndRestoresTheText() {
+        server.addSession(FakeSession(id = "fail-1", title = "Failed send"))
         server.sayFailureStatus = 503
+        launchActivity()
+        waitForTag("session_row_fail-1")
+        onNodeWithTag("session_row_fail-1").performClick()
+        waitForTag("chat_input")
+        waitForText("No messages yet")
+
         onNodeWithTag("chat_input").performTextInput("Please retry this")
         waitUntilTagEnabled("chat_send")
         onNodeWithTag("chat_send").performClick()
@@ -454,48 +505,6 @@ class PhoneE2ETest {
         waitForTag("message_state_failed")
         waitForInputText("Please retry this")
         onNodeWithTag("chat_input").assertTextContains("Please retry this")
-        screenshot("05-chat-send-error")
-    }
-
-    @Test
-    fun chat_streamsPartialAnswer_beforeTurnEnds() {
-        val partialOne = "Checking the build log"
-        val partialTwo = "Checking the build log and tests"
-        val finalAnswer = "Checking the build log and tests. Everything is green."
-        server.addSession(FakeSession(id = "stream-1", title = "Stream answer"))
-        server.streamingSay = true
-        server.answerText = finalAnswer
-        launchActivity()
-        waitForTag("session_row_stream-1")
-        onNodeWithTag("session_row_stream-1").performClick()
-        waitForTag("chat_input")
-        waitForText("No messages yet")
-        onNodeWithTag("chat_input").performTextInput("What changed last night?")
-        sendMessage()
-        waitForText("What changed last night?")
-        waitForTag("message_state_queued")
-
-        server.partialAnswer = partialOne
-        waitForText(partialOne)
-        onNodeWithText(partialOne).assertIsDisplayed()
-        screenshot("06-chat-streaming")
-
-        server.partialAnswer = partialTwo
-        waitForText(partialTwo)
-        assertFalse(hasText(partialOne))
-
-        server.partialAnswer = finalAnswer
-        waitForText(finalAnswer)
-        assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
-
-        server.finishStreamedTurn = true
-        waitForText("What changed last night?")
-        waitForTag("message_state_delivered")
-        assertEquals(1, compose.onAllNodesWithText(finalAnswer).fetchSemanticsNodes().size)
-        assertFalse(hasText(partialTwo))
-        assertFalse(hasText("Denkt nach…"))
-        onNodeWithText("What changed last night?").assertIsDisplayed()
-        screenshot("07-chat-streamed-answer")
     }
 
     @Test
@@ -1986,23 +1995,6 @@ class PhoneE2ETest {
             nodes.isNotEmpty() &&
                 SemanticsProperties.TextSelectionRange in nodes.first().config &&
                 nodes.first().config[SemanticsProperties.TextSelectionRange] == expected
-        }
-    }
-
-    // Taps Send and waits for the thinking row. The emulator can lose the touch while
-    // the IME window is still animating in (run 51433250121: the IME inset animation was
-    // force-finished 5 and 10 s after the composer opened and the click never reached the
-    // button - the input text stayed, Send stayed enabled, no turn started). One bounded
-    // wait and one retry ride that out; a second miss is a real failure.
-    private fun sendMessage() {
-        waitUntilTagEnabled("chat_send")
-        onNodeWithTag("chat_send").performClick()
-        try {
-            waitForText("Denkt nach…", timeout = 5_000)
-        } catch (_: ComposeTimeoutException) {
-            Log.i("E2E", "Send touch was lost, clicking once more")
-            onNodeWithTag("chat_send").performClick()
-            waitForText("Denkt nach…")
         }
     }
 

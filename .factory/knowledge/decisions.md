@@ -57,7 +57,8 @@ recognition, no cached answers.
   decision path; phone and head unit render the same card.
 - App skeleton (#4): modules `shared` (Kotlin Multiplatform: models, bridge client, state),
   `app` (Compose Multiplatform; phone now, desktop later), `car` (Android library with
-  `CarAppService` and templates; depends on `shared`, not Compose). The phone APK packages
+  `CarAppService` and templates; depends on `shared`, not Compose UI, and gets
+  `compose.runtime` transitively through it). The phone APK packages
   `app` and `car`.
 - Car chat uses `ConversationItem` in a `ListTemplate` (not `MessageTemplate`, which is a
   single message); category `androidx.car.app.category.MESSAGING`, `minCarApiLevel` 7.
@@ -458,12 +459,13 @@ recognition, no cached answers.
   Android Auto shows a one-line activity row. The bridge `pendingTurn(sessionId)` reads
   `GET /sessions/<id>/turn` and returns a `PendingTurn(activity)` only while the turn is
   pending, so a chat opened during a turn started elsewhere shows the box. While a turn
-  runs elsewhere the chat polls `pendingTurn` each second and reloads history when it
-  ends, including a reachable HTTP error such as the bridge's 502 for a failed turn;
+  runs elsewhere the shared `ChatController` polls `pendingTurn` each second (the car
+  `ChatScreen` keeps its own loop) and reloads history when it ends, including a reachable
+  HTTP error such as the bridge's 502 for a failed turn;
   only transport failures are retried. A rejected HTTP send (409) re-queries
-  `pendingTurn` so the box stays visible. A
-  car conversation reply while a turn runs is rejected by `ChatState.send` and posts a
-  `postReplyFailureNotification` instead of dropping the text.
+  `pendingTurn` so the box stays visible. A car
+  conversation reply goes through `ChatState.sendWithOutcome` and steers into a running
+  turn; only a failed send shows a `CarToast` with the error instead of dropping the text.
 
 - Phone session list UI (#140, 2026-12-22): `+ New Session` and `Add Existing` sit side
   by side as equal-width actions (New Session `primarySoft`/`primary`, Add Existing
@@ -518,6 +520,31 @@ recognition, no cached answers.
   banner below the sessions header only when not granted; `POST_NOTIFICATIONS` stays
   requested only when missing.
 
+- Non-blocking composer (#201, 2026-12-23): decision #195 chose option C, every message
+  goes to opencode immediately and opencode decides. `ChatState.send` no longer refuses
+  while `waiting`; `sending` counts concurrent sends and `waiting` is derived from it, so
+  send and microphone stay enabled and five or more messages can be in flight. The bridge
+  keeps its one turn per session: a prompt during a pending turn is forwarded to
+  `/api/session/<id>/prompt` and answered 202 with that turn (opencode steers by default
+  or queues). A second prompt waits up to 10 s for the turn lock instead of failing; the
+  app retries a 409 up to 20 times without an error row (each attempt can wait 10 s for
+  the lock plus 0.5 s delay, roughly 220 s worst case). The pending list is opencode's inbox mirrored
+  through `GET /sessions/<id>/inbox`: `ChatState.pending` refreshes on chat open and every
+  second while a turn runs, Edit cancels the inbox item and puts its text back into the
+  composer, Cancel deletes it (`DELETE /sessions/<id>/inbox/<item>`). Cancelling a pending
+  row suppresses its in-flight result: a steered reply carries the opencode user message
+  id (`user_id`, the inbox item id) and matches by id; without it (older bridge) typed
+  follow-ups match on trimmed prompt text (the bridge trims prompts), an audio follow-up
+  matches only when it is the sole pending row because its local transcript is empty.
+  A send made while a turn runs elsewhere counts as a follow-up too. Because the list
+  lives in opencode, leaving the chat and coming back shows the same pending messages.
+  Pending rows carry only the user text (context card stripped, non-user inbox entries
+  skipped), and a replaced finished turn stays pollable for an hour so a send accepted
+  during a burst is not failed by a 404 from the turn poll. The optimistic bubble and
+  its states are #202. Round 14: a steered response carries the inbox arrival time, so
+  `ChatState` marks a sent user message provisional and `HistorySync` drops it in favor of
+  the delivered history message; buffered send completions append in local send order; the
+  bridge caches inbox reads for 2 s with invalidation on send/cancel/turn end.
 - Phone locked-screen answer notification (#200, 2026-12-23, decision #183): the answer
   card stays the car `MessagingStyle` helper, now `VISIBILITY_PUBLIC` so the answer text
   shows on the lock screen, one notification id per session so a second answer updates
@@ -563,3 +590,21 @@ recognition, no cached answers.
   with default `general`. `CarSessionsState` was reduced to the car-only pending-delete
   projection; `PhoneSessionsState` owns the rest. Shared `SessionsFlowTest` covers the
   car load, create, Add Existing and delete path.
+
+- Car session list paging (#168, 2026-12-26): the car session list keeps the
+  `ConversationItem` cards and `New session`/`Add Existing` rows; remaining local
+  sessions are reached through a clickable `More sessions` row bounded to
+  `SESSION_LIST_MAX_PAGES = 3` (host five-template task quota), with page capacity
+  derived from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` and bounded
+  to `SESSION_LIST_MAX_ITEMS = 6` (fallback 6; the Android Auto DHU reports 1000, which
+  would otherwise show every session on one page and skip paging). When sessions remain
+  past the bound (for example offline coverage with two
+  status rows) the last bounded page ends with a clickable `N more sessions — search` row
+  that opens a local `SearchTemplate` over all stored sessions, so no local entry is
+  unreachable. Add Existing result rows show title, kind, time and preview, still open
+  the voice-first `SearchTemplate` and add+open in one step. The car E2E fake bridge
+  serves eight sessions, the driver seeds more than one page of local chats, logs the
+  app's `getContentLimit` line, asserts rendered page cards and the More row, checks an
+  Add Existing result row and a filtered search row (debug query setting), picks one and
+  checks the opened chat request and local-list update, then pages to `sessionsPage=2`
+  and asserts no server DELETE.

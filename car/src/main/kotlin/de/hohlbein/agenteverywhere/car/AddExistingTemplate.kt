@@ -7,8 +7,12 @@ import androidx.car.app.model.SearchTemplate
 import de.hohlbein.agenteverywhere.shared.AddExistingState
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.NO_MESSAGES_PREVIEW
+import de.hohlbein.agenteverywhere.shared.SessionKind
 import de.hohlbein.agenteverywhere.shared.markdownToPlainText
 import de.hohlbein.agenteverywhere.shared.Session as BridgeSession
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 internal const val ADD_EXISTING_SEARCH_HINT = "Search sessions"
 internal const val ADD_EXISTING_LOADING = "Loading sessions"
@@ -94,7 +98,22 @@ private fun loadingRow(): Row =
         .setEnabled(false)
         .build()
 
-private fun sessionRow(
+private val SESSION_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+private fun sessionKindLabel(kind: SessionKind): String = when (kind) {
+    SessionKind.GENERAL -> "General"
+    SessionKind.DECISION -> "Decision"
+    SessionKind.WORK -> "Work"
+    SessionKind.FACTORY -> "Factory"
+}
+
+private fun sessionTimeLabel(updated: Long): String? =
+    updated.takeIf { it > 0 }?.let {
+        SESSION_TIME_FORMAT.withZone(ZoneId.systemDefault())
+            .format(Instant.ofEpochMilli(it))
+    }
+
+internal fun sessionRow(
     session: BridgeSession,
     onSelect: (BridgeSession) -> Unit,
 ): Row {
@@ -103,9 +122,14 @@ private fun sessionRow(
         ?.let { markdownToPlainText(it.text).ifBlank { it.text } }
         ?.takeIf { it.isNotBlank() }
         ?: NO_MESSAGES_PREVIEW
+    val detail = listOfNotNull(
+        sessionKindLabel(session.kind),
+        sessionTimeLabel(session.updated),
+        preview,
+    ).joinToString(" · ")
     return Row.Builder()
         .setTitle(title)
-        .addText(preview)
+        .addText(detail)
         .setOnClickListener { onSelect(session) }
         .build()
 }

@@ -1,9 +1,14 @@
 package de.hohlbein.agenteverywhere.shared
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 const val CHAT_TURNS = 10
@@ -16,7 +21,20 @@ const val CHAT_HISTORY_LIMIT = 100
 
 private const val FALLBACK_ERROR = "Could not reach the bridge"
 
+/** Retries of a send the bridge's turn lock rejected for a moment. */
+private const val SEND_CONFLICT_RETRIES = 20
+private const val SEND_CONFLICT_RETRY_MS = 500L
+
 enum class AudioSendResult { SENT, FAILED, REFUSED }
+
+/** Outcome of one send: [answer] is the assistant message this send appended, if any. */
+data class SendOutcome(val handled: Boolean, val answer: Message? = null)
+
+/** Outcome of one voice send; [answer] is the message this send appended, if any. */
+data class AudioSendOutcome(
+    val result: AudioSendResult,
+    val answer: Message? = null,
+)
 
 private sealed interface SendUpdate {
     data class Partial(val text: String) : SendUpdate
@@ -38,32 +56,65 @@ class ChatState(
     private val cache: ChatCacheStore? = null,
     private val historyLimit: Int = CHAT_HISTORY_LIMIT,
 ) {
-    var messages: List<Message>? = null
+    var messages: List<Message>? by mutableStateOf(null)
         private set
-    var waiting: Boolean = false
+    var sending: Int by mutableStateOf(0)
         private set
-    var error: String? = null
+
+    /** True while at least one own send runs; it never blocks another send. */
+    val waiting: Boolean get() = sending > 0
+
+    /** Prompts opencode still holds in the inbox, mirrored from the bridge. */
+    var pending: List<PendingMessage> by mutableStateOf(emptyList())
         private set
-    var unreachable: Boolean = false
+    var error: String? by mutableStateOf(null)
         private set
-    var loaded: Boolean = false
+    var unreachable: Boolean by mutableStateOf(false)
         private set
-    var reloading: Boolean = false
+    var loaded: Boolean by mutableStateOf(false)
         private set
-    var loadingOlder: Boolean = false
+    var reloading: Boolean by mutableStateOf(false)
         private set
-    var hasMoreOlder: Boolean = false
+    var loadingOlder: Boolean by mutableStateOf(false)
+        private set
+    var hasMoreOlder: Boolean by mutableStateOf(false)
         private set
     private var olderNext: String? = null
     private var olderExhausted: Boolean = false
     private var historyHash: String? = null
-    private var localSendSeq = 0L
-    var partialAnswer: String = ""
+    var partialAnswer: String by mutableStateOf("")
         private set
-    var activity: ToolActivity? = null
+    var activity: ToolActivity? by mutableStateOf(null)
         private set
-    var pendingElsewhere: Boolean = false
+    // The send whose stream currently owns the shared preview/activity fields. A send
+    // finishing must not wipe another concurrent turn's preview or tool activity.
+    private var partialOwnerSeq: Long? = null
+    private var activityOwnerSeq: Long? = null
+    var pendingElsewhere: Boolean by mutableStateOf(false)
         private set
+    // Follow-up sends whose inbox prompt was cancelled/edited while the HTTP request
+    // was still in flight. Follow-ups are sends made while another send or a turn
+    // started elsewhere runs; the turn-owner send must never be suppressed.
+    private data class ActiveSend(
+        val seq: Long,
+        val text: String,
+        val followUp: Boolean,
+        val audio: Boolean = false,
+    )
+    private data class SendCompletion(
+        val messages: List<Message>,
+        val successful: Boolean,
+        val answer: Message? = null,
+        val baseline: List<Message> = emptyList(),
+    )
+    private data class AppendedSend(val appended: Boolean, val answer: Message?)
+    private var sendSeqCounter = 0L
+    private val activeSends = mutableListOf<ActiveSend>()
+    private val sendCompletions = mutableMapOf<Long, SendCompletion>()
+    private val cancelledSendSeqs = mutableSetOf<Long>()
+    // Inbox item ids cancelled while a send is in flight; the steered reply carries the
+    // same opencode user message id and matches authoritatively.
+    private val cancelledInboxIds = mutableSetOf<String>()
     private val listeners = mutableListOf<() -> Unit>()
 
     val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
@@ -125,12 +176,15 @@ class ChatState(
             unreachable = it.isBridgeUnreachable()
         }
         reloading = false
-        notifyChanged()
+        // Apply a pending turn before notifying so listeners (and the poll loop)
+        // see a turn that is already running elsewhere on the first load.
         if (result.isSuccess) {
             if (!waiting) applyPending(pendingTurnOrNull())
+            notifyChanged()
             withContext(ioDispatcher) { saveCache() }
-        } else if (!waiting) {
-            applyPending(null)
+        } else {
+            if (!waiting) applyPending(null)
+            notifyChanged()
         }
     }
 
@@ -219,7 +273,27 @@ class ChatState(
 
     private fun applyPending(pending: PendingTurn?) {
         pendingElsewhere = pending != null
-        activity = pending?.activity
+        if (pending != null) {
+            activity = pending.activity
+            activityOwnerSeq = null
+        } else if (activityOwnerSeq == null || activeSends.none { it.seq == activityOwnerSeq }) {
+            activity = null
+            activityOwnerSeq = null
+        }
+    }
+
+    private fun clearPartialIfOwnedBy(seq: Long) {
+        if (partialOwnerSeq == seq) {
+            partialAnswer = ""
+            partialOwnerSeq = null
+        }
+    }
+
+    private fun clearActivityIfOwnedBy(seq: Long) {
+        if (activityOwnerSeq == seq) {
+            activity = null
+            activityOwnerSeq = null
+        }
     }
 
     /** Re-checks a turn started elsewhere; reloads history once it ends. */
@@ -228,6 +302,9 @@ class ChatState(
         val result = withContext(ioDispatcher) {
             runCatching { client.pendingTurn(sessionId) }
         }
+        // A send started while pendingTurn was in flight must not have its history
+        // reload race this refresh; the next poll picks the ended turn up.
+        if (waiting) return
         if (result.isFailure) {
             // A reachable HTTP error (e.g. the bridge's 502 for a failed turn) ends the
             // remote turn; only transport failures are retried.
@@ -245,6 +322,57 @@ class ChatState(
             load()
         }
     }
+
+    /** Reads the undelivered prompts from the bridge; a failure keeps the last list. */
+    suspend fun refreshInbox() {
+        val items = withContext(ioDispatcher) {
+            runCatching { client.inbox(sessionId) }.getOrNull()
+        } ?: return
+        pending = items
+        notifyChanged()
+    }
+
+    /** Drops one pending prompt from opencode's inbox; false keeps it in the list. */
+    suspend fun cancelPending(itemId: String): Boolean {
+        val item = pending.firstOrNull { it.id == itemId }
+        val onlyPending = pending.size == 1
+        val result = withContext(ioDispatcher) {
+            runCatching { client.cancelInbox(sessionId, itemId) }
+        }
+        result.exceptionOrNull()?.let { error = it.message ?: FALLBACK_ERROR }
+        if (!result.getOrDefault(false)) return false
+        if (activeSends.isNotEmpty()) cancelledInboxIds += itemId
+        if (item != null) {
+            // Only follow-up sends (queued/steered while a turn was already running) live in
+            // the bridge inbox. The original turn-owner send is not an inbox item; mapping it
+            // to a cancelled inbox row would suppress that turn's real result.
+            // The bridge trims typed prompts before storing them, so compare trimmed text.
+            val itemText = item.text.trim()
+            val sameTextSends = activeSends.filter {
+                it.followUp && !it.audio && it.text == itemText && it.seq !in cancelledSendSeqs
+            }
+            // Suppress only when the local follow-up is unambiguous. Same text can be sent
+            // more than once and inbox/local order can diverge; a wrong position match would
+            // hide the wrong answer. When ambiguous, leave the completed result visible.
+            if (sameTextSends.size == 1) {
+                cancelledSendSeqs += sameTextSends.single().seq
+            } else if (sameTextSends.isEmpty() && onlyPending) {
+                // An audio follow-up has no local transcript to compare; without a reply id
+                // (older bridge) match it only when it is the sole pending row.
+                val audioSends = activeSends.filter {
+                    it.followUp && it.audio && it.seq !in cancelledSendSeqs
+                }
+                if (audioSends.size == 1) cancelledSendSeqs += audioSends.single().seq
+            }
+        }
+        pending = pending.filterNot { it.id == itemId }
+        notifyChanged()
+        refreshInbox()
+        return true
+    }
+
+    private fun consumeCancelledPending(seq: Long): Boolean =
+        cancelledSendSeqs.remove(seq)
 
     private fun fetchUpdate(): HistoryUpdate {
         val cachedHash = historyHash
@@ -276,15 +404,18 @@ class ChatState(
         )
     }
 
+    /** Returns true when the send completed; false when not attempted or not accepted. */
+    suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean =
+        sendWithOutcome(text, onChanged).handled
+
     /**
-     * Returns true when the bridge accepted the message (or the full turn completed).
-     * Returns false when the send was refused locally or never accepted; [error] holds the
-     * failure and an unaccepted optimistic bubble is marked failed.
+     * Sends a prompt and reports the assistant message this send actually appended.
+     * The answer is null while the completion waits behind an earlier send, and for
+     * cancelled or failed sends, so callers never report a stale or duplicate answer.
      */
-    suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
-        if (waiting || messages == null || text.isBlank()) return false
-        val trimmed = text.trim()
-        return sendOptimistic(trimmed, onChanged) { onPartial, onActivity, onAccepted ->
+    suspend fun sendWithOutcome(text: String, onChanged: () -> Unit = {}): SendOutcome {
+        if (messages == null || text.isBlank()) return SendOutcome(handled = false)
+        return sendTurn(text, onChanged) { onPartial, onActivity, onAccepted ->
             sendReply(
                 client,
                 sessionId,
@@ -297,151 +428,272 @@ class ChatState(
     }
 
     /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
-    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
-        if (waiting || messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
-        val accepted = sendOptimistic("Voice message", onChanged) { onPartial, onActivity, onAccepted ->
+    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult =
+        sendAudioWithOutcome(pcm16Mono16k, onChanged).result
+
+    /** Sends a voice message and reports the assistant message it actually appended. */
+    suspend fun sendAudioWithOutcome(
+        pcm16Mono16k: ByteArray,
+        onChanged: () -> Unit = {},
+    ): AudioSendOutcome {
+        if (messages == null || pcm16Mono16k.isEmpty()) {
+            return AudioSendOutcome(AudioSendResult.REFUSED)
+        }
+        val outcome = sendTurn("", onChanged, audio = true) { onPartial, onActivity, onAccepted ->
             client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity, onAccepted)
         }
-        return if (accepted) AudioSendResult.SENT else AudioSendResult.FAILED
+        return AudioSendOutcome(
+            if (outcome.handled) AudioSendResult.SENT else AudioSendResult.FAILED,
+            outcome.answer,
+        )
     }
 
-    private suspend fun sendOptimistic(
-        localText: String,
+    private fun optimisticId(seq: Long): String = "local-$seq"
+
+    private suspend fun sendTurn(
+        sentText: String,
         onChanged: () -> Unit,
+        audio: Boolean = false,
         request: ((String) -> Unit, (ToolActivity?) -> Unit, (Message) -> Unit) -> Reply,
-    ): Boolean {
+    ): SendOutcome {
         fun changed() {
             onChanged()
             notifyChanged()
         }
-        val localId = "local-${++localSendSeq}"
-        val optimistic = Message(
-            role = "user",
-            text = localText,
-            state = MessageState.Sending,
-            localId = localId,
-        )
+        val seq = ++sendSeqCounter
+        val followUp = sending > 0 || pendingElsewhere
+        val localId = optimisticId(seq)
         val baseline = messages.orEmpty().filterNot {
             it.state == MessageState.Failed || it.state == MessageState.Sending
         }
-        // Drop stale failed/sending bubbles from previous sends. Keep accepted Queued
-        // orphans: the bridge has them and history reconciliation will replace them once
-        // their id appears in the loaded history.
-        messages = baseline + optimistic
-        var acceptedByBridge = false
-        waiting = true
-        partialAnswer = ""
-        activity = null
+        activeSends += ActiveSend(seq, sentText.trim(), followUp, audio)
+        sending++
+        val optimisticText = if (audio) "Voice message" else sentText.trim()
+        if (optimisticText.isNotEmpty()) {
+            messages = messages.orEmpty()
+                .filterNot { it.state == MessageState.Failed }
+                .filterNot { it.localId == localId } +
+                Message(
+                    role = "user",
+                    text = optimisticText,
+                    state = MessageState.Sending,
+                    localId = localId,
+                )
+        }
+        if (sending == 1) {
+            partialAnswer = ""
+            partialOwnerSeq = null
+            activity = null
+            activityOwnerSeq = null
+        }
         error = null
         changed()
-        val result = coroutineScope {
-            val updates = Channel<SendUpdate>(Channel.UNLIMITED)
-            val reply = async(ioDispatcher) {
-                runCatching {
-                    request(
-                        { partial -> updates.trySend(SendUpdate.Partial(partial)) },
-                        { activity -> updates.trySend(SendUpdate.Activity(activity)) },
-                        { user -> updates.trySend(SendUpdate.Accepted(user)) },
-                    )
-                }.also { updates.close() }
-            }
-            for (update in updates) {
-                when (update) {
-                    is SendUpdate.Partial -> if (update.text != partialAnswer) {
-                        partialAnswer = update.text
-                        changed()
+        var acceptedByBridge = false
+        var completed = false
+        try {
+            var result: Result<Reply>? = null
+            var conflicts = 0
+            while (true) {
+                if (sending == 1) {
+                    partialAnswer = ""
+                    partialOwnerSeq = null
+                    activity = null
+                    activityOwnerSeq = null
+                }
+                val attempt = coroutineScope {
+                    val updates = Channel<SendUpdate>(Channel.UNLIMITED)
+                    val reply = async(ioDispatcher) {
+                        runCatching {
+                            request(
+                                { partial -> updates.trySend(SendUpdate.Partial(partial)) },
+                                { activity -> updates.trySend(SendUpdate.Activity(activity)) },
+                                { user -> updates.trySend(SendUpdate.Accepted(user)) },
+                            )
+                        }.also { updates.close() }
                     }
-                    is SendUpdate.Activity -> if (update.activity != activity) {
-                        activity = update.activity
-                        changed()
-                    }
-                    is SendUpdate.Accepted -> {
-                        acceptedByBridge = true
-                        val accepted = update.user
-                        val current = messages.orEmpty()
-                        val updated = current.map { message ->
-                            if (message.localId == localId) {
-                                message.copy(
-                                    text = accepted.text.ifBlank { message.text },
-                                    id = accepted.id,
-                                    time = accepted.time,
-                                    page = accepted.page ?: message.page,
-                                    state = MessageState.Queued,
-                                )
-                            } else {
-                                message
+                    for (update in updates) {
+                        when (update) {
+                            is SendUpdate.Partial -> {
+                                // A later send owns the shared preview; a late chunk from
+                                // an earlier poll must not overwrite or clear it.
+                                val ownedByLater = partialOwnerSeq?.let { it > seq } == true
+                                if (!ownedByLater) {
+                                    val visible = update.text != partialAnswer
+                                    partialAnswer = update.text
+                                    partialOwnerSeq = seq
+                                    if (visible) changed()
+                                }
+                            }
+                            is SendUpdate.Activity -> {
+                                val ownedByLater = activityOwnerSeq?.let { it > seq } == true
+                                if (!ownedByLater) {
+                                    val visible = update.activity != activity
+                                    activity = update.activity
+                                    activityOwnerSeq = if (update.activity == null) null else seq
+                                    if (visible) changed()
+                                }
+                            }
+                            is SendUpdate.Accepted -> {
+                                acceptedByBridge = true
+                                val accepted = update.user
+                                val current = messages.orEmpty()
+                                val updated = current.map { message ->
+                                    if (message.localId == localId) {
+                                        message.copy(
+                                            text = accepted.text.ifBlank { message.text },
+                                            id = accepted.id,
+                                            time = accepted.time,
+                                            page = accepted.page ?: message.page,
+                                            state = MessageState.Queued,
+                                        )
+                                    } else {
+                                        message
+                                    }
+                                }
+                                if (updated != current) {
+                                    messages = updated
+                                    changed()
+                                }
                             }
                         }
-                        if (updated != current) {
-                            messages = updated
-                            changed()
+                    }
+                    reply.await()
+                }
+                result = attempt
+                val failure = attempt.exceptionOrNull()
+                if (failure == null || !failure.isTurnConflict() || conflicts >= SEND_CONFLICT_RETRIES) break
+                conflicts++
+                delay(SEND_CONFLICT_RETRY_MS)
+            }
+            val finalResult = result!!
+            val replyInboxId = finalResult.getOrNull()?.inboxId
+            val cancelled = if (finalResult.isSuccess && replyInboxId != null) {
+                // The bridge returns the steered prompt's inbox id, so decide by id and
+                // ignore any ambiguous text fallback that was recorded at cancel time.
+                cancelledSendSeqs.remove(seq)
+                cancelledInboxIds.remove(replyInboxId)
+            } else {
+                consumeCancelledPending(seq)
+            }
+            if (cancelled) {
+                removeOptimistic(localId)
+                if (sending == 1) {
+                    partialAnswer = ""
+                    partialOwnerSeq = null
+                } else {
+                    clearPartialIfOwnedBy(seq)
+                }
+                clearActivityIfOwnedBy(seq)
+                // A cancelled follow-up to a turn running elsewhere keeps that remote turn
+                // pending, so the screen keeps polling and reloads its finished history.
+                if (!pendingElsewhere) applyPending(null)
+                val appended = completeSend(seq, SendCompletion(emptyList(), false)).appended
+                completed = true
+                if (appended && cache != null) {
+                    withContext(ioDispatcher) { saveCache() }
+                }
+                if (!unreachable) refreshInbox()
+                return SendOutcome(handled = true)
+            }
+            val completion = if (finalResult.isSuccess) {
+                val reply = finalResult.getOrThrow()
+                // Clear only this send's preview/activity; another send polling the next
+                // turn keeps its current stream.
+                clearPartialIfOwnedBy(seq)
+                clearActivityIfOwnedBy(seq)
+                applyPending(null)
+                val answer = Message(
+                    role = "assistant",
+                    text = reply.answer,
+                    time = reply.time,
+                    page = reply.page,
+                    state = MessageState.Delivered,
+                )
+                SendCompletion(
+                    listOf(
+                        reply.user.copy(provisional = true, state = MessageState.Delivered),
+                        answer,
+                    ),
+                    successful = true,
+                    answer = answer,
+                    baseline = baseline,
+                )
+            } else {
+                val failure = finalResult.exceptionOrNull()!!
+                if (sending == 1) {
+                    partialAnswer = ""
+                    partialOwnerSeq = null
+                } else {
+                    clearPartialIfOwnedBy(seq)
+                }
+                clearActivityIfOwnedBy(seq)
+                val conflict = failure.isTurnConflict()
+                // A 409 means the prompt was not accepted this moment; keep remote activity
+                // visible and let the caller restore the text without an error row.
+                applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
+                if (!conflict) {
+                    error = failure.message ?: FALLBACK_ERROR
+                    unreachable = failure.isBridgeUnreachable()
+                }
+                if (!acceptedByBridge) {
+                    // The bridge never accepted this send: keep the bubble as failed so the
+                    // reload drops it and the screen restores the text in the composer.
+                    messages = messages.orEmpty().map { message ->
+                        if (message.localId == localId) {
+                            message.copy(state = MessageState.Failed)
+                        } else {
+                            message
                         }
                     }
                 }
+                SendCompletion(emptyList(), false, baseline = baseline)
             }
-            reply.await()
-        }
-        if (result.isSuccess) {
-            val reply = result.getOrThrow()
-            partialAnswer = ""
-            applyPending(null)
-            // Replace this send's bubble with the stored turn. A copy already loaded by a
-            // concurrent history refresh stays in place so confirmed history is not reordered.
-            // Keep other Queued orphans so history reconciliation can replace them.
-            val confirmed = messages.orEmpty().filterNot {
-                it.localId == localId || it.state == MessageState.Failed || it.state == MessageState.Sending
+            val appendedSend = completeSend(seq, completion)
+            completed = true
+            if (appendedSend.appended && cache != null) {
+                // Keep the old hash: the next open fetches the new tail and merges it,
+                // including other channels' messages sent around this turn. No hash
+                // round trip on the answer/notification path.
+                withContext(ioDispatcher) { saveCache() }
             }
-            messages = appendSent(
-                confirmed,
-                listOf(
-                    reply.user.copy(state = MessageState.Delivered),
-                    Message(
-                        role = "assistant",
-                        text = reply.answer,
-                        time = reply.time,
-                        page = reply.page,
-                        state = MessageState.Delivered,
-                    ),
-                ),
-                baseline,
+            if (!unreachable) refreshInbox()
+            return SendOutcome(
+                handled = finalResult.isSuccess || acceptedByBridge,
+                answer = appendedSend.answer,
             )
-            unreachable = false
-        } else {
-            val failure = result.exceptionOrNull()!!
-            partialAnswer = ""
-            // A 409 means a turn still runs elsewhere; keep its activity visible.
-            applyPending(if (failure is BridgeResponseException) pendingTurnOrNull() else null)
-            if (acceptedByBridge) {
-                // The bridge accepted the message; polling the answer failed after that.
-                // Keep the bubble queued and the error, but do not restore the composer.
-                error = failure.message ?: FALLBACK_ERROR
-                unreachable = failure.isBridgeUnreachable()
-            } else {
-                messages = messages.orEmpty().map { message ->
-                    if (message.localId == localId) {
-                        message.copy(state = MessageState.Failed)
-                    } else {
-                        message
+        } finally {
+            if (!completed) {
+                removeOptimistic(localId)
+                clearPartialIfOwnedBy(seq)
+                clearActivityIfOwnedBy(seq)
+                val appended = completeSend(seq, SendCompletion(emptyList(), false)).appended
+                if (appended && cache != null) {
+                    withContext(NonCancellable) {
+                        withContext(ioDispatcher) { saveCache() }
                     }
                 }
-                error = failure.message ?: FALLBACK_ERROR
-                unreachable = failure.isBridgeUnreachable()
             }
-            waiting = false
+            cancelledSendSeqs.remove(seq)
+            sending--
+            if (sending == 0) {
+                partialAnswer = ""
+                partialOwnerSeq = null
+                // A failed send re-applies the remote turn's activity; keep it visible.
+                if (!pendingElsewhere) {
+                    activity = null
+                    activityOwnerSeq = null
+                }
+                cancelledInboxIds.clear()
+            }
             changed()
-            return acceptedByBridge
         }
-        waiting = false
-        changed()
-        if (cache != null) {
-            // Keep the old hash: the next open fetches the new tail and merges it,
-            // including other channels' messages sent around this turn. No hash
-            // round trip on the answer/notification path.
-            withContext(ioDispatcher) { saveCache() }
-        }
-        return true
     }
 
+    private fun removeOptimistic(localId: String) {
+        val current = messages.orEmpty()
+        val updated = current.filterNot { it.localId == localId }
+        if (updated != current) messages = updated
+    }
 
     private fun isOptimistic(message: Message): Boolean =
         message.state != null && message.state != MessageState.Delivered
@@ -454,39 +706,121 @@ class ChatState(
         val optimistic = current.filter(::isOptimistic)
         if (optimistic.isEmpty()) return emptyList()
         val confirmedLastTime = confirmed.maxOfOrNull { it.time } ?: 0L
-        return optimistic.filter { message ->
-            val matchedByIdentity = incoming.any { sameMessage(message, it) }
-            // A sending bubble has no accepted id/time yet. While one send is in flight
-            // (send/sendAudio refuse concurrent sends) the first newer user message in
-            // history is that send, even when the stored text differs (e.g. voice).
-            // The bridge may reuse timestamps, so accept >= last confirmed time, but
-            // only for a message that is not already in the confirmed list.
-            val matchedSending = message.state == MessageState.Sending &&
-                incoming.any { candidate ->
-                    candidate.role == message.role &&
-                        candidate.time >= confirmedLastTime &&
-                        !confirmed.any { sameMessage(it, candidate) }
-                }
-            if (matchedByIdentity || matchedSending) {
-                false
-            } else {
+        val keep = MutableList(optimistic.size) { true }
+        val pool = incoming.toMutableList()
+        // Identity match (id, provisional, role/time): history is authoritative.
+        for ((index, message) in optimistic.withIndex()) {
+            if (message.state == MessageState.Failed) {
                 // A failed send never reached the bridge and disappears on reload.
-                message.state != MessageState.Failed
+                keep[index] = false
+                continue
+            }
+            val match = pool.indexOfFirst { sameMessage(message, it) }
+            if (match >= 0) {
+                pool.removeAt(match)
+                keep[index] = false
             }
         }
+        val available = pool.filter { candidate ->
+            candidate.role == "user" &&
+                candidate.time >= confirmedLastTime &&
+                confirmed.none { sameMessage(it, candidate) }
+        }.toMutableList()
+        // A sending bubble has no accepted id/time yet. Match it by text first, then
+        // the remaining newer user candidates one by one (a voice message stores the
+        // transcript instead of the optimistic "Voice message" text).
+        for ((index, message) in optimistic.withIndex()) {
+            if (!keep[index] || message.state != MessageState.Sending) continue
+            val match = available.indexOfFirst {
+                it.role == message.role && it.text.trim() == message.text.trim()
+            }
+            if (match >= 0) {
+                available.removeAt(match)
+                keep[index] = false
+            }
+        }
+        for ((index, message) in optimistic.withIndex()) {
+            if (!keep[index] || message.state != MessageState.Sending) continue
+            if (available.isNotEmpty()) {
+                available.removeAt(0)
+                keep[index] = false
+            }
+        }
+        return optimistic.filterIndexed { index, _ -> keep[index] }
     }
 
     /**
-     * Merges a confirmed turn, replacing the matching copy in place so history order
-     * stays stable. A copy is matched by bridge id when the reply carries one, otherwise
-     * only a copy that arrived after [baseline] (a concurrent history refresh) may be
+     * Appends completed sends in local send order, so a burst shares the turn in the
+     * order the user sent it no matter which HTTP poll finishes first. Reports the
+     * assistant answer only when [seq]'s own completion was appended now.
+     */
+    private fun completeSend(seq: Long, completion: SendCompletion): AppendedSend {
+        activeSends.removeAll { it.seq == seq }
+        sendCompletions[seq] = completion
+        var appended = false
+        var answer: Message? = null
+        while (true) {
+            val nextActive = activeSends.minOfOrNull { it.seq }
+            val nextDone = sendCompletions.keys.minOrNull() ?: break
+            if (nextActive != null && nextActive < nextDone) break
+            val done = sendCompletions.remove(nextDone) ?: break
+            if (done.successful) unreachable = false
+            if (done.messages.isNotEmpty()) {
+                messages = applyCompletion(nextDone, done.messages, done.baseline)
+                appended = true
+            }
+            if (nextDone == seq) answer = done.answer
+        }
+        return AppendedSend(appended, answer)
+    }
+
+    /**
+     * Replaces this send's optimistic bubble in place (history order stays stable), then
+     * appends the rest (the assistant answer) matching by id, an exact copy, or a
+     * continuation. A copy from the pre-send [baseline] is never replaced, so repeated
+     * identical turns with a reused timestamp append as separate turns.
+     */
+    private fun applyCompletion(
+        seq: Long,
+        sent: List<Message>,
+        baseline: List<Message>,
+    ): List<Message> {
+        val local = optimisticId(seq)
+        var result = messages.orEmpty()
+        var rest = sent
+        val index = result.indexOfFirst { it.localId == local }
+        if (index >= 0 && sent.isNotEmpty()) {
+            val incoming = sent.first()
+            val bubble = result[index]
+            result = result.toMutableList().also { list ->
+                list[index] = incoming.copy(
+                    text = incoming.text.ifBlank { bubble.text },
+                    id = incoming.id ?: bubble.id,
+                    time = if (incoming.time != 0L) incoming.time else bubble.time,
+                    page = incoming.page ?: bubble.page,
+                    localId = null,
+                )
+            }
+            rest = sent.drop(1)
+        }
+        return appendSent(result, rest, baseline)
+    }
+
+    private fun Throwable?.isTurnConflict(): Boolean =
+        this is BridgeResponseException && status == 409
+
+    /**
+     * Appends sent messages, keeping exact repeats only once: several sends can
+     * return the same combined turn, while distinct turns may reuse a timestamp.
+     * A copy is matched by bridge id when the reply carries one, otherwise only a
+     * copy that arrived after [baseline] (a concurrent history refresh) may be
      * replaced; an older identical turn with a reused timestamp is kept and the new
      * turn is appended.
      */
     private fun appendSent(
         known: List<Message>,
         sent: List<Message>,
-        baseline: List<Message>,
+        baseline: List<Message> = emptyList(),
     ): List<Message> {
         val result = known.toMutableList()
         for (message in sent) {
@@ -513,6 +847,7 @@ class ChatState(
 
     private fun saveCache() {
         val store = cache ?: return
+        // Optimistic copies are not stored; the next load reconciles from history.
         val current = messages?.filterNot(::isOptimistic) ?: return
         runCatching {
             store.save(

@@ -104,6 +104,8 @@ data class Message(
     val id: String? = null,
     val state: MessageState? = null,
     val localId: String? = null,
+    /** A sent user message carries the prompt response time until history reconciles it. */
+    val provisional: Boolean = false,
 )
 
 data class Reply(
@@ -112,11 +114,20 @@ data class Reply(
     val time: Long = 0,
     val page: String? = null,
     val accepted: Boolean? = null,
+    /** The steered prompt's opencode user message id, which is its inbox item id. */
+    val inboxId: String? = null,
 )
 
 /** A turn the bridge still runs for a session, outside a local send. */
 data class PendingTurn(
     val activity: ToolActivity? = null,
+)
+
+/** One prompt opencode still holds in a session's inbox, not yet delivered. */
+data class PendingMessage(
+    val id: String,
+    val text: String,
+    val delivery: String = "steer",
 )
 
 /** One older-history page from `GET /sessions/<id>/history?before=<cursor>`. */

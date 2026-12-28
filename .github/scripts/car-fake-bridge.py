@@ -27,8 +27,85 @@ def _load_fixture(name: str) -> dict:
 
 FIXTURES = {name: _load_fixture(name) for name in FIXTURE_FILES}
 MODELS = FIXTURES["models.json"]
-SESSIONS = FIXTURES["session-with-pages.json"]["sessions"]
 REPLY = FIXTURES["reply.json"]
+
+# Eight sessions for the car E2E (#168): more than one host page, with a server-only
+# session (ses_car_8) that the Add Existing picker finds and adds to the local list.
+SESSIONS = [
+    {
+        "id": "ses_car_1",
+        "title": "Road trip notes",
+        "kind": "general",
+        "updated": 1_700_000_700_000,
+        "messages": [
+            {"role": "user", "text": "Pack the charger", "time": 1_700_000_700_000},
+            {"role": "assistant", "text": "Charger is on the list.", "time": 1_700_000_701_000},
+        ],
+    },
+    {
+        "id": "ses_car_2",
+        "title": "Build status",
+        "kind": "work",
+        "updated": 1_700_000_600_000,
+        "messages": [
+            {"role": "assistant", "text": "Pipeline is green.", "time": 1_700_000_601_000},
+        ],
+    },
+    {
+        "id": "ses_car_3",
+        "title": "Decide the route",
+        "kind": "decision",
+        "updated": 1_700_000_500_000,
+        "messages": [
+            {"role": "assistant", "text": "Which route should we take?", "time": 1_700_000_501_000},
+        ],
+    },
+    {
+        "id": "ses_car_4",
+        "title": "Garden plan",
+        "kind": "general",
+        "updated": 1_700_000_400_000,
+        "messages": [
+            {"role": "assistant", "text": "Beans and tomatoes first.", "time": 1_700_000_401_000},
+        ],
+    },
+    {
+        "id": "ses_car_5",
+        "title": "Nightly run",
+        "kind": "work",
+        "updated": 1_700_000_300_000,
+        "messages": [
+            {"role": "assistant", "text": "All tests pass.", "time": 1_700_000_301_000},
+        ],
+    },
+    {
+        "id": "ses_car_6",
+        "title": "Invoice review",
+        "kind": "general",
+        "updated": 1_700_000_200_000,
+        "messages": [
+            {"role": "assistant", "text": "The totals match.", "time": 1_700_000_201_000},
+        ],
+    },
+    {
+        "id": "ses_car_7",
+        "title": "Letter drafts",
+        "kind": "general",
+        "updated": 1_700_000_100_000,
+        "messages": [
+            {"role": "assistant", "text": "Draft is ready.", "time": 1_700_000_101_000},
+        ],
+    },
+    {
+        "id": "ses_car_8",
+        "title": "Tire check",
+        "kind": "work",
+        "updated": 1_700_000_050_000,
+        "messages": [
+            {"role": "assistant", "text": "Pressure looks fine.", "time": 1_700_000_051_000},
+        ],
+    },
+]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -66,9 +143,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, MODELS)
             return
         if parsed.path == "/sessions":
+            limit = int((query.get("limit") or [str(len(SESSIONS))])[0])
             history_limit = int((query.get("history") or ["0"])[0])
             sessions = []
-            for session in SESSIONS:
+            for session in SESSIONS[: max(limit, 0)]:
                 item = dict(session)
                 if history_limit > 0:
                     item["messages"] = session.get("messages", [])[-history_limit:]
@@ -120,6 +198,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, reply)
             return
         self._send(404, {"error": "Not found"})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._record("DELETE", self.path)
+        self._send(405, {"error": "Deletes are not allowed"})
 
 
 def main() -> int:

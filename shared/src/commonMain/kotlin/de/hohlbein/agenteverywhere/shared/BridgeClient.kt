@@ -93,6 +93,12 @@ interface ChatHistoryApi {
 
     /** The turn still pending for this session, or null when no turn runs. */
     fun pendingTurn(sessionId: String): PendingTurn?
+
+    /** Prompts opencode still holds in the session inbox, oldest first. */
+    fun inbox(sessionId: String): List<PendingMessage> = emptyList()
+
+    /** Cancels one undelivered inbox prompt; true when it is gone. */
+    fun cancelInbox(sessionId: String, itemId: String): Boolean = false
 }
 
 interface ChatApi : ChatHistoryApi, SayApi, AudioSayApi

@@ -154,8 +154,17 @@ Existing routes:
   and tool parts never enter it. Done and failed turns clear `partial`, and the done/failed
   response shapes stay unchanged. Failed, timed-out or
   interrupted turns return 502 with an `error` text. A second `say` while a turn is
-  pending or running in the same session returns 409 with `{"accepted": false, "error":
-  "a turn is already running in this session"}`. The answer is anchored on the returned
+  pending is forwarded to opencode, which steers or queues it into the running turn
+  (`delivery: "steer"` by default); the bridge keeps its one turn and answers 202 with
+  that turn plus `user_id` (the opencode user message id, which is also the inbox item
+  id), so every client polls the same run to its end and can match a cancelled inbox
+  row to the in-flight send. Only a prompt that waits
+  more than `TURN_LOCK_WAIT` (10 s) for the turn lock gets 409 with `{"accepted": false,
+  "error": "a turn is already running in this session"}`. A replaced turn stays readable
+  for its pollers: `set_turn` archives the previous turn under
+  `turns/archive/<session>/<turn id>.json` and `GET .../turn?turn=<id>` serves it for
+  `TURN_ARCHIVE_TTL` (1 h) after a newer turn took over, so a send accepted with 202 is
+  not lost to a 404 when another prompt starts meanwhile. The answer is anchored on the returned
   user message `id` (falling back to the start time, never the whole history). Client
   disconnects during a response are swallowed (`BrokenPipeError`, `ConnectionResetError`),
   and the server `handle_error` ignores them instead of printing a traceback.
@@ -172,9 +181,13 @@ Existing routes:
   (`audio/wav`) or multipart, capped at `AUDIO_MAX_BYTES` (16 MB). The bridge wraps and
   splits the PCM into 60 s chunks, transcribes each chunk (OpenCode Go, 120 s timeout
   per chunk) and then runs the joined transcript through the same turn pipeline as
-  `/say`; the response shape is identical (200 answer or 202 pending turn polled via
-  `/sessions/<id>/turn`). Query parameters are ignored. Errors: 400 empty/invalid body
-  or unsupported type, 413 oversize, 409 turn lock, 502/503/504 transcription failures.
+  `/say`; while a turn is pending it steers into that turn, and the response shape is
+  identical (200 answer or 202 pending turn polled via
+  `/sessions/<id>/turn`). Transcription runs before the turn lock is taken, so only the
+  prompt/start step is serialized with `/say`; an already busy turn lock is still
+  rejected with 409 before transcribing. Query parameters are ignored. Errors: 400
+  empty/invalid body or unsupported type, 413 oversize, 409 turn lock, 502/503/504
+  transcription failures.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time","id"?}]}`; each turn
   carries the opencode message `id` of its user message or the first assistant step when
@@ -232,11 +245,22 @@ Existing routes:
 
 - User text returned by `say` and `history` has the internal `[context card ...]` prefix
   stripped; opencode still stores the card in front of the prompt.
-- `say` turns are serialized per session with a non-blocking lock: a second `POST
-  /sessions/<id>/say` or a new `POST /sessions/<id>/decision` answer while a turn runs
-  returns 409 `{"accepted": false, "error": ...}`; every prompt send on a session shares
-  the same turn lock. The answer is anchored on the prompt response's user message id
-  (falling back to the start time, never the whole history).
+- `say` and audio prompts share a per-session turn lock held while a prompt starts: a
+  second `POST /sessions/<id>/say` or `/audio` waits for it (up to 10 s) and is then
+  forwarded into opencode's inbox (opencode decides steer or queue) instead of 409, and a new
+  `POST /sessions/<id>/decision` answer while a turn runs still returns 409
+  `{"accepted": false, "error": ...}`. Every prompt
+  send on a session shares the same turn lock. The answer is anchored on the prompt
+  response's user message id (falling back to the start time, never the whole history).
+- `GET /sessions/<id>/inbox` mirrors opencode's undelivered prompts as
+  `{"items": [{"id", "text", "delivery"}]}` (from `/api/session/<id>/inbox`); only
+  user entries with text are listed (synthetic, compaction and move entries are
+  skipped) and the internal `[context card ...]` prefix is stripped from the text.
+  Successful responses are cached per session for `INBOX_CACHE_TTL` (2 s) and
+  invalidated on prompt send, cancel, turn finish and delete, so polling clients
+  and a finishing burst share one opencode call. `DELETE /sessions/<id>/inbox/<item>`
+  cancels one, invalidates the cache and returns `{"cancelled": true}`. Both pass
+  opencode's status through on failure.
 - Card writes and channel meta writes are atomic (temp file + `os.replace`); card read,
   decision prompt and card write hold a per-session card lock so concurrent answers to one card
   are not lost, and a decision prompt also takes the session turn lock. `POST
@@ -343,7 +367,8 @@ dir and imports the module once. Module-level names such as `get_pages` or
   model `opencode-go/mimo-v2.6-flash` (`AUDIO_MODEL`), an `input_audio` part
   (`format: wav`), the German transcription instruction and the Go-required
   `x-opencode-session` header. The joined transcript runs through the same turn pipeline
-  as `/say` (`Bridge._say_locked`), so the response and turn polling are identical. The key comes
+  as `/say` (`Bridge._say_locked` for a new turn, `Bridge._deliver_prompt` to steer
+  into a pending one), so the response and turn polling are identical. The key comes
   from `OPENCODE_GO_API_KEY` or the opencode SQLite credential `opencode-go`
   (`~/.local/share/opencode/opencode.db`); the service unit reads
   `/etc/agent-everywhere.env` optionally (`EnvironmentFile=-`). Audio is never written to

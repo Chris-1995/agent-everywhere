@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import org.json.JSONObject
 
 private const val TURN_POLL_MS = 1_000L
 private const val TURN_POLL_RETRIES = 10
@@ -96,6 +97,27 @@ class HttpBridgeClient(
         return BridgeProtocolCodec.decodePendingTurn(parseObject(raw))
     }
 
+    override fun inbox(sessionId: String): List<PendingMessage> {
+        val raw = requestOrNull("GET", "/sessions/$sessionId/inbox") ?: return emptyList()
+        val response = parseObject(raw) as JSONObject
+        val array = response.optJSONArray("items") ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val id = item.optString("id").trim()
+            if (id.isEmpty()) return@mapNotNull null
+            PendingMessage(
+                id = id,
+                text = item.optString("text"),
+                delivery = item.optString("delivery").ifBlank { "steer" },
+            )
+        }
+    }
+
+    override fun cancelInbox(sessionId: String, itemId: String): Boolean =
+        requestOrNull(
+            "DELETE",
+            "/sessions/$sessionId/inbox/" + URLEncoder.encode(itemId, "UTF-8"),
+        ) != null
 
 
     override fun say(
@@ -166,8 +188,17 @@ class HttpBridgeClient(
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
     ): Reply {
+        val responseObj = response as JSONObject
+        // A steered prompt shares the running turn's final answer but must keep its own
+        // user text, not the turn's first prompt, and its inbox item id.
+        val sentUser = responseObj.optJSONObject("user")
+        val sentInboxId = if (responseObj.isNull("user_id")) {
+            null
+        } else {
+            responseObj.optString("user_id").ifBlank { null }
+        }
         if (!BridgeProtocolCodec.isPending(response)) {
-            return BridgeProtocolCodec.decodeReply(response, fallbackText)
+            return BridgeProtocolCodec.decodeReply(response, fallbackText, sentUser, sentInboxId)
         }
         val turn = BridgeProtocolCodec.decodeTurnId(response)
         val path = if (turn.isEmpty()) {
@@ -204,7 +235,7 @@ class HttpBridgeClient(
                 }
             })
             if (!BridgeProtocolCodec.isPending(polled)) {
-                return BridgeProtocolCodec.decodeReply(polled, fallbackText)
+                return BridgeProtocolCodec.decodeReply(polled, fallbackText, sentUser, sentInboxId)
             }
             update(polled)
         }

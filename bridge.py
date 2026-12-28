@@ -76,8 +76,15 @@ HISTORY_HASH_LOOKBACK = 100
 HISTORY_HASH_FETCH = min(HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK, OPENCODE_MESSAGE_LIMIT_MAX)
 
 TURN_GRACE = 1.0
+# How long a replaced turn stays readable for clients still polling it.
+TURN_ARCHIVE_TTL = 3600
+# How long a second prompt waits for the prompt call of the first to finish.
+TURN_LOCK_WAIT = 10.0
 WAIT_RETRY = 1.0
 PARTIAL_POLL = 0.5
+# Inbox polling runs while a turn waits and each opencode call costs 0.4 to 0.5 s;
+# a short cache keeps a burst of clients on one call.
+INBOX_CACHE_TTL = 2.0
 # The opencode model catalog changes rarely; a short cache keeps repeated
 # /models and model-switch validation calls off the 0.5 s subprocess path.
 MODEL_CACHE_TTL = 60
@@ -2057,6 +2064,8 @@ class Bridge:
         self._LOCKS_GUARD = threading.Lock()
         self._SESSION_LOCKS: dict = {}
         self._TURN_LOCK = threading.Lock()
+        self._INBOX_CACHE: dict[str, tuple[float, int, dict]] = {}
+        self._INBOX_CACHE_LOCK = threading.Lock()
         self._ACTIVE_LOCK = threading.Lock()
         self._ACTIVE_TURNS: set = set()
         self._SESSION_SNAPSHOT: tuple[float, list[dict]] | None = None
@@ -2119,7 +2128,7 @@ class Bridge:
         return 202, body
 
     def turn(self, sid: str, wanted: str | None) -> tuple[int, dict]:
-        turn = self.get_turn(sid)
+        turn = self.get_turn(sid, wanted)
         if turn is None or (wanted and turn.get("id") != wanted):
             return 404, {"error": "no turn for session"}
         if turn.get("state") == "pending":
@@ -2160,34 +2169,9 @@ class Bridge:
             return 200, {"id": new}
         return status, response
 
-    def _begin_turn(self, sid: str):
-        """Take the session turn lock, or return (None, (status, body))."""
-        turn_lock = self._session_lock(sid, "turn")
-        if not turn_lock.acquire(blocking=False):
-            return None, (409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
-        pending = self.get_turn(sid)
-        if pending and pending.get("state") == "pending":
-            turn_lock.release()
-            return None, (409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
-        return turn_lock, None
-
-    def _say_locked(self, sid: str, text: str) -> tuple[int, dict]:
-        """Post a sentence as a turn; the caller holds the session turn lock."""
-        page_generation = self._page_generation(sid)
-        card = self.context_card(sid)
-        prompt = f"{card}\n\n{text}" if card else text
-        status, response = self.send_sentence(sid, prompt)
-        if status not in (200, 201):
-            return status, {
-                "accepted": False,
-                "error": _error_text(response, "prompt failed"),
-            }
+    def _user_body_from_response(
+        self, sid: str, response, prompt: str, generation: int,
+    ) -> tuple[dict, str | None]:
         user = response.get("data") if isinstance(response, dict) else None
         if not isinstance(user, dict):
             user = {}
@@ -2196,19 +2180,48 @@ class Bridge:
         user_text = user.get("text")
         if user_text is None:
             user_text = (user.get("payload") or {}).get("text") or prompt
+        body = {"text": strip_context_card(user_text), "time": user_time}
+        if user_id:
+            body["id"] = user_id
+        page = message_page(body["text"])
+        if page:
+            body["page"] = page
+        self.remember_pages(sid, extract_lavish_urls(body["text"]), user_time, generation)
+        return body, user_id
+
+    def _send_steered_turn(
+        self, sid: str, turn: dict, response, prompt: str, generation: int,
+    ) -> tuple[int, dict]:
+        """Accepted into the running turn: answer the sent prompt, not the turn's first."""
+        user_body, user_id = self._user_body_from_response(
+            sid, response, prompt, generation)
+        body = {
+            "accepted": True,
+            "pending": True,
+            "turn": turn.get("id"),
+            "partial": turn.get("partial") or "",
+            "user": user_body,
+        }
+        # opencode's user message id is also the inbox item id; the app matches a
+        # cancelled inbox row to this in-flight send by it.
+        if user_id:
+            body["user_id"] = user_id
+        activity = turn.get("activity")
+        if activity:
+            body["activity"] = activity
+        page = message_page(body["partial"])
+        if page:
+            body["page"] = page
+        return 202, body
+
+    def _start_turn(
+        self, sid: str, response, prompt: str, generation: int,
+    ) -> tuple[int, dict]:
+        """Create and monitor a new turn for an accepted prompt."""
+        user_body, user_id = self._user_body_from_response(
+            sid, response, prompt, generation)
         self._history_cache_invalidate(sid)
         self._write_title_from_history(sid)
-        user_body = {
-            "text": strip_context_card(user_text),
-            "time": user_time,
-        }
-        if user_id:
-            user_body["id"] = user_id
-        user_page = message_page(user_body["text"])
-        if user_page:
-            user_body["page"] = user_page
-        self.remember_pages(sid, extract_lavish_urls(user_body["text"]), user_time,
-                           page_generation)
         turn = {
             "id": uuid.uuid4().hex,
             "state": "pending",
@@ -2218,44 +2231,116 @@ class Bridge:
         }
         self.set_turn(sid, turn)
         done = threading.Event()
-        self.start_turn_monitor(sid, turn, done, page_generation)
+        self.start_turn_monitor(sid, turn, done, generation)
         done.wait(self.TURN_GRACE)
         current = self.get_turn(sid)
         return self.turn_response(
             current if current and current.get("id") == turn["id"] else turn)
 
-    def say(self, sid: str, data: dict) -> tuple[int, dict]:
-        text = (data.get("text") or "").strip()
-        if not text:
-            return 400, {"error": "text missing"}
-        turn_lock, error = self._begin_turn(sid)
-        if error is not None:
-            return error
+    def _say_locked(self, sid: str, text: str) -> tuple[int, dict]:
+        """Post a sentence as a turn; the caller holds the session turn lock."""
+        generation = self._page_generation(sid)
+        card = self.context_card(sid)
+        prompt = f"{card}\n\n{text}" if card else text
+        status, response = self.send_sentence(sid, prompt)
+        if status not in (200, 201):
+            return status, {
+                "accepted": False,
+                "error": _error_text(response, "prompt failed"),
+            }
+        self._inbox_cache_invalidate(sid)
+        return self._start_turn(sid, response, prompt, generation)
+
+    def _deliver_prompt(self, sid: str, text: str) -> tuple[int, dict]:
+        """Post a prompt; a running turn steers instead of blocking the composer."""
+        generation = self._page_generation(sid)
+        card = self.context_card(sid)
+        prompt = f"{card}\n\n{text}" if card else text
+        turn_lock = self._session_lock(sid, "turn")
+        if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
+            return 409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            }
+        running = self.get_turn(sid)
+        running_pending = running if (running and running.get("state") == "pending") else None
+        if running_pending:
+            # Steer into the running turn without holding the lock across the
+            # opencode call, so several prompts can be in flight at once.
+            turn_lock.release()
+            status, response = self.send_sentence(sid, prompt)
+            if status not in (200, 201):
+                return status, {
+                    "accepted": False,
+                    "error": _error_text(response, "prompt failed"),
+                }
+            self._inbox_cache_invalidate(sid)
+            current = self.get_turn(sid)
+            if current and current.get("id") == running_pending["id"] \
+                    and current.get("state") == "pending":
+                self._history_cache_invalidate(sid)
+                return self._send_steered_turn(
+                    sid, current, response, prompt, generation)
+            # Turn ended while the prompt was in flight: create a turn for it.
+            if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
+                current = self.get_turn(sid)
+                if current and current.get("state") == "pending":
+                    self._history_cache_invalidate(sid)
+                    return self._send_steered_turn(
+                        sid, current, response, prompt, generation)
+                # Prompt already accepted by opencode: never 409 the client, that
+                # would make it retry and submit the same prompt again.
+                turn_lock.acquire()
+            try:
+                current = self.get_turn(sid)
+                if current and current.get("state") == "pending":
+                    self._history_cache_invalidate(sid)
+                    return self._send_steered_turn(
+                        sid, current, response, prompt, generation)
+                return self._start_turn(sid, response, prompt, generation)
+            finally:
+                turn_lock.release()
+        # No pending turn: hold lock across send+create to avoid double-create.
         try:
             return self._say_locked(sid, text)
         finally:
             turn_lock.release()
 
+    def say(self, sid: str, data: dict) -> tuple[int, dict]:
+        text = (data.get("text") or "").strip()
+        if not text:
+            return 400, {"error": "text missing"}
+        return self._deliver_prompt(sid, text)
+
     def audio(self, sid: str, body: bytes, content_type: str) -> tuple[int, dict]:
-        turn_lock, error = self._begin_turn(sid)
-        if error is not None:
-            return error
-        try:
-            try:
-                pcm = self.audio_pcm(body, content_type)
-            except ValueError as exc:
-                return 400, {"error": str(exc)}
-            if not pcm:
-                return 400, {"error": "audio body is empty"}
-            status, transcript = self.transcribe_pcm(pcm, sid)
-            if status != 200:
-                return status, {
+        running = self.get_turn(sid)
+        pending_turn = bool(running and running.get("state") == "pending")
+        if not pending_turn:
+            # Reject an already busy session at once, but do not hold the turn lock
+            # across transcription: a long voice message must not stall a typed
+            # /say from another device.
+            turn_lock = self._session_lock(sid, "turn")
+            if not turn_lock.acquire(blocking=False):
+                return 409, {
                     "accepted": False,
-                    "error": f"transcription failed: {transcript}",
+                    "error": "a turn is already running in this session",
                 }
-            return self._say_locked(sid, transcript)
-        finally:
             turn_lock.release()
+        try:
+            pcm = self.audio_pcm(body, content_type)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        if not pcm:
+            return 400, {"error": "audio body is empty"}
+        status, transcript = self.transcribe_pcm(pcm, sid)
+        if status != 200:
+            return status, {
+                "accepted": False,
+                "error": f"transcription failed: {transcript}",
+            }
+        # A voice message steers into a running turn like a typed prompt; only the
+        # prompt/start step itself is serialized with /say.
+        return self._deliver_prompt(sid, transcript)
 
     def pages(self, sid: str, data: dict) -> tuple[int, dict]:
         url = data.get("url")
@@ -2343,11 +2428,13 @@ class Bridge:
         status, response = self.delete_session(sid)
         self._history_cache_invalidate(sid)
         self._title_state_forget(sid)
-        for path in (self._meta_path(sid), self._card_path(sid), self._turn_path(sid)):
+        for path in (self._meta_path(sid), self._card_path(sid)):
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
+        self._forget_turns(sid)
+        self._inbox_cache_invalidate(sid)
         self._delete_pages(sid)
         return (200 if status < 400 else status), {"deleted": status < 400}
 
@@ -3319,14 +3406,132 @@ class Bridge:
         self.turns_dir.mkdir(parents=True, exist_ok=True)
         _atomic_write(self._turn_path(sid), json.dumps(turn, ensure_ascii=False, indent=2))
 
-    def get_turn(self, sid: str) -> dict | None:
+    def _turn_archive_dir(self, sid: str) -> Path:
+        return self.turns_dir / "archive" / _safe_sid(sid)
+
+    def _turn_archive_path(self, sid: str, turn_id: str) -> Path:
+        # The turn id comes from the request's query, so keep it a plain file name.
+        return self._turn_archive_dir(sid) / f"{_safe_sid(turn_id)}.json"
+
+    def _archive_turn(self, sid: str, turn: dict) -> None:
+        """Keeps a replaced turn readable for clients still polling it."""
+        turn_id = turn.get("id")
+        if not isinstance(turn_id, str) or not turn_id:
+            return
+        directory = self._turn_archive_dir(sid)
+        try:
+            _atomic_write(self._turn_archive_path(sid, turn_id),
+                          json.dumps(turn, ensure_ascii=False))
+        except OSError:
+            # The archive only helps late pollers; a full disk must not fail the send.
+            return
+        cutoff = time.time() - self.TURN_ARCHIVE_TTL
+        try:
+            for path in directory.iterdir():
+                try:
+                    if path.is_file() and path.stat().st_mtime < cutoff:
+                        path.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def _read_archived_turn(self, sid: str, turn_id: str) -> dict | None:
+        path = self._turn_archive_path(sid, turn_id)
+        if not path.exists():
+            return None
+        try:
+            if path.stat().st_mtime < time.time() - self.TURN_ARCHIVE_TTL:
+                path.unlink(missing_ok=True)
+                return None
+            turn = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(turn, dict) or turn.get("id") != turn_id:
+            return None
+        return turn
+
+    def _forget_turns(self, sid: str) -> None:
+        """Drops the current turn and its archive when a session is deleted."""
+        try:
+            self._turn_path(sid).unlink(missing_ok=True)
+        except OSError:
+            pass
+        directory = self._turn_archive_dir(sid)
+        try:
+            for path in directory.iterdir():
+                path.unlink()
+            directory.rmdir()
+        except OSError:
+            pass
+
+    def get_turn(self, sid: str, turn_id: str | None = None) -> dict | None:
         with self._TURN_LOCK:
-            return self._read_turn(sid)
+            turn = self._read_turn(sid)
+            if turn_id and (turn is None or turn.get("id") != turn_id):
+                turn = self._read_archived_turn(sid, turn_id)
+            return turn
 
     def set_turn(self, sid: str, turn: dict) -> dict:
         with self._TURN_LOCK:
+            previous = self._read_turn(sid)
+            if previous and previous.get("id") != turn.get("id"):
+                self._archive_turn(sid, previous)
             self._write_turn(sid, turn)
         return turn
+
+    def _inbox_cache_invalidate(self, sid: str) -> None:
+        with self._INBOX_CACHE_LOCK:
+            self._INBOX_CACHE.pop(sid, None)
+
+    def inbox(self, sid: str) -> tuple[int, dict]:
+        """Prompts opencode still holds for a session, oldest first.
+
+        These are undelivered inbox items: opencode steers or queues them into the
+        running turn, so they are exactly the messages that are still pending.
+        """
+        with self._session_lock(sid, "inbox"):
+            with self._INBOX_CACHE_LOCK:
+                cached = self._INBOX_CACHE.get(sid)
+                if cached is not None and time.monotonic() - cached[0] < self.INBOX_CACHE_TTL:
+                    return cached[1], cached[2]
+            status, response = self._api("GET", f"/api/session/{sid}/inbox")
+            if status != 200:
+                return status, response if isinstance(response, dict) else {"error": str(response)}
+            raw = response.get("data") if isinstance(response, dict) else response
+            items = []
+            for entry in raw if isinstance(raw, list) else []:
+                if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+                    continue
+                # The inbox is a union: synthetic, compaction and move entries are not
+                # prompts the user typed, so they must not become editable pending rows.
+                kind = entry.get("type")
+                if kind is not None and kind != "user":
+                    continue
+                payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+                # The prompt carries the internal context card; the pending row and its
+                # Edit action show only what the user wrote.
+                text = strip_context_card(payload.get("text") or "")
+                if not text.strip():
+                    continue
+                items.append({
+                    "id": entry["id"],
+                    "text": text,
+                    "delivery": entry.get("delivery") or "steer",
+                })
+            payload = {"items": items}
+            with self._INBOX_CACHE_LOCK:
+                self._INBOX_CACHE[sid] = (time.monotonic(), 200, payload)
+            return 200, payload
+
+    def cancel_inbox(self, sid: str, item: str) -> tuple[int, dict]:
+        """Cancels one undelivered inbox prompt."""
+        with self._session_lock(sid, "inbox"):
+            status, response = self._api("DELETE", f"/api/session/{sid}/inbox/{item}")
+            if status not in (200, 204):
+                return status, response if isinstance(response, dict) else {"error": str(response)}
+            self._inbox_cache_invalidate(sid)
+        return 200, {"cancelled": True}
 
     def _update_turn(self, sid: str, turn_id: str, only_state: str | None = None,
                      **fields) -> bool:
@@ -3339,6 +3544,8 @@ class Bridge:
                 return False
             turn.update(fields)
             self._write_turn(sid, turn)
+            if fields.get("state") in ("done", "failed"):
+                self._inbox_cache_invalidate(sid)
             return True
 
     def _monitor_turn(self, sid: str, turn_id: str, user_time,
@@ -3761,6 +3968,10 @@ class Handler(BaseHTTPRequestHandler):
                 wanted = (query.get("turn") or query.get("id") or [None])[0]
             return self._send(*bridge.turn(parts[1], wanted))
 
+        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "inbox":
+            status, payload = bridge.inbox(parts[1])
+            return self._send(status, payload)
+
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "history" and parts[3] == "hash":
             return self._send(*bridge.history_hash_route(parts[1]))
 
@@ -3853,6 +4064,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
+        if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "inbox":
+            status, payload = self.bridge.cancel_inbox(parts[1], parts[3])
+            return self._send(status, payload)
         if len(parts) == 2 and parts[0] == "sessions":
             return self._send(*self.bridge.delete(parts[1]))
         return self._send(404, {"error": "unknown path"})
