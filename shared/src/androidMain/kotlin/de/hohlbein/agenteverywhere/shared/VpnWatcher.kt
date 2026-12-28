@@ -6,7 +6,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 
 fun isVpnConnected(context: Context): Boolean =
-    isVpnConnected(context.getSystemService(ConnectivityManager::class.java))
+    debugVpnConnected(context)
+        ?: isVpnConnected(context.getSystemService(ConnectivityManager::class.java))
 
 private fun isVpnConnected(manager: ConnectivityManager?): Boolean {
     val network = manager?.activeNetwork ?: return false
@@ -15,7 +16,7 @@ private fun isVpnConnected(manager: ConnectivityManager?): Boolean {
 }
 
 class VpnWatcher(
-    context: Context,
+    private val context: Context,
     private val onChanged: (Boolean) -> Unit,
 ) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -34,7 +35,7 @@ class VpnWatcher(
     }
 
     val connected: Boolean
-        get() = isVpnConnected(connectivity)
+        get() = isVpnConnected(context)
 
     fun start() {
         runCatching { connectivity?.registerDefaultNetworkCallback(callback) }

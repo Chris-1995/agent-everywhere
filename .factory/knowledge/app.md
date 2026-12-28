@@ -165,10 +165,18 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `ALLOW_ALL_HOSTS_VALIDATOR` only when the application is debuggable and otherwise allows
   only `androidx.car.app.R.array.hosts_allowlist_sample`.
 - Session list: `ListTemplate` with `ConversationItem`s for the sessions in the device-local
-  chat list (`filesDir/local-chats.json` via `FileChatListStore`), capped to the host's
-  six-row budget (`SESSION_LIST_MAX_ITEMS = 6`; extra sessions end in a
-  `More sessions — remove one to see the rest` row), preceded by selectable
-  `New session` and `Add Existing` `Row`s. A fresh install starts empty and shows the `New session` and `Add Existing` rows;
+  chat list (`filesDir/local-chats.json` via `FileChatListStore`), preceded by selectable
+  `New session` and `Add Existing` `Row`s. The page size comes from
+  `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` minus the rows above it
+  and the `More sessions` row, bounded to `SESSION_LIST_MAX_ITEMS = 6` (fallback 6 and
+  upper bound: the Android Auto DHU reports 1000, which would otherwise put every local
+  session on one page and skip paging); `sessionListPage` slices up to
+  `SESSION_LIST_MAX_PAGES = 3` pages with
+  `More` advancing to the next page (bound stays inside the host's five template steps
+  per task). When sessions remain past that bound the last page keeps its trailing slot
+  for a `N more sessions — search` row that opens `LocalSessionsScreen`, a voice-friendly
+  `SearchTemplate` over all local sessions, so no stored session is unreachable. A fresh
+  install starts empty and shows the `New session` and `Add Existing` rows;
   nothing is created automatically. Selecting a session pushes `ChatScreen` (or
   `DecisionScreen` for a decision kind). The session list uses shared `SessionsFlow` with
   `createSession(title = "", channel = "car", device = "android-auto", agent =
@@ -217,7 +225,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   loading template while loading or creating, offline status rows, an error row for a
   failed load, a creation-error row, the `New session` row, the `Add Existing` row
   (disabled while offline), then `ConversationItem`s for the sessions that fit in the
-  six-row budget (a `More sessions — remove one to see the rest` row when truncated).
+  six-row budget, a clickable `More sessions` row on earlier pages, and on the last
+  bounded page a clickable `N more sessions — search` row when sessions remain.
   A blank title stays empty (also in the chat header and notifications, no `(untitled)`
   placeholder); previews take up to five non-blank messages, otherwise one `No messages
   yet`. Car App `Header` and `Row` builders reject empty titles, so a blank header omits
@@ -856,7 +865,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `No compose hierarchies found` exception and retry until timeout. On the slow
   software-rendered emulator the new input text can arrive one composition after
   `performTextInput`, so send clicks first call `waitUntilTagEnabled("chat_send")` (an
-  earlier click on the still-disabled node is a silent no-op). Workflow job `emulator-e2e`
+  earlier click on the still-disabled node is a silent no-op). Two more E2E timings:
+  focusing opens the keyboard and the composer moves above it only once the IME inset
+  reaches Compose, so `clickChatSend` waits until the send button sits in the upper 75 %
+  of the root and has held still before tapping (a tap at the old bottom position lands
+  on the keyboard or gesture bar and the message is never sent); and each answer posts a
+  high-importance notification whose heads-up pins for about 5.7 s, whose unpin makes
+  SystemUI hide the IME, so `PhoneE2ETest` cancels all notifications in `setUp` and
+  `tearDown` to keep that out of the next test. Workflow job `emulator-e2e`
   depends on `debug`,
   boots Pixel 6 API 35 on KVM and runs `gradle :app:connectedDebugAndroidTest --no-daemon`;
   it uploads screenshots, XML, reports and logcat as artifact `phone-e2e-results` and both
@@ -915,14 +931,22 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `.github/scripts/android_auto_e2e.py`. The driver uses `uiautomator dump` to enable
   Android Auto developer mode (Version x10), Unknown sources, Start head unit server and
   the notification listener, connects the headless DHU under Xvfb with SDL software
-  rendering (`desktop-head-unit --headless`) through `adb emu redir add tcp:5277:5277`,
+  rendering (`desktop-head-unit --headless`) through `adb forward tcp:5277 tcp:5277`,
   accepts first-connect onboarding on the emulator screen, opens the Android Auto app
   grid, taps Agent Everywhere (pinned Android Auto 18.2, 720p DHU layout) and asserts
   that the car screen requests `GET /sessions?limit=10&history=5` from the fake bridge.
-  It uploads DHU screenshots plus logcat/UI dumps as `car-e2e-results`. Debug
+  It uploads DHU screenshots plus logcat/UI dumps as `car-e2e-results`. Before installing
+  packages the driver disables the Play Store (`pm disable-user --user 0 com.android.vending`,
+  `settings put global auto_update_apps 0`): on the Play image a Play services auto-update
+  a couple of minutes after boot kills the gearhead projection process, after which the
+  DHU TLS handshake never completes (seen in #168 round 4). Debug
   builds read the global setting `ae_debug_bridge_url` (`DebugBridge.kt`,
   `shared/src/androidMain`); the car `SessionsScreen` uses it only when debuggable and
   release keeps `DEFAULT_BRIDGE_URL`. The job points it at `http://127.0.0.1:8765`,
+  sets `ae_debug_vpn_connected=1` so the no-VPN emulator shows connected status and
+  enables Add Existing (`VpnWatcher.connected` and `isVpnConnected` both go through
+  `debugVpnConnected(context)`, which reads `ae_debug_vpn_connected` via the
+  `debugSettingReader` test seam; `VpnWatcherTest` covers connected and offline),
   starts `.github/scripts/car-fake-bridge.py` on the host and uses `adb reverse
   tcp:8765 tcp:8765`. The APKMirror download is third-party and not cached in the repo;
   the Android Auto version is pinned; onboarding terms are accepted only on the
@@ -934,10 +958,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `adb shell settings put` right after boot and an `error: closed` there failed the job
   while the emulator was still alive (`adb emu kill` succeeded); `android_auto_e2e.py`
   `wait_boot` already sets the three animation scales to 0 and tolerates an adb hiccup.
-  Known intermittent failure (2026-12-23): the DHU TLS handshake can fail on every
+  Known intermittent failure (2026-12-23): the DHU TLS handshake could fail on every
   attempt while `GH.DHUService` logs `Network server running on port 5277`; the same
-  commit passed the android-auto workflow 30 minutes earlier and `main` shows the same
-  flake. Re-run before attributing a red `car-e2e` to a change.
+  commit passed the android-auto workflow 30 minutes earlier and `main` showed the same
+  flake. Cause found in #168 round 28: the job used `adb emu redir add
+  tcp:5277:5277`, and QEMU's console redirect occasionally accepted the DHU's TCP
+  connect on the host without ever delivering it to the guest listener, so the DHU sat
+  before the ServerHello until its 45 s timeout on every attempt. The driver now uses
+  `adb forward tcp:5277 tcp:5277` (through adbd to the device's listener, same as the
+  manual DHU steps), removes any leftover console redirect first (`ensure_head_unit_forward`)
+  and re-asserts the forward before each DHU attempt.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB
@@ -1281,6 +1311,76 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionsFlowTest` covers the car list, Add Existing, create and delete path;
   shared `AddExistingTest` covers `unreachable`.
 
+## Car session list paging (#168, 2026-12-26)
+
+- `SessionsScreen` queries `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)`
+  once (`contentLimit`, fallback 6, bounded to `SESSION_LIST_MAX_ITEMS = 6` because the
+  DHU reports 1000), logs `getContentLimit=<host value>` under tag `CarE2E`, and passes
+  `page`/`listLimit` to `buildSessionListTemplate`. Reloading resets the page to 0;
+  `nextPage()` is bounded by
+  `SESSION_LIST_MAX_PAGES = 3` (the official paged-list sample uses 2; the bound stays
+  inside the host's five template steps per task).
+- `sessionListPage(sessions, capacity, page, maxPages)` is pure and tested: earlier pages
+  keep one slot for the clickable `More sessions` row, the last page fills the remaining
+  capacity when everything fits, and pages past the bound clamp to the last page. The
+  bound does not silently drop sessions: when sessions remain past it, every bounded page
+  keeps `pageSize` cards and the last page uses its trailing slot for
+  `sessionListHiddenMoreTitle(hidden)` (e.g. `4 more sessions — search`). That row calls
+  `SessionsScreen.openLocalSessions()` and pushes `LocalSessionsScreen`, a `SearchTemplate`
+  with `buildLocalSessionsTemplate` over all local sessions (title search, clickable
+  `sessionRow`s with title/kind/time/preview, six-row budget, rows select and open in one
+  step). With `capacity = 1` and more than one session the single slot is the search row.
+  Status rows still shrink capacity; the search row makes the truncated sessions reachable
+  instead of the old claim that three pages cover the ten-session fetch offline.
+  `SessionSelection.More` and `SessionSelection.Search` map through the list selection
+  listener (same reason as Retry: Car App rejects rows with own click listeners next to a
+  selectable list). `SESSION_LIST_MAX_ITEMS` stays the fallback constant.
+- `AddExistingTemplate.sessionRow` (made internal so the local picker reuses it) shows
+  title plus `Kind · HH:mm · preview` (in that order, truncated with `carRowText`; kind
+  labels are General/Decision/Work/Factory, the time is omitted when `updated` is 0),
+  keeping `No messages yet` and `Untitled session` fallbacks. The car formats the time
+  locally with `java.time` (car minSdk 26) instead of importing the Compose-side
+  `formatTime`. `AddExistingScreen` logs `addExistingPicker loading=... visible=... query=...
+  hasMore=... first=<id>|<title>|<kind>|<updated>` under `CarE2E`; a debug-only global
+  setting `ae_debug_car_search_query` (`debugCarSearchQuery`, ignored in release) prefills
+  the picker query for the E2E.
+- Session list template logs `sessionsList page=X/Y cards=N more=... hidden=N first=<id>`
+  under tag `CarE2E`; `SessionsScreen` logs `openSession=<id> kind=...` and
+  `addExistingPicked=<id>`. `SessionsScreen` passes its debug-configured `BridgeClient`
+  into `ChatScreen` and `DecisionScreen` (create, open and Add Existing), so debug builds
+  open chats and decisions against the same bridge as the list; earlier the screens
+  fell back to `HttpBridgeClient()` and ignored `ae_debug_bridge_url`.
+- E2E: `.github/scripts/car-fake-bridge.py` serves eight sessions (newest first, with
+  `updated` timestamps, sliced `limit`, and records `DELETE` without allowing it).
+  `android_auto_e2e.py` seeds 20 local chat entries via `adb shell run-as` into
+  `files/local-chats.json` before the app starts (seven mirroring the fake bridge plus
+  `ses_car_9..21`), logs `getContentLimit`, asserts page 1 renders cards and `more=true`,
+  opens Add Existing (tap at the Add Existing row in the 720p DHU list; a scan starting
+  at New session created a session and the immediate back raced the push, after which
+  the DHU transport dropped) and waits for a logged result row (`visible=8`, `Road trip
+  notes`, kind, updated time), returns, sets the debug search query to `tire`, reopens
+  the picker and asserts the filtered `ses_car_8|Tire check|work|...` row, taps that
+  result (scan from y=110 down the result column), asserts the chat history request, the
+  `openSession`/`addExistingPicked` log and the local chat list containing `ses_car_8`,
+  then returns and walks rotary focus to `More` until page 2 logs different cards,
+  starting each candidate rotation count from a fresh list. The DHU runs with
+  `-i hybrid`; in its default touch-only mode `dpad` commands send nothing, so rotary
+  focus never reached the More row and the step failed. A tap on the empty header resets
+  rotary focus before each candidate count (6 for row stops, 12/15 with card action
+  buttons as stops, plus the off-by-one variants). `SessionsScreen.requestDelete` logs
+  `deleteConfirm=<id>` so a wrong rotary click on a card's Remove action is backed out
+  before the next candidate. Each attempt truncates
+  `fake-bridge-requests.log` before starting the fake bridge, otherwise reruns in the
+  same emulator matched the previous attempt's `GET /sessions` and believed the app had
+  opened before actually clicking it. It asserts no `DELETE /sessions` and saves DHU
+  screenshots/logcat.
+- Unit tests: `SessionListTemplateTest` covers the More row advancing instead of opening
+  a hidden session, page 2 showing the remaining sessions, the three-page bound with
+  hidden count/search selection, offline status rows still reaching seven sessions via
+  the search row, host limit capacity and `sessionSelection` mapping for More/Search;
+  `LocalSessionsTemplateTest` covers the local search picker; `AddExistingTemplateTest`
+  covers the kind/time row text.
+
 ## Shared BridgeProtocol (#215, 2026-12-27)
 
 - `shared/commonMain/.../BridgeProtocol.kt` owns the Lavish URL rules
@@ -1333,6 +1433,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - `tests/test_fake_bridges.py` checks the car fake's fixture-backed responses and that
   both fakes reference the same fixture files. The phone fake's fixture loading is only
   exercised by the Android E2E suite.
+
 
 ## Phone foreground watch (#199, 2026-12-23)
 
@@ -1517,6 +1618,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   short-lived heads-up is kept: the first successful shot inside that window becomes
   `16-dhu-notification.png`, and once the window has passed the run fails instead of
   copying a stale frame that shows no heads-up.
+
 ## Car template limits (#218, 2026-12-27)
 
 - Verified from the Car App Library docs/source (no car run): `ListTemplate` rows come

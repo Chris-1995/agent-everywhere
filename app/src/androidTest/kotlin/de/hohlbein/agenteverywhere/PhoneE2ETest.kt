@@ -105,6 +105,7 @@ class PhoneE2ETest {
     @Before
     fun setUp() {
         clearChatCache()
+        clearNotifications()
         server = FakeBridgeServer().start()
     }
 
@@ -120,6 +121,12 @@ class PhoneE2ETest {
         scenario = null
         server.stop()
         clearChatCache()
+        clearNotifications()
+    }
+
+    private fun clearNotifications() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancelAll()
     }
 
     private fun clearChatCache() {

@@ -577,3 +577,21 @@ recognition, no cached answers.
   with default `general`. `CarSessionsState` was reduced to the car-only pending-delete
   projection; `PhoneSessionsState` owns the rest. Shared `SessionsFlowTest` covers the
   car load, create, Add Existing and delete path.
+
+- Car session list paging (#168, 2026-12-26): the car session list keeps the
+  `ConversationItem` cards and `New session`/`Add Existing` rows; remaining local
+  sessions are reached through a clickable `More sessions` row bounded to
+  `SESSION_LIST_MAX_PAGES = 3` (host five-template task quota), with page capacity
+  derived from `ConstraintManager.getContentLimit(CONTENT_LIMIT_TYPE_LIST)` and bounded
+  to `SESSION_LIST_MAX_ITEMS = 6` (fallback 6; the Android Auto DHU reports 1000, which
+  would otherwise show every session on one page and skip paging). When sessions remain
+  past the bound (for example offline coverage with two
+  status rows) the last bounded page ends with a clickable `N more sessions — search` row
+  that opens a local `SearchTemplate` over all stored sessions, so no local entry is
+  unreachable. Add Existing result rows show title, kind, time and preview, still open
+  the voice-first `SearchTemplate` and add+open in one step. The car E2E fake bridge
+  serves eight sessions, the driver seeds more than one page of local chats, logs the
+  app's `getContentLimit` line, asserts rendered page cards and the More row, checks an
+  Add Existing result row and a filtered search row (debug query setting), picks one and
+  checks the opened chat request and local-list update, then pages to `sessionsPage=2`
+  and asserts no server DELETE.

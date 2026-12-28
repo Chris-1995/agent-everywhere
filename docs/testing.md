@@ -64,6 +64,13 @@ local HTTP fake bridge, so no live opencode session or tailnet bridge is touched
   once when nothing rendered, and fails with the dialog state and search text when the
   second wait misses too. A dialog that rendered without the expected row is not
   retried, it fails immediately.
+- Answer notifications are high importance; their heads-up pins for about 5.7 s and
+  when it unpins SystemUI hides the current IME, which interrupted a Send tap in the
+  following test. `PhoneE2ETest` cancels all notifications in `setUp` and `tearDown`.
+  Focusing the field opens the keyboard and `safeDrawing` moves the composer above it
+  only after the IME inset reaches Compose; `clickChatSend` waits for the send button to
+  sit in the upper 75 % of the root and hold still before tapping, because a tap at the
+  old bottom position lands on the keyboard or gesture bar and the message is never sent.
 - `.github/scripts/emulator-e2e.sh` sets `hide_error_dialogs 1` before the suite. A
   Pixel Launcher ANR dialog takes window focus, and Android denies clipboard reads to an
   unfocused app, which otherwise breaks the composer paste semantics action. Compose
@@ -288,19 +295,27 @@ because Google's APK is not in the Android SDK and is not redistributed in this
 repository. It installs the SDK package `extras;google;auto` for the Linux x86_64 DHU
 binary plus `libc++1` and `libc++abi1`, installs the debug app APK from artifact
 `agent-everywhere-debug`, and runs `.github/scripts/android_auto_e2e.py` inside
-`reactivecircus/android-emulator-runner`.
+`reactivecircus/android-emulator-runner`. The DHU starts with `-i hybrid` so touch
+taps and rotary navigation both work: in the default touch-only input mode `dpad`
+commands send nothing, so a list row below the fold (the paging `More` row) could not
+be reached. The driver uses taps for the picker and rotary focus plus click for the
+More row.
 
 The driver provisions Android Auto through its settings UI with `uiautomator dump`:
 developer mode (Version tapped ten times), Unknown sources, Start head unit server
 (port 5277) and the notification listener grant. It connects the DHU headless under
 Xvfb with SDL software rendering (`desktop-head-unit --headless`) through
-`adb emu redir add tcp:5277:5277`, accepts the first-connect onboarding on the emulator
+`adb forward tcp:5277 tcp:5277` (re-asserted before each DHU attempt, after removing any
+leftover `adb emu redir`), accepts the first-connect onboarding on the emulator
 screen, opens the Android Auto app grid and taps Agent Everywhere (pinned Android Auto
 18.2, 720p DHU layout), and asserts that the car screen requests
 `GET /sessions?limit=10&history=5` from the fake bridge. Accepting onboarding can drop
 the DHU connection; the driver reconnects before continuing when the DHU process exited. DHU screenshots, the emulator's
 `logcat` and UI dumps are uploaded under `build/outputs/car-e2e/` as artifact
-`car-e2e-results`.
+`car-e2e-results`. Right after boot the driver disables the Play Store
+(`pm disable-user --user 0 com.android.vending`, `settings put global auto_update_apps 0`);
+otherwise an automatic Play services update can kill the Android Auto projection process
+mid-test and the DHU TLS handshake never completes.
 
 The same run checks the background answer notification. It grants
 `POST_NOTIFICATIONS` with `pm grant` (the car-only path, without opening the phone
@@ -326,7 +341,9 @@ sessions without the tailnet bridge. The car fake answers from the same shared f
 Limits: the APKMirror step can break when the mirror changes or blocks requests; its
 Android Auto version is pinned so the UI automation and DHU layout stay fixed. The job
 accepts Android Auto's onboarding terms on the throwaway emulator only. The DHU
-connection itself is the flaky part: its TLS handshake can time out on every attempt
-while the head unit server listens, so a red `car-e2e` is re-run before it is attributed
-to a change. A physical phone remains the check for MIUI/HyperOS memory management, real
+connection itself was the flaky part: with the QEMU console redirect (`adb emu redir`)
+its TLS handshake could time out on every attempt while the head unit server listened,
+because QEMU sometimes accepted the host connection without forwarding it to the guest.
+The driver now forwards port 5277 through `adb forward` (through adbd, like the manual
+steps) and re-asserts it before each DHU attempt. A physical phone remains the check for MIUI/HyperOS memory management, real
 head units and Play signing.
