@@ -285,7 +285,12 @@ class ChatState(
             val sameTextSends = activeSends.filter {
                 it.followUp && it.text == item.text && it.seq !in cancelledSendSeqs
             }
-            sameTextSends.getOrNull(indexInPending)?.let { cancelledSendSeqs += it.seq }
+            // Map by position only when inbox and local follow-ups line up; otherwise a
+            // still-in-flight send may be missing from the inbox and we would suppress the
+            // wrong one. Server-side cancel already removed the prompt.
+            if (sameTextPending.size == sameTextSends.size) {
+                sameTextSends.getOrNull(indexInPending)?.let { cancelledSendSeqs += it.seq }
+            }
         }
         pending = pending.filterNot { it.id == itemId }
         notifyChanged()
