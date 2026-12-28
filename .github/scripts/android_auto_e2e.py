@@ -823,13 +823,14 @@ def _cleanup_stray_sessions() -> None:
     if not raw:
         return
     try:
-        items = json.loads(raw)
+        data = json.loads(raw)
     except Exception:
         return
-    kept = [it for it in items if it.get("id") in seeded]
-    if len(kept) == len(items):
+    entries = data.get("entries", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    kept = [it for it in entries if isinstance(it, dict) and it.get("sessionId") in seeded]
+    if len(kept) == len(entries):
         return
-    payload = json.dumps(kept, ensure_ascii=False)
+    payload = json.dumps({"entries": kept}, ensure_ascii=False)
     subprocess.run(
         ["adb", "shell", "run-as", APP_PACKAGE, "sh", "-c", f"cat > {LOCAL_LIST_PATH}"],
         input=payload,
@@ -837,7 +838,7 @@ def _cleanup_stray_sessions() -> None:
         capture_output=True,
         timeout=30,
     )
-    log(f"removed stray local sessions after wrong tap ({len(items) - len(kept)})")
+    log(f"removed stray local sessions after wrong tap ({len(entries) - len(kept)})")
 
 
 def _reopen_session_list_on_dhu(dhu: Dhu, requests_log: Path) -> None:
