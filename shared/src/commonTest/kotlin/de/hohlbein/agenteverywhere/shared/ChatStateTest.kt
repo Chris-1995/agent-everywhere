@@ -1888,6 +1888,53 @@ class ChatStateTest {
     }
 
     @Test
+    fun loadOlderDuringInFlightSendBeforeAcceptanceKeepsSingleBubble() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val older = Message("user", "Older", 0)
+        val stored = Message("user", "Optimistic", 10, id = "m1")
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(hello) },
+            historyPageResult = {
+                HistoryPage(listOf(older, hello, stored), next = null, hasMore = false)
+            },
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        client.onSayAccepted = { text, onAccepted ->
+            entered.complete(Unit)
+            runBlocking { release.await() }
+            onAccepted(Message("user", text.trim(), 10, id = "m1"))
+        }
+        client.sayResult = { Reply("Answer", Message("user", it, 10, id = "m1"), 20) }
+        val state = ChatState(client, "ses_one")
+        state.load()
+        val job = launch { state.send("Optimistic") }
+
+        entered.await()
+        assertEquals(
+            MessageState.Sending,
+            state.messages!!.single { it.role == "user" && it.state == MessageState.Sending }.state,
+        )
+
+        assertTrue(state.loadOlder())
+
+        val userMessages = phoneChatUi(state, "").messages
+        assertEquals(listOf("Older", "Hello", "Optimistic"), userMessages.map { it.text })
+        assertEquals(1, userMessages.count { it.text == "Optimistic" })
+        assertEquals(MessageState.Delivered, userMessages.last().state)
+
+        release.complete(Unit)
+        job.join()
+
+        val finalMessages = phoneChatUi(state, "").messages
+        assertEquals(
+            listOf("Older", "Hello", "Optimistic", "Answer"),
+            finalMessages.map { it.text },
+        )
+        assertEquals(1, finalMessages.count { it.text == "Optimistic" })
+    }
+
+    @Test
     fun reloadWithStrippedStoredTextDoesNotDuplicateAQueuedSend() = runBlocking {
         val earlier = Message("user", "Earlier", 1)
         val client = ChatFakeBridgeClient(historyResult = { listOf(earlier) })

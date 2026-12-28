@@ -1505,7 +1505,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `say`; the `Accepted` update copies `accepted.text`/id/time. Starting a new send drops
   earlier failed bubbles so a retry leaves one copy. `loadOlder` reconciles optimistic
   bubbles the same way, matching against the page's incoming messages (`older`+`newer`)
-  rather than the merged confirmed list. Cache writes exclude optimistic copies.
+  and the pre-merge confirmed list, not the merged list (otherwise a stored copy in the
+  newer tail hides the still-`Sending` bubble from `matchedSending` and duplicates it).
+  Cache writes exclude optimistic copies.
   `AeChatScreen` renders one
   state marker on each user bubble (`Sending`/`Queued`/`Delivered`/`Failed`, test tags
   `message_state_<state>`), with history bubbles shown as `Delivered`. Car chat and
@@ -1515,7 +1517,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   reload reconciliation without duplicates, a stripped stored text while queued,
   keeping a sending bubble next to an older identical text, a reload during an
   in-flight voice send before acceptance when the bridge stored different text,
-  reconciling `loadOlder` against the newer page, retrying after a failed send, and
+  reconciling `loadOlder` against the newer page and during an in-flight send before
+  acceptance, retrying after a failed send, and
   dropping an unaccepted failed bubble; `ChatCacheTest` covers bridge-id merge and
   no-id cache migration to id-bearing incoming; `PhoneChatUiTest` covers
   delivered/failed markers; car `ChatTemplateTest` covers the four states in chat and

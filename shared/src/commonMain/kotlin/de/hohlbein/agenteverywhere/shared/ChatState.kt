@@ -167,7 +167,7 @@ class ChatState(
                 val withOlder = mergeOlderMessages(latestConfirmed, page.older)
                 val mergedConfirmed = mergeChatMessages(withOlder, page.newer)
                 val incoming = (page.older + page.newer).filter { it.text.isNotBlank() }
-                messages = mergedConfirmed + remainingOptimistic(latest, incoming, mergedConfirmed)
+                messages = mergedConfirmed + remainingOptimistic(latest, incoming, latestConfirmed)
                 val more = page.hasMore && page.next != null
                 olderNext = if (more) page.next else null
                 hasMoreOlder = more
