@@ -253,9 +253,14 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
   Text goes unchanged to the bridge, no second confirmation.
 - Car voice recording: `ChatTemplate` shows a voice row (idle/recording/transcribing/retry
-  and voice error). `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
+  and voice error). While `RECORD_AUDIO` is missing the row reads `Microphone permission
+  needed` with the hint `Allow Microphone in Agent Everywhere on your phone` (#245): the
+  host may drop `CarContext.requestPermissions` while driving and shows the dialog on the
+  phone, so a bare record row looked dead; tapping the hint row still calls
+  `requestPermissions`. While the hint row is shown the voice error row is skipped, so a
+  denied permission renders one row, not two. `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
   `RECORD_AUDIO` permission) on a user tap and requests permission via
-  `CarContext.requestPermissions` (parked-safe). Recording reads 16 kHz mono 16-bit PCM
+  `CarContext.requestPermissions`. Recording reads 16 kHz mono 16-bit PCM
   in 512-byte chunks (`CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE`) until the user stops it
   (no pause stop), capped at `CarVoiceRecorder.MAX_AUDIO_BYTES` = 16 MiB (the bridge's
   `AUDIO_MAX_BYTES`); reaching the cap stops capture and shows `Recording too long` without
@@ -526,9 +531,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   on failure; `HttpBridgeClientTest` covers pending partial parsing and clearing on a
   dropped connection. The test drops one socket and resets the next, because JDK
   `HttpURLConnection` transparently retries a dropped GET once before the client sees the
-  `IOException`. Phone E2E `chat_streamsPartialAnswer_beforeTurnEnds` uses
-  `FakeBridgeServer.streamingSay` with `partialAnswer` / `finishStreamedTurn` and the
-  `/sessions/<id>/turn` fake route.
+  `IOException`. `commonTest/ChatControllerTest.kt` covers the waiting state, failed
+  send and streaming partial answer (`sendStreamsPartialAnswerBeforeTurnEnds`); the phone
+  E2E suite has no streaming test or fake streaming support.
 - Phone chat (#46, `PhoneChatScreen.kt`): wraps the shared `ChatState` (history limited to
   `CHAT_TURNS = 10`, oldest first, answer time, blank send ignored in
   both UI and state, a second send while a turn runs accepted) and maps it through shared
@@ -818,8 +823,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   with the header and `VPN offline` status pill visible (with a `sessionListGate` on
   `FakeBridgeServer` delaying `GET /sessions`), a pull-to-refresh gesture showing the
   `sessions_reloading` row while its `GET /sessions` is in flight, composer short and
-  long multi-line paste with cursor placement, markdown preview/chat, waiting and failed
-  send, five sends in flight during a turn with the pending list (edit, cancel, kept
+  long multi-line paste with cursor placement, markdown preview/chat,
+  five sends in flight during a turn with the pending list (edit, cancel, kept
   across reopen; `sayGate` on `FakeBridgeServer`), decision selection/end, remove-from-list cancel/confirm (server session kept,
   no DELETE request), the remove dialog at 1.5x accessibility font scale, the content
   reload row after removal (gated list latch and fast pull), empty-list creation,
@@ -1054,10 +1059,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `load()` checks `pendingTurn` (unless a local send is waiting) so a chat opened during
   a turn started elsewhere shows that turn's activity; a pending turn without a tool is
   `Thinking`, never an older history message's activity. While `pendingElsewhere` is
-  true, `AeChatScreen` and the car `ChatScreen` poll `refreshPending()` every second,
-  update the tool activity and reload history once the remote turn ends (a reachable HTTP
-  error such as the bridge's 502 for a failed turn also ends it; transport failures are
-  retried). `send()` clears
+  true, the shared `ChatController` polls `refreshPending()` every `ACTIVITY_POLL_MS`
+  (1 s) in its own poll loop (the car `ChatScreen` keeps its own loop), updates the tool
+  activity and reloads history once the remote turn ends (a reachable HTTP error such as
+  the bridge's 502 for a failed turn also ends it; transport failures are retried).
+  `AeChatScreen` has no polling loop. `send()` clears
   the remote pending flag only on success and re-queries `pendingTurn()` after a rejected
   HTTP send, so a 409 keeps the remote activity box visible. `PhoneChatUi.activity` feeds
   `AeChatScreen`: a
@@ -1071,7 +1077,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Tests: `commonTest/ActivityTest.kt`, `ChatStateTest` transitions including pending-turn
   load, refresh-to-done and rejected-send activity, `HttpBridgeClientTest` pending/history activity, pending-turn parsing
   and transport clear, `FileChatCacheStoreTest` roundtrip and `car/ChatTemplateTest`
-  activity row; phone E2E waits for `Denkt nach…` and its absence.
+  activity row; `ChatControllerTest` covers the pending poll loop and `Denkt nach…` comes
+  from `PhoneChatUi.activity`, checked in shared tests; no phone E2E test waits for it.
 
 ## Phone session list UI, Add Existing and local delete (#140, 2026-12-22)
 
@@ -1269,6 +1276,36 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SessionsFlowTest` covers the car list, Add Existing, create and delete path;
   shared `AddExistingTest` covers `unreachable`.
 
+## Shared BridgeProtocol (#215, 2026-12-27)
+
+- `shared/commonMain/.../BridgeProtocol.kt` owns the Lavish URL rules
+  (`isLavishUrl`, `extractLavishUrls`, `messagePage`); `LavishPages.kt` delegates to it.
+- `shared/jvmCommonMain/.../BridgeProtocolCodec.kt` owns JSON encode/decode for
+  `Session`, `Message`, `SessionPage`, `HistoryUpdate`, `HistoryPage`, `DecisionCard`,
+  `CarPage`, `ModelInfo`, `PendingTurn` and `Reply` (plus `ToolActivity`).
+  `HttpBridgeClient` delegates all wire parsing to this codec while keeping its legacy
+  response guards. #217 moves the request bodies, tool calls, model refs and the chat
+  list/cache and model recents files onto the same codec; corrupt store files still
+  fall back to null/empty.
+- Wire fixtures live in `fixtures/bridge/*.json` and are read by both
+  `tests/test_project.py` (`BridgeProtocolFixtureTest`) and
+  `shared/src/desktopTest/.../BridgeProtocolFixtureTest.kt`. That Kotlin test finds the
+  repository root by walking up from `user.dir` to `settings.gradle.kts`.
+- `bridge.py` `LAVISH_PAGE_RE` is case-insensitive so its extraction matches
+  `is_lavish_url` and the Kotlin rule for uppercase schemes.
+
+## Shared codec move (#217, 2026-12-27)
+
+- `HttpBridgeClient` encodes every request body and decodes tool calls, session
+  detail/tree, model refs and error bodies through `BridgeProtocolCodec`; no
+  `org.json` model building remains outside `BridgeProtocolCodec` in shared main code.
+- `FileChatCacheStore`, `FileChatListStore`, `FileModelRecentsStore` and
+  `FileAnswerSeenStore` use the codec; a corrupt or structurally invalid file still
+  falls back to null (cache), an empty list (chat list, recents) or a default
+  `AnswerSeen` (seen store) as before.
+- `HttpBridgeClientTest` includes fixture-backed codec tests that need no HTTP server;
+  `FileChatListStoreTest` covers structurally corrupt list files.
+
 ## Fake bridge fixtures (#216, 2026-12-27)
 
 - The shared wire fixtures live in `fixtures/bridge/*.json`. Both fake bridges load
@@ -1344,7 +1381,6 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` and `WAKE_LOCK`; `POST_NOTIFICATIONS` keeps its
   existing missing-only request in `MainActivity`.
 
-
 ## Shared BridgeClient role split (#208, 2026-12-27)
 
 - `shared/commonMain/.../BridgeClient.kt` splits the old 21-method `BridgeClient`
@@ -1357,6 +1393,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `say(sessionId, text, onPartial)` overloads that call the four-argument method, plus
   `sayAudio` (default throws `UnsupportedOperationException`).
 - Consumers take the narrowest role they call: `ChatState(client: ChatApi)`,
+  `ChatController(chat: ChatApi, models: ModelApi)`,
   `SessionsFlow(client: SessionListApi)`, `AddExistingFlow(client: ServerSessionsApi)`,
   `ModelPickerFlow(client: ModelApi)`, `DecisionPageFlow`/`DecisionState(client:
   DecisionApi)`, `CarPageState(client: CarPageApi)`, `AeSessionTreeScreen(client:
@@ -1367,17 +1404,44 @@ Application ID: `de.hohlbein.agenteverywhere`.
   default is gone.
 - Test fakes implement one role each (11 fakes shrunk from full `BridgeClient` to the
   role their subject uses).
-## Chat controller (#213, 2026-12-27)
+
+## Chat controller (#213, #214, 2026-12-27)
 
 - `commonMain/ChatController.kt` composes `ChatState` with `ModelPickerFlow` for one
-  session and stays Compose-free. It exposes the chat `state`, `modelState`, change
+  session and has no Compose UI. `shared` commonMain depends on `compose.runtime`, so
+  `ChatState` and `ModelPickerFlow` use `mutableStateOf` snapshot state (`car` depends on
+  `shared` and gets `compose.runtime` transitively). It exposes the chat `state`, `modelState`, change
   listeners (forwarding both composed states, no revision counter) and the actions
   `load`, `loadOlder`, `send`, `refreshPending`, `handleControlEvent` (host handler
   first, otherwise a button prompt through `markdownControlPrompt`), `loadModels`,
   `selectModel` and `onVpnChanged` (reconnect retry through
   `shouldReloadOnVpnReconnect` plus model reload). `onAssistantAnswer` fires only for a
-  successful send; a failed send leaves the error on `ChatState`. Unit tests live in
-  `commonTest/ChatControllerTest.kt`; `AeChatScreen` is not rewired yet (part 2).
+  successful send; a failed send leaves the error on `ChatState`. The controller owns
+  the pending-turn and inbox poll loop (`ensurePendingPolling`, one check at a time every
+  `ACTIVITY_POLL_MS` while `state.pendingElsewhere` or `state.waiting`; it refreshes the
+  inbox too while a turn runs, and `start()` refreshes the inbox once when the chat
+  opens) and the host callbacks `onAssistantAnswer`/`onControlEvent` are mutable
+  properties so the screen can refresh them each composition. `ChatState.load()` applies
+  a pending turn before it notifies listeners, so the first load of a chat starts the
+  poll loop for a turn running elsewhere. `close()` cancels the poll job when the screen
+  drops or replaces the controller. (`AeDecisionPage` still uses
+  `DecisionPageFlow` and `rememberReconnect`; the car `ChatScreen` keeps its own poll
+  loop.)
+- `AeChatScreen` renders the pending list from `PhoneChatUi.pending` (each row with Edit
+  and Cancel; Edit cancels the inbox item and restores its text in the composer) and
+  only reads `ChatController` state and calls its actions: the controller
+  is remembered per session and started once (`start` loads history/models and arms VPN
+  reconnect), a `SideEffect` forwards later VPN changes to `onVpnChanged`, and a
+  `DisposableEffect` calls `close()` on dispose so a replaced session's poll stops.
+  Chat and model state is snapshot-observable (`mutableStateOf` in `ChatState` and
+  `ModelPickerFlow`), so the screen reads it directly with no revision tick or
+  screen-side polling loop. Layout, focus, link/page chooser, scroll-to-newest and the
+  pull-refresh frame hold stay in the screen. `PhoneChatScreen`, `DesktopChatScreen` and
+  the car `ChatScreen` keep their existing surfaces.
+- Unit tests in `commonTest/ChatControllerTest.kt` cover load, pending polling and
+  refresh, reconnect, control events, failed send, model choice, older pages, listener
+  removal and closing the controller; the instrumented E2E suite keeps layout, gestures,
+  navigation and screen wiring.
 
 ## Background answer notifications (#165, 2026-12-23)
 
@@ -1487,21 +1551,3 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the host wraps and truncates visually.
 - Pane/List selection still uses the non-interactive delivered rows plus status rows;
   a single-input page's `Speak answer` row is delivered by the bridge with `mic: true`.
-
-  longer text is truncated while driving, shown in full only when parked). The library
-  sets no character counts, so the 80/120 char caps in `bridge.py` and
-  `CarPageTemplate.kt` are app budgets.
-- `CarPageTemplate` uses the 6-row default as a fixed cap. Status rows take 0-2 rows
-  (plus 1 interaction-error row when present), and a phone-hint row takes 1 when content
-  is pruned. Microphone/input rows: a single input is always 1 row (`Speak answer`).
-  Several inputs with page content take 2 rows when there is no status row (1 input +
-  `More fields on the phone`, via `CAR_PAGE_CONTENT_RESERVE = 4`), but only 1 row with 1
-  or 2 status rows (reserve shrinks to `budget - 1`, detail says `N more fields`).
-  Several inputs without page content (pure form page) have `contentReserve = 0` and may
-  use all `6 - statusRows.size` rows: up to 6 with no status row (6 input rows, or 5 +
-  `More fields on the phone` for >6 inputs), 5 with one, 4 with two. So there is no
-  fixed 3-row reserve: with content it is 1-4 rows including status, and without content
-  the 0-2 status rows sit beside up to 6 - status rows of inputs. `bridge.py` still
-  keeps `CAR_PAGE_MAX_ROWS = 5` assuming one reserved row; #219 makes the bridge own the
-  final row budget. Details in
-  `docs/architecture.md` section "Car template limits".

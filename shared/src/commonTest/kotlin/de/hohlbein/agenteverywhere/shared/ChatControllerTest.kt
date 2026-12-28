@@ -5,6 +5,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -17,6 +21,7 @@ private class ChatControllerChatFake(
 ) : ChatApi {
     val said = mutableListOf<String>()
     var historyCalls = 0
+    var onSayProgress: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
 
     override fun history(sessionId: String, limit: Int): List<Message> {
         historyCalls++
@@ -39,6 +44,7 @@ private class ChatControllerChatFake(
         onActivity: (ToolActivity?) -> Unit,
     ): Reply {
         said += text
+        onSayProgress?.let { return it(text, onPartial, onActivity) }
         return sayResult(text)
     }
 
@@ -101,9 +107,14 @@ class ChatControllerTest {
             pendingTurnResult = { PendingTurn(shell) },
         )
         val controller = ChatController(client, ChatControllerModelFake(), "ses_one", this)
+        var sawPending = false
+        controller.addOnChangeListener {
+            if (controller.state.pendingElsewhere) sawPending = true
+        }
 
         controller.load()
         awaitControllerUntil { controller.state.loaded && controller.state.pendingElsewhere }
+        assertTrue(sawPending)
         assertEquals(ActivityState.Running(shell), controller.state.activityState)
 
         val read = ToolActivity("read", "Read", "running", "bridge.py")
@@ -126,6 +137,62 @@ class ChatControllerTest {
 
         assertEquals(ActivityState.None, controller.state.activityState)
         assertNull(controller.state.activity)
+    }
+
+    @Test
+    fun pendingTurnPollsUntilItEndsWithoutTheScreen() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val client = ChatControllerChatFake(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+        )
+        val controller = ChatController(client, ChatControllerModelFake(), "ses_one", this)
+        controller.load()
+        awaitControllerUntil { controller.state.loaded && controller.state.pendingElsewhere }
+        assertEquals(ActivityState.Running(shell), controller.state.activityState)
+
+        client.pendingTurnResult = { null }
+        client.historyResult = {
+            listOf(
+                Message("user", "Hello", 1),
+                Message("assistant", "Done", 2),
+            )
+        }
+        awaitControllerUntil {
+            !controller.state.pendingElsewhere &&
+                controller.state.messages?.lastOrNull()?.text == "Done"
+        }
+        assertEquals(ActivityState.None, controller.state.activityState)
+    }
+
+    @Test
+    fun closeCancelsThePendingPoll() = runBlocking {
+        val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
+        val client = ChatControllerChatFake(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+            pendingTurnResult = { PendingTurn(shell) },
+        )
+        val controllerJob = Job()
+        val controller = ChatController(
+            client,
+            ChatControllerModelFake(),
+            "ses_one",
+            CoroutineScope(Dispatchers.Default + controllerJob),
+        )
+        controller.load()
+        awaitControllerUntil {
+            controller.state.loaded && controller.state.pendingElsewhere &&
+                controllerJob.children.any { it.isActive }
+        }
+
+        try {
+            controller.close()
+            withTimeout(2_000) {
+                controllerJob.children.toList().forEach { it.join() }
+            }
+        } finally {
+            controllerJob.cancel()
+        }
     }
 
     @Test
@@ -241,6 +308,104 @@ class ChatControllerTest {
         assertFalse(controller.state.unreachable)
         assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
         assertTrue(answers.isEmpty())
+    }
+
+    @Test
+    fun sendReportsWaitingWhileInFlightAndKeepsHistoryOnFailure() = runBlocking {
+        val client = ChatControllerChatFake(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val gate = CompletableDeferred<Unit>()
+        client.onSayProgress = { _, _, _ ->
+            runBlocking { gate.await() }
+            throw BridgeResponseException(502, "turn failed")
+        }
+        val controllerJob = Job()
+        val controller = ChatController(
+            client,
+            ChatControllerModelFake(),
+            "ses_one",
+            CoroutineScope(Dispatchers.Default + controllerJob),
+        )
+        controller.load()
+        awaitControllerUntil { controller.state.loaded && !controller.state.reloading }
+        var handled: Boolean? = null
+
+        try {
+            controller.send("Please retry this") { handled = it }
+            awaitControllerUntil { controller.state.waiting }
+
+            assertTrue(controller.state.waiting)
+            assertNull(controller.state.error)
+            assertNull(handled)
+            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+
+            gate.complete(Unit)
+            awaitControllerUntil { handled != null }
+
+            assertEquals(false, handled)
+            assertFalse(controller.state.waiting)
+            assertEquals("turn failed", controller.state.error)
+            assertFalse(controller.state.unreachable)
+            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+        } finally {
+            controllerJob.cancel()
+        }
+    }
+
+    @Test
+    fun sendStreamsPartialAnswerBeforeTurnEnds() = runBlocking {
+        val client = ChatControllerChatFake(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val firstPartial = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        client.onSayProgress = { text, onPartial, _ ->
+            onPartial("Checking")
+            runBlocking { firstPartial.await() }
+            onPartial("Checking more")
+            runBlocking { finish.await() }
+            Reply("Checking more done", Message("user", text, 2), 3)
+        }
+        val controllerJob = Job()
+        val controller = ChatController(
+            client,
+            ChatControllerModelFake(),
+            "ses_one",
+            CoroutineScope(Dispatchers.Default + controllerJob),
+        )
+        controller.load()
+        awaitControllerUntil { controller.state.loaded && !controller.state.reloading }
+        var handled: Boolean? = null
+
+        try {
+            controller.send("Question") { handled = it }
+            awaitControllerUntil { controller.state.partialAnswer == "Checking" }
+
+            assertTrue(controller.state.waiting)
+            assertNull(handled)
+            assertEquals("Checking", phoneChatUi(controller.state, "").messages.last().text)
+            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+
+            firstPartial.complete(Unit)
+            awaitControllerUntil { controller.state.partialAnswer == "Checking more" }
+            assertTrue(controller.state.waiting)
+            assertNull(handled)
+            assertEquals("Checking more", phoneChatUi(controller.state, "").messages.last().text)
+
+            finish.complete(Unit)
+            awaitControllerUntil { handled != null }
+
+            assertEquals(true, handled)
+            assertFalse(controller.state.waiting)
+            assertEquals("", controller.state.partialAnswer)
+            assertEquals(
+                listOf("Hello", "Question", "Checking more done"),
+                controller.state.messages!!.map { it.text },
+            )
+        } finally {
+            controllerJob.cancel()
+        }
     }
 
     @Test

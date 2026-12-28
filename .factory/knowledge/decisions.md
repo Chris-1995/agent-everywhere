@@ -57,7 +57,8 @@ recognition, no cached answers.
   decision path; phone and head unit render the same card.
 - App skeleton (#4): modules `shared` (Kotlin Multiplatform: models, bridge client, state),
   `app` (Compose Multiplatform; phone now, desktop later), `car` (Android library with
-  `CarAppService` and templates; depends on `shared`, not Compose). The phone APK packages
+  `CarAppService` and templates; depends on `shared`, not Compose UI, and gets
+  `compose.runtime` transitively through it). The phone APK packages
   `app` and `car`.
 - Car chat uses `ConversationItem` in a `ListTemplate` (not `MessageTemplate`, which is a
   single message); category `androidx.car.app.category.MESSAGING`, `minCarApiLevel` 7.
@@ -458,8 +459,9 @@ recognition, no cached answers.
   Android Auto shows a one-line activity row. The bridge `pendingTurn(sessionId)` reads
   `GET /sessions/<id>/turn` and returns a `PendingTurn(activity)` only while the turn is
   pending, so a chat opened during a turn started elsewhere shows the box. While a turn
-  runs elsewhere the chat polls `pendingTurn` each second and reloads history when it
-  ends, including a reachable HTTP error such as the bridge's 502 for a failed turn;
+  runs elsewhere the shared `ChatController` polls `pendingTurn` each second (the car
+  `ChatScreen` keeps its own loop) and reloads history when it ends, including a reachable
+  HTTP error such as the bridge's 502 for a failed turn;
   only transport failures are retried. A rejected HTTP send (409) re-queries
   `pendingTurn` so the box stays visible. A
   car conversation reply while a turn runs is rejected by `ChatState.send` and posts a

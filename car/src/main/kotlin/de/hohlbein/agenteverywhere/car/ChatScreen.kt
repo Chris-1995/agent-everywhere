@@ -409,6 +409,9 @@ class ChatScreen(
             vpn.connected,
         )
         val page = latestPageButton(session, state.messages.orEmpty())
+        val microphoneGranted =
+            carContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
         return buildChatTemplate(
             sessionId = session.id,
             title = session.title,
@@ -433,6 +436,7 @@ class ChatScreen(
             ),
             onOpenModel = ::openModel,
             voice = voice.state,
+            microphoneGranted = microphoneGranted,
             onVoice = ::onVoiceAction,
             onDiscardVoice = ::discardVoice,
         )

@@ -40,13 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _Threadin
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
-STATE = Path(os.environ.get("AGENT_EVERYWHERE_STATE", Path.home() / ".local/share/agent-everywhere"))
-META = STATE / "meta"
-CARDS = STATE / "cards"
-TURNS = STATE / "turns"
-PAGES = STATE / "pages"
 OPENCODE = os.environ.get("OPENCODE_BIN", "opencode")
-SESSION_DIRECTORY = os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "").strip() or "/home/pi/code"
 
 # Voice messages: the car records 16 kHz mono signed-16-bit little-endian PCM.
 # OpenCode Go transcribes them with an audio-capable chat model; Go has no
@@ -81,20 +75,6 @@ HISTORY_HASH_LIMIT = 100
 HISTORY_HASH_LOOKBACK = 100
 HISTORY_HASH_FETCH = min(HISTORY_HASH_LIMIT + HISTORY_HASH_LOOKBACK, OPENCODE_MESSAGE_LIMIT_MAX)
 
-# Per-session message previews keyed by (session updated, limit). The updated
-# timestamp comes from opencode itself, so a new turn makes the key miss.
-_HISTORY_CACHE: dict[str, tuple[tuple[int, int], list[dict], bool]] = {}
-# Derived titles for blank/generic opencode titles, keyed by session updated.
-_TITLE_CACHE: dict[str, tuple[int, str]] = {}
-# Title state for blank/generic opencode titles, keyed by session id:
-#   pending  opencode title is blank/generic, so a prompt may supply the title
-#   settled  title is final (written by the bridge or passed on create)
-#   title    title to show from GET /sessions while opencode still reports blank
-_TITLE_STATE: dict[str, dict] = {}
-# Bumped on every invalidation so an in-flight fetch cannot repopulate a
-# preview after a say, decision or delete landed.
-_HISTORY_CACHE_GEN: dict[str, int] = {}
-_HISTORY_CACHE_LOCK = threading.Lock()
 TURN_GRACE = 1.0
 # How long a replaced turn stays readable for clients still polling it.
 TURN_ARCHIVE_TTL = 3600
@@ -105,13 +85,9 @@ PARTIAL_POLL = 0.5
 # Inbox polling runs while a turn waits and each opencode call costs 0.4 to 0.5 s;
 # a short cache keeps a burst of clients on one call.
 INBOX_CACHE_TTL = 2.0
-_INBOX_CACHE: dict[str, tuple[float, int, dict]] = {}
-_INBOX_CACHE_LOCK = threading.Lock()
 # The opencode model catalog changes rarely; a short cache keeps repeated
 # /models and model-switch validation calls off the 0.5 s subprocess path.
 MODEL_CACHE_TTL = 60
-_MODEL_CACHE: dict[str, tuple[float, list[dict]]] = {}
-_MODEL_CACHE_LOCK = threading.Lock()
 
 SESSION_KINDS = ("general", "decision", "work", "factory")
 
@@ -188,26 +164,6 @@ def _in_factory_workspace(session: dict) -> bool:
     return directory == root or directory.startswith(root + os.sep)
 
 
-def session_kind(sid: str, session: dict) -> str:
-    """Icon kind for the session list and chat header.
-
-    An open decision card makes it "decision". Sessions in the software-factory
-    workspace are "factory" (their `opencode run` sessions have no agent). Otherwise
-    the opencode agent name is used when it is one of the four kinds; unknown or
-    missing names fall back to "general".
-    """
-    if get_card(sid) is not None:
-        return "decision"
-    if _in_factory_workspace(session):
-        return "factory"
-    agent = session.get("agent")
-    if isinstance(agent, str):
-        agent = agent.strip().lower()
-        if agent in SESSION_KINDS:
-            return agent
-    return "general"
-
-
 def strip_context_card(text: str) -> str:
     """Remove the bridge's internal context card prefix from stored user text."""
     if not isinstance(text, str) or not text.startswith("[context card "):
@@ -244,122 +200,6 @@ def _stored_title(session: dict) -> str:
     if title and title.lower() not in GENERIC_TITLES:
         return title
     return ""
-
-
-def _derive_title(sid: str, updated) -> str:
-    """Title from the first user line, cached by the session's updated timestamp."""
-    key = None
-    generation = 0
-    if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
-        key = updated
-        with _HISTORY_CACHE_LOCK:
-            generation = _HISTORY_CACHE_GEN.get(sid, 0)
-            cached = _TITLE_CACHE.get(sid)
-            if cached is not None and cached[0] == key:
-                return cached[1]
-    status, response = session_history(sid, limit=5)
-    if status != 200 or not isinstance(response, dict):
-        return ""
-    raw = response.get("data")
-    title = content_title(chat_turns(raw if isinstance(raw, list) else []))
-    if key is not None:
-        with _HISTORY_CACHE_LOCK:
-            if _HISTORY_CACHE_GEN.get(sid, 0) == generation:
-                cached = _TITLE_CACHE.get(sid)
-                if cached is None or cached[0] <= key:
-                    _TITLE_CACHE[sid] = (key, title)
-    return title
-
-
-def _title_state_forget(sid: str) -> None:
-    with _HISTORY_CACHE_LOCK:
-        _TITLE_STATE.pop(sid, None)
-
-
-def _title_state_prune(ids: set[str]) -> None:
-    with _HISTORY_CACHE_LOCK:
-        for sid in list(_TITLE_STATE):
-            if sid not in ids:
-                del _TITLE_STATE[sid]
-
-
-def _title_state_set(sid: str, title: str = "",
-                     pending: bool = False, settled: bool = False) -> None:
-    with _HISTORY_CACHE_LOCK:
-        _TITLE_STATE[sid] = {
-            "pending": pending,
-            "settled": settled,
-            "title": title,
-        }
-
-
-def _title_pending(sid: str) -> bool:
-    with _HISTORY_CACHE_LOCK:
-        state = _TITLE_STATE.get(sid) or {}
-        return bool(state.get("pending")) and not state.get("settled")
-
-
-def _write_title(sid: str, title: str) -> bool:
-    """Write a derived title back to opencode once, if it is not set yet."""
-    if not sid or not title:
-        return False
-    with _session_lock(sid, "title"):
-        with _HISTORY_CACHE_LOCK:
-            state = _TITLE_STATE.get(sid) or {}
-            if state.get("settled"):
-                return False
-        status, response = _api("GET", f"/api/session/{sid}")
-        session = response.get("data") if status == 200 and isinstance(response, dict) else None
-        if not isinstance(session, dict):
-            return False
-        existing = _stored_title(session)
-        if existing:
-            _title_state_set(sid, existing, settled=True)
-            return False
-        status, _ = _api("PATCH", f"/api/session/{sid}", body={"title": title})
-        if status not in (200, 201, 204):
-            return False
-        _title_state_set(sid, title, settled=True)
-        return True
-
-
-def _derive_and_write_title(sid: str, updated) -> str:
-    title = _derive_title(sid, updated)
-    if title:
-        _write_title(sid, title)
-    return title
-
-
-def _write_title_from_history(sid: str) -> bool:
-    """Write the first user line back after a prompt on a blank-title session."""
-    if not _title_pending(sid):
-        return False
-    title = _derive_title(sid, None)
-    if not title:
-        return False
-    return _write_title(sid, title)
-
-
-def session_title(sid: str, session: dict) -> str:
-    title = _stored_title(session)
-    if title:
-        if sid:
-            _title_state_forget(sid)
-        return title
-    if not sid:
-        return ""
-    with _HISTORY_CACHE_LOCK:
-        state = _TITLE_STATE.get(sid) or {}
-        fallback = state.get("title") or ""
-        if not fallback and not state.get("settled"):
-            _TITLE_STATE[sid] = {
-                "pending": True,
-                "settled": False,
-                "title": state.get("title") or "",
-            }
-    if fallback:
-        return fallback
-    return _derive_and_write_title(sid, (session.get("time") or {}).get("updated"))
 
 
 def _needs_title(session: dict) -> bool:
@@ -406,64 +246,6 @@ SESSION_FETCH_LIMIT = 2000
 # The phone lists rows, then asks for the same list with previews. Reuse the
 # snapshot from that first request briefly so one refresh pays one list call.
 SESSION_SNAPSHOT_TTL = 3.0
-_SESSION_SNAPSHOT: tuple[float, list[dict]] | None = None
-_SESSION_SNAPSHOT_LOCK = threading.Lock()
-
-
-def _session_snapshot_get() -> list[dict] | None:
-    with _SESSION_SNAPSHOT_LOCK:
-        if _SESSION_SNAPSHOT is None:
-            return None
-        stamped, raw = _SESSION_SNAPSHOT
-        if time.monotonic() - stamped > SESSION_SNAPSHOT_TTL:
-            return None
-        return raw
-
-
-def _session_snapshot_set(raw: list[dict]) -> None:
-    global _SESSION_SNAPSHOT
-    with _SESSION_SNAPSHOT_LOCK:
-        _SESSION_SNAPSHOT = (time.monotonic(), raw)
-
-
-def _session_snapshot_clear() -> None:
-    global _SESSION_SNAPSHOT
-    with _SESSION_SNAPSHOT_LOCK:
-        _SESSION_SNAPSHOT = None
-
-
-def fetch_all_sessions() -> list[dict]:
-    """All opencode sessions, following `cursor.next` when the first page is full."""
-    raw: list[dict] = []
-    seen: set[str] = set()
-    cursor = None
-    for _ in range(50):
-        path = f"/api/session?limit={SESSION_FETCH_LIMIT}"
-        if cursor:
-            path += f"&cursor={quote(str(cursor), safe='')}"
-        status, data = _api("GET", path)
-        if status != 200 or not isinstance(data, dict):
-            break
-        page = data.get("data") or []
-        if not isinstance(page, list):
-            break
-        for s in page:
-            if not isinstance(s, dict):
-                continue
-            sid = s.get("id")
-            if isinstance(sid, str):
-                if sid in seen:
-                    continue
-                seen.add(sid)
-            raw.append(s)
-        if len(page) < SESSION_FETCH_LIMIT:
-            break
-        cur = data.get("cursor")
-        nxt = cur.get("next") if isinstance(cur, dict) else None
-        if not nxt or nxt == cursor:
-            break
-        cursor = nxt
-    return raw
 
 
 def _children_by_parent(raw: list) -> dict[str, list[dict]]:
@@ -477,253 +259,7 @@ def _children_by_parent(raw: list) -> dict[str, list[dict]]:
     return children
 
 
-def _session_item(
-    session: dict,
-    title: str,
-    children_by_parent: dict[str, list[dict]],
-) -> dict:
-    ts = session.get("time") or {}
-    sid = session.get("id") or ""
-    kids = children_by_parent.get(sid, []) if sid else []
-    return {
-        "id": session.get("id"),
-        "title": title,
-        "agent": session.get("agent"),
-        "kind": session_kind(sid, session),
-        "updated": ts.get("updated"),
-        "channel": get_channel(sid).get("channel"),
-        "parent_id": session_parent_id(session),
-        "status": session_status(session),
-        "children_running": sum(
-            1 for kid in kids if session_status(kid) == "running"
-        ),
-        "children_count": len(kids),
-    }
-
-
-def list_sessions(limit: int = 20, reuse_snapshot: bool = False) -> list[dict]:
-    raw = _session_snapshot_get() if reuse_snapshot else None
-    if raw is None:
-        raw = fetch_all_sessions()
-        if not reuse_snapshot:
-            _session_snapshot_set(raw)
-    if not raw:
-        return []
-    by_parent = _children_by_parent(raw)
-    _title_state_prune({
-        s.get("id") for s in raw if isinstance(s, dict) and s.get("id")
-    })
-    raw.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
-    chosen = raw[:limit]
-    if chosen:
-        with ThreadPoolExecutor(max_workers=min(5, len(chosen))) as pool:
-            futures = [
-                pool.submit(session_title, s.get("id") or "", s)
-                if _needs_title(s) else None
-                for s in chosen
-            ]
-            titles = [
-                future.result() if future is not None else (s.get("title") or "").strip()
-                for s, future in zip(chosen, futures)
-            ]
-    else:
-        titles = []
-    result = []
-    for s, title in zip(chosen, titles):
-        sid = s.get("id") or ""
-        if sid and not _needs_title(s):
-            _title_state_forget(sid)
-        result.append(_session_item(s, title, by_parent))
-    return result
-
-
 TREE_DEPTH_LIMIT = 1
-
-
-def _children_of(sid: str) -> list[dict]:
-    status, data = _api(
-        "GET", f"/api/session?parentID={quote(sid, safe='')}&limit=200")
-    if status != 200 or not isinstance(data, dict):
-        return []
-    items = data.get("data") or []
-    if not isinstance(items, list):
-        return []
-    children = [c for c in items if isinstance(c, dict)]
-    children.sort(
-        key=lambda s: (s.get("time") or {}).get("updated") or 0,
-        reverse=True,
-    )
-    return children
-
-
-def session_tree(parts: list[str]):
-    """Run tree rows: parent and direct children, without blocking on shell calls."""
-    sid = parts[0]
-    status, response = _api("GET", f"/api/session/{sid}")
-    if status != 200 or not isinstance(response, dict):
-        return status, response if isinstance(response, dict) else {
-            "error": "session not found"}
-    session = response.get("data") if isinstance(response.get("data"), dict) else response
-    if not isinstance(session, dict):
-        return 404, {"error": "session not found"}
-    sid = session.get("id") or sid
-    session = {**session, "id": sid}
-    children_raw = _children_of(sid) if TREE_DEPTH_LIMIT >= 1 else []
-    entries = [session] + children_raw
-    with ThreadPoolExecutor(max_workers=min(5, len(entries))) as pool:
-        futures = [
-            pool.submit(session_title, entry.get("id") or "", entry)
-            for entry in entries
-        ]
-        titles = [future.result() for future in futures]
-    parent_item = _session_item(
-        session, titles[0], {sid: children_raw})
-    children = [
-        _session_item(child, title, {})
-        for child, title in zip(children_raw, titles[1:])
-    ]
-    return 200, {
-        "session": parent_item,
-        "children": children,
-        "depth_limit": TREE_DEPTH_LIMIT,
-    }
-
-
-def _history_cache_get(
-    sid: str, updated: int, limit: int,
-) -> tuple[list[dict] | None, int]:
-    """Cached messages for `updated` when they cover `limit` or the full history."""
-    with _HISTORY_CACHE_LOCK:
-        generation = _HISTORY_CACHE_GEN.get(sid, 0)
-        cached = _HISTORY_CACHE.get(sid)
-        if cached is not None and cached[0][0] == updated:
-            cached_limit = cached[0][1]
-            messages = cached[1]
-            complete = bool(cached[2]) if len(cached) > 2 else False
-            if cached_limit >= limit or complete or len(messages) >= limit:
-                return messages, generation
-    return None, generation
-
-
-def _history_cache_set(
-    sid: str,
-    key: tuple[int, int],
-    messages: list[dict],
-    generation: int,
-    complete: bool = False,
-) -> None:
-    with _HISTORY_CACHE_LOCK:
-        if _HISTORY_CACHE_GEN.get(sid, 0) != generation:
-            return
-        cached = _HISTORY_CACHE.get(sid)
-        if cached is not None and cached[0][0] > key[0]:
-            return
-        if cached is not None and cached[0][0] == key[0]:
-            old_complete = bool(cached[2]) if len(cached) > 2 else False
-            if not complete and (old_complete or len(cached[1]) >= len(messages)):
-                return
-        _HISTORY_CACHE[sid] = (key, messages, complete)
-
-
-def _history_cache_invalidate(sid: str) -> None:
-    with _HISTORY_CACHE_LOCK:
-        _HISTORY_CACHE.pop(sid, None)
-        _TITLE_CACHE.pop(sid, None)
-        _HISTORY_CACHE_GEN[sid] = _HISTORY_CACHE_GEN.get(sid, 0) + 1
-    _session_snapshot_clear()
-
-
-def _history_cache_prune(ids: set[str]) -> None:
-    with _HISTORY_CACHE_LOCK:
-        for sid in list(_HISTORY_CACHE):
-            if sid not in ids:
-                del _HISTORY_CACHE[sid]
-        for sid in list(_TITLE_CACHE):
-            if sid not in ids:
-                del _TITLE_CACHE[sid]
-
-
-def session_messages(sid: str, updated, limit: int) -> list[dict]:
-    """Latest `limit` messages of a session for the list preview; cached by updated.
-
-    The cache holds the whole visible window of the fetch, so a later list
-    request with a larger `history` limit reuses it instead of fetching again.
-    """
-    key = None
-    generation = 0
-    if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
-        key = (updated, limit)
-        cached, generation = _history_cache_get(sid, updated, limit)
-        if cached is not None:
-            return cached[-max(1, limit):]
-    try:
-        status, response, messages, complete = _recent_turns(sid, limit)
-        if status != 200:
-            return []
-    except Exception:
-        return []
-    if key is not None:
-        _history_cache_set(sid, key, messages, generation, complete)
-    return messages[-max(1, limit):]
-
-
-def session_overview(limit: int = 20, history_limit: int = 0) -> list[dict]:
-    """Sessions with derived titles, optionally latest messages, fetched concurrently."""
-    sessions = list_sessions(limit, reuse_snapshot=history_limit > 0)
-    ids = {s["id"] for s in sessions if s.get("id")}
-    _history_cache_prune(ids)
-    if not sessions:
-        return sessions
-    history_futures = {}
-    if history_limit > 0:
-        workers = len(sessions)
-        with ThreadPoolExecutor(max_workers=min(workers, HISTORY_WORKERS)) as pool:
-            for s in sessions:
-                sid = s.get("id")
-                if not sid:
-                    continue
-                history_futures[sid] = pool.submit(
-                    session_messages, sid, s.get("updated"), history_limit)
-    else:
-        # A cold list still needs Lavish URLs from message text; scan the latest
-        # window for sessions without a cached preview and remember what it finds.
-        pending = [
-            s for s in sessions
-            if s.get("id") and _cached_session_messages(s["id"], s.get("updated")) is None
-        ]
-        if pending:
-            with ThreadPoolExecutor(max_workers=min(len(pending), HISTORY_WORKERS)) as pool:
-                futures = [
-                    pool.submit(session_messages, s["id"], s.get("updated"), 1)
-                    for s in pending
-                ]
-                for future in futures:
-                    future.result()
-    for s in sessions:
-        sid = s.get("id")
-        if history_limit > 0:
-            history_future = history_futures.get(sid)
-            s["messages"] = history_future.result() if history_future is not None else []
-        messages = s.get("messages") if history_limit > 0 else None
-        if messages is None:
-            messages = _cached_session_messages(sid, s.get("updated")) if sid else None
-        pages = session_pages(sid, messages) if sid else []
-        s["page"] = pages[-1]["url"] if pages else None
-        s["pages"] = pages
-    return sessions
-
-
-def create_session(title: str, agent: str = "general") -> tuple[int, dict]:
-    body = {"title": title, "agent": agent, "location": {"directory": SESSION_DIRECTORY}}
-    return _api("POST", "/api/session", body=body)
-
-
-def send_sentence(sid: str, text: str) -> tuple[int, dict]:
-    return _api("POST", f"/api/session/{sid}/prompt", body={"text": text})
-
-
-def delete_session(sid: str) -> tuple[int, dict]:
-    return _api("DELETE", f"/api/session/{sid}")
 
 
 def _model_list_path(directory: str) -> str:
@@ -783,222 +319,10 @@ def parse_model_ref(ref) -> dict | None:
     return {"id": mid.strip(), "providerID": provider.strip(), "variant": variant}
 
 
-def list_models(directory: str | None = None) -> tuple[int, dict]:
-    """Chat models for the session directory, cached briefly in memory."""
-    directory = directory or SESSION_DIRECTORY
-    now = time.monotonic()
-    with _MODEL_CACHE_LOCK:
-        cached = _MODEL_CACHE.get(directory)
-        if cached is not None and now - cached[0] < MODEL_CACHE_TTL:
-            return 200, {"models": [dict(m) for m in cached[1]]}
-    status, response = _api("GET", _model_list_path(directory))
-    if status != 200:
-        return status, {"error": _error_text(response, "model list unavailable")}
-    if not isinstance(response, dict) or not isinstance(response.get("data"), list):
-        return 502, {"error": "invalid model list from opencode"}
-    models = []
-    for info in response["data"]:
-        if isinstance(info, dict) and info.get("type") not in (None, "chat"):
-            continue
-        model = parse_model(info)
-        if model is not None:
-            models.append(model)
-    with _MODEL_CACHE_LOCK:
-        _MODEL_CACHE[directory] = (now, models)
-    return 200, {"models": [dict(m) for m in models]}
-
-
-def session_model(sid: str) -> tuple[int, dict]:
-    status, response = _api("GET", f"/api/session/{sid}")
-    if status != 200:
-        return status, {"error": _error_text(response, "session unavailable")}
-    data = response.get("data") if isinstance(response, dict) else None
-    if not isinstance(data, dict):
-        return 502, {"error": "invalid session from opencode"}
-    model = parse_model_ref(data.get("model"))
-    if model is None:
-        location = data.get("location")
-        directory = location.get("directory") if isinstance(location, dict) else None
-        if not isinstance(directory, str) or not directory.strip():
-            directory = SESSION_DIRECTORY
-        query = urlencode({"location[directory]": directory})
-        status, default = _api("GET", f"/api/model/default?{query}")
-        if status != 200:
-            return status, {"error": _error_text(default, "default model unavailable")}
-        info = default.get("data") if isinstance(default, dict) else None
-        if isinstance(info, dict):
-            experimental = info.get("experimental")
-            experimental = experimental if isinstance(experimental, dict) else {}
-            variant = experimental.get("defaultVariant")
-            if not isinstance(variant, str) or not variant.strip():
-                variant = "default"
-            ref = parse_model_ref({
-                "id": info.get("id") or info.get("modelID"),
-                "providerID": info.get("providerID"),
-                "variant": variant,
-            })
-            if ref is not None:
-                model = ref
-    if model is None:
-        return 404, {"error": "no model set for session"}
-    return 200, model
-
-
-def switch_session_model(sid: str, data: dict) -> tuple[int, dict]:
-    ref = data.get("model") if isinstance(data, dict) else None
-    if not isinstance(ref, dict):
-        return 400, {"error": "model must be an object"}
-    mid = ref.get("id")
-    provider = ref.get("providerID")
-    if not isinstance(mid, str) or not mid.strip():
-        return 400, {"error": "model.id missing"}
-    if not isinstance(provider, str) or not provider.strip():
-        return 400, {"error": "model.providerID missing"}
-    variant = ref.get("variant")
-    if variant is not None and not isinstance(variant, str):
-        return 400, {"error": "model.variant must be a string"}
-    mid, provider = mid.strip(), provider.strip()
-    variant = variant.strip() if isinstance(variant, str) else ""
-    status, listing = list_models()
-    if status != 200:
-        return status, listing
-    candidate = next((
-        m for m in listing["models"]
-        if m["id"] == mid and m["providerID"] == provider
-    ), None)
-    if candidate is None:
-        return 400, {"error": f"unknown model: {provider}/{mid}"}
-    if variant and variant != "default" and variant not in candidate["variants"]:
-        return 400, {"error": f"unknown variant {variant} for {provider}/{mid}"}
-    body = {"model": {"id": mid, "providerID": provider}}
-    if variant:
-        body["model"]["variant"] = variant
-    status, response = _api("POST", f"/api/session/{sid}/model", body=body)
-    if status not in (200, 201, 204):
-        return status, {"error": _error_text(response, "model switch failed")}
-    return 200, {"id": mid, "providerID": provider, "variant": variant or "default"}
-
-
-def session_history(sid: str, limit: int = 50, latest: bool = False) -> tuple[int, dict | list | str]:
-    order = "desc" if latest else "asc"
-    limit = min(limit, OPENCODE_MESSAGE_LIMIT_MAX)
-    status, response = _api("GET", f"/api/session/{sid}/message?order={order}&limit={limit}")
-    if latest and isinstance(response, dict) and isinstance(response.get("data"), list):
-        response = {**response, "data": list(reversed(response["data"]))}
-    return status, response
-
-
 HISTORY_OVERFETCH = 4
 HISTORY_RAW_MIN = 20
 # opencode rejects message requests with limit > 200.
 HISTORY_RAW_MAX = min(OPENCODE_MESSAGE_LIMIT_MAX, 200)
-
-
-def _recent_turns(sid: str, limit: int = 50):
-    """Visible messages of one bounded raw window, oldest first.
-
-    Returns `(status, response, messages, complete)`. `messages` is the whole
-    visible window, not cut to `limit`, so callers can cache it and serve a
-    later larger limit from the same fetch. `complete` is true when the raw
-    window was not truncated, so `messages` is the session's full history.
-    """
-    wanted = max(1, limit)
-    raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
-    page_scope = SESSION_PAGES.scope(sid)
-    while True:
-        status, response = session_history(sid, raw_limit, latest=True)
-        if status != 200 or not isinstance(response, dict):
-            return status, response, [], False
-        raw = response.get("data")
-        raw = raw if isinstance(raw, list) else []
-        truncated = len(raw) >= raw_limit
-        messages = chat_turns(raw)
-        # A window cut inside a multi-step answer starts with an incomplete assistant turn.
-        if truncated:
-            while messages and messages[0].get("role") == "assistant":
-                messages.pop(0)
-        if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
-            page_scope.remember(pages_from_messages(messages))
-            return 200, response, messages, not truncated
-        raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
-
-
-def recent_messages(sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
-    """Latest `limit` visible chat messages, oldest first.
-
-    opencode counts raw history entries, including blank assistant steps and idle
-    messages, so fetch a bounded window and grow it only while fewer visible
-    messages than requested were found.
-    """
-    status, response, messages, _ = _recent_turns(sid, limit)
-    if status != 200:
-        return status, response
-    return 200, {"messages": messages[-max(1, limit):]}
-
-
-def _message_page(sid: str, limit: int, cursor: str | None = None):
-    limit = min(max(1, limit), HISTORY_RAW_MAX)
-    if cursor:
-        path = (f"/api/session/{sid}/message?limit={limit}"
-                f"&cursor={quote(cursor, safe='')}")
-    else:
-        path = f"/api/session/{sid}/message?order=desc&limit={limit}"
-    return _api("GET", path)
-
-
-def history_page(sid: str, limit: int = 50, before: str | None = None):
-    """Older page of visible chat turns, following opencode's backward cursor.
-
-    `before` is the opaque cursor from the previous page's `next`; an empty
-    value starts at the newest page. Raw pages are consumed whole so `next`
-    stays aligned. If a page starts inside a multi-step assistant turn, older
-    pages are joined until that turn is whole. Duplicate raw ids across pages
-    are dropped so overlapping page boundaries never repeat visible messages.
-    """
-    wanted = max(1, limit)
-    raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
-    page_scope = SESSION_PAGES.scope(sid)
-    cursor = before or None
-    raw: list = []
-    seen_ids: set[str] = set()
-    next_cursor = None
-    turns: list[dict] = []
-    while True:
-        status, response = _message_page(sid, raw_limit, cursor)
-        if status != 200 or not isinstance(response, dict):
-            return status, response
-        data = response.get("data")
-        page = data if isinstance(data, list) else []
-        cursor_info = response.get("cursor")
-        page_next = cursor_info.get("next") if isinstance(cursor_info, dict) else None
-        next_cursor = page_next if isinstance(page_next, str) and page_next else None
-        oldest_first = []
-        for msg in reversed(page):
-            if isinstance(msg, dict):
-                mid = msg.get("id")
-                if isinstance(mid, str) and mid:
-                    if mid in seen_ids:
-                        continue
-                    seen_ids.add(mid)
-            oldest_first.append(msg)
-        raw = oldest_first + raw
-        turns = chat_turns(raw)
-        if not page:
-            next_cursor = None
-            break
-        if not next_cursor:
-            break
-        if (raw and _is_assistant(raw[0])) or len(turns) < wanted:
-            cursor = next_cursor
-            continue
-        break
-    page_scope.remember(pages_from_messages(turns))
-    return 200, {"messages": turns, "next": next_cursor,
-                 "has_more": next_cursor is not None}
-
-
-def wait_for_turn(sid: str) -> tuple[int, dict | list | str]:
-    return _api("POST", f"/api/experimental/session/{sid}/wait", timeout=WAIT_TIMEOUT)
 
 
 def _message_time(msg: dict):
@@ -1104,34 +428,6 @@ class HistoryWindow:
             return {"changed": True, "hash": current, "reset": False, "messages": tail}
         window = _visible_history(self.raw, limit, truncated=truncated)
         return {"changed": True, "hash": current, "reset": True, "messages": window}
-
-
-def history_window(sid: str, limit: int = HISTORY_HASH_LIMIT):
-    page_scope = SESSION_PAGES.scope(sid)
-    status, response = session_history(sid, limit, latest=True)
-    if status != 200:
-        return status, response, None
-    raw = response.get("data") if isinstance(response, dict) else []
-    raw = raw if isinstance(raw, list) else []
-    page_scope.remember(pages_from_messages(chat_turns(raw)))
-    return 200, response, raw
-
-
-def history_hash_document(sid: str) -> tuple[int, dict]:
-    status, response, raw = history_window(sid)
-    if status != 200:
-        return status, response
-    return 200, {"hash": HistoryWindow(raw).window_hash()}
-
-
-def history_delta(sid: str, after: str, limit: int = 50) -> tuple[int, dict]:
-    fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
-    status, response, raw = history_window(sid, fetch_limit)
-    if status != 200:
-        return status, response
-    document = HistoryWindow(raw).delta(
-        after, limit, truncated=len(raw) >= fetch_limit)
-    return 200, document
 
 
 def _anchored_messages(raw: list, since: int | None = None,
@@ -1369,71 +665,6 @@ def _tool_call_output(state: dict) -> str:
     return ""
 
 
-def session_tool_calls(sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
-    """Long-running or still running shell calls from the history, oldest first."""
-    status, response = session_history(sid, limit=limit, latest=True)
-    if status != 200 or not isinstance(response, dict):
-        return []
-    raw = response.get("data")
-    raw = raw if isinstance(raw, list) else []
-    calls: list[dict] = []
-    for msg in raw:
-        if not isinstance(msg, dict) or msg.get("type") != "assistant":
-            continue
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        turn_time = _message_time(msg)
-        for part in content:
-            if not isinstance(part, dict) or part.get("type") != "tool":
-                continue
-            name = part.get("name")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            if name.strip().lower() not in ("shell", "bash"):
-                continue
-            state = part.get("state")
-            if not isinstance(state, dict):
-                continue
-            status_name = state.get("status")
-            if not isinstance(status_name, str) or not status_name.strip():
-                continue
-            status_name = status_name.strip()
-            part_time = part.get("time") if isinstance(part.get("time"), dict) else {}
-            ran = part_time.get("ran")
-            completed = part_time.get("completed")
-            active = status_name.lower() in ("running", "streaming")
-            long_running = (
-                isinstance(ran, (int, float)) and isinstance(completed, (int, float))
-                and completed - ran >= SHELL_LONG_RUNNING_MS
-            )
-            if not active and not long_running:
-                continue
-            inp = state.get("input")
-            command = ""
-            if isinstance(inp, dict):
-                raw_cmd = inp.get("command")
-                if isinstance(raw_cmd, str):
-                    command = raw_cmd
-            elif isinstance(inp, str):
-                command = inp
-            call_id = part.get("id")
-            if not isinstance(call_id, str) or not call_id.strip():
-                call_id = part.get("callID")
-            if not isinstance(call_id, str):
-                call_id = ""
-            created = part_time.get("created")
-            calls.append({
-                "id": call_id,
-                "tool": name.strip().lower(),
-                "command": command,
-                "status": status_name,
-                "output": _tool_call_output(state),
-                "time": created if isinstance(created, (int, float)) else turn_time,
-            })
-    return calls
-
-
 def chat_turns(raw: list) -> list[dict]:
     """User and assistant turns oldest first: role, text, time, assistant agent.
 
@@ -1503,7 +734,8 @@ def chat_turns(raw: list) -> list[dict]:
 # ------------------------------------------------------------ lavish pages
 
 LAVISH_PAGE_RE = re.compile(
-    r"https?://[^\s<>()\[\]{}\"'`*_~]*:4387/session/[^\s<>()\[\]{}\"'`*_~]+"
+    r"https?://[^\s<>()\[\]{}\"'`*_~]*:4387/session/[^\s<>()\[\]{}\"'`*_~]+",
+    re.IGNORECASE,
 )
 
 
@@ -1539,10 +771,6 @@ def extract_lavish_urls(text) -> list[str]:
 def message_page(text) -> str | None:
     urls = extract_lavish_urls(text)
     return urls[-1] if urls else None
-
-
-def _page_path(sid: str) -> Path:
-    return PAGES / f"{_safe_sid(sid)}.json"
 
 
 def _now_ms() -> int:
@@ -1589,117 +817,6 @@ def _merge_pages(stored, entries) -> list[dict]:
     ]
 
 
-class _PageScope:
-    def __init__(self, pages: "SessionPages", sid: str, generation: int):
-        self._pages = pages
-        self._sid = sid
-        self._generation = generation
-
-    def remember(self, entries) -> None:
-        self._pages._remember(self._sid, entries, self._generation)
-
-    def remember_urls(self, urls: list[str], timestamp=None) -> None:
-        if not urls:
-            return
-        updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
-        self.remember([{"url": url, "updated": updated} for url in urls])
-
-
-class SessionPages:
-    """Owns page files, the delete generation and the page lock.
-
-    Callers capture a scope before a long operation and remember through it;
-    a delete invalidates scopes so an in-flight operation cannot recreate the
-    file after the session is gone.
-    """
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._generations: dict[str, int] = {}
-
-    def _generation(self, sid: str) -> int:
-        with self._lock:
-            return self._generations.get(sid, 0)
-
-    def scope(self, sid: str) -> _PageScope:
-        return _PageScope(self, sid, self._generation(sid))
-
-    def pages(self, sid: str) -> list[dict]:
-        with _session_lock(sid, "page"):
-            return self._read(sid)
-
-    def _read(self, sid: str) -> list[dict]:
-        path = _page_path(sid)
-        if not path.exists():
-            return []
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError):
-            return []
-        if not isinstance(data, list):
-            return []
-        return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
-
-    def add(self, sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
-        url = url.strip()
-        with _session_lock(sid, "page"):
-            pages = self._read(sid)
-            existing = next((p for p in pages if p.get("url") == url), None)
-            if title is None:
-                title = existing.get("title", "") if existing else ""
-            pages = [p for p in pages if p.get("url") != url]
-            entry = {"url": url, "title": title, "updated": _now_ms()}
-            pages.append(entry)
-            _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
-        return entry, pages
-
-    def remember(self, sid: str, entries) -> None:
-        """Remember entries now; in-flight callers should capture scope() first."""
-        self.scope(sid).remember(entries)
-
-    def delete(self, sid: str) -> None:
-        """Remove a session's page file and invalidate in-flight scopes."""
-        with _session_lock(sid, "page"):
-            with self._lock:
-                self._generations[sid] = self._generations.get(sid, 0) + 1
-            try:
-                _page_path(sid).unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    def _remember(self, sid: str, entries, generation: int) -> None:
-        if not entries:
-            return
-        with _session_lock(sid, "page"):
-            with self._lock:
-                if self._generations.get(sid, 0) != generation:
-                    return
-            stored = self._read(sid)
-            pages = _merge_pages(stored, entries)
-            if pages != stored:
-                _atomic_write(_page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
-
-
-SESSION_PAGES = SessionPages()
-
-
-def get_pages(sid: str) -> list[dict]:
-    return SESSION_PAGES.pages(sid)
-
-
-def add_page(sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
-    return SESSION_PAGES.add(sid, url, title)
-
-
-def remember_page_entries(sid: str, entries) -> None:
-    """Keep Lavish URLs found in messages without overwriting stored titles."""
-    SESSION_PAGES.scope(sid).remember(entries)
-
-
-def remember_pages(sid: str, urls: list[str], timestamp=None) -> None:
-    SESSION_PAGES.scope(sid).remember_urls(urls, timestamp)
-
-
 def pages_from_messages(messages) -> list[dict]:
     entries: list[dict] = []
     for msg in messages or []:
@@ -1716,20 +833,6 @@ def pages_from_messages(messages) -> list[dict]:
             entries = [entry for entry in entries if entry["url"] != url]
             entries.append({"url": url, "title": "", "updated": ts})
     return entries
-
-
-def session_pages(sid: str, messages=None) -> list[dict]:
-    return _merge_pages(get_pages(sid), pages_from_messages(messages))
-
-
-def _cached_session_messages(sid: str, updated=None):
-    with _HISTORY_CACHE_LOCK:
-        cached = _HISTORY_CACHE.get(sid)
-    if cached is None:
-        return None
-    if isinstance(updated, int) and not isinstance(updated, bool) and cached[0][0] != updated:
-        return None
-    return cached[1]
 
 
 # ------------------------------------------------------------ car pages
@@ -2706,31 +1809,6 @@ def fetch_lavish_html(url: str, timeout: float = LAVISH_HTTP_TIMEOUT) -> str:
     return html
 
 
-def latest_page_url(sid: str, messages=None) -> str | None:
-    pages = session_pages(sid, messages)
-    return pages[-1]["url"] if pages else None
-
-
-def car_page_for_session(sid: str, url: str | None = None,
-                         form: dict | None = None) -> dict:
-    """Fetch and convert the session's Lavish page; raises LookupError when absent."""
-    raw_url = url.strip() if isinstance(url, str) else ""
-    if raw_url and not is_lavish_url(raw_url):
-        raise ValueError("url must be an http(s) Lavish review URL on port 4387")
-    if not raw_url:
-        raw_url = latest_page_url(sid) or ""
-    if not raw_url:
-        raise LookupError("no Lavish page for session")
-    stored = {page["url"]: page for page in get_pages(sid)}
-    title = stored.get(raw_url, {}).get("title", "")
-    html = fetch_lavish_html(raw_url)
-    page = lavish_html_to_car_page(html, raw_url, title)
-    if form:
-        _car_page_apply_form(page, form)
-        page["rows"] = _car_page_rows(page)
-    return page
-
-
 def post_lavish_prompt(url: str, text: str, element: str = "",
                        label: str = "", timeout: float = LAVISH_HTTP_TIMEOUT,
                        selector: str | None = None) -> dict:
@@ -2911,56 +1989,8 @@ def apply_car_page_interaction(page: dict, element: str, action: str,
     raise ValueError("unknown element")
 
 
-def interact_with_car_page(sid: str, data: dict) -> dict:
-    """Apply a car interaction, queue it for the Lavish agent and return the page."""
-    url = data.get("url")
-    if url is not None and not isinstance(url, str):
-        raise ValueError("url must be a string")
-    raw_url = url.strip() if isinstance(url, str) else ""
-    if raw_url and not is_lavish_url(raw_url):
-        raise ValueError("url must be an http(s) Lavish review URL on port 4387")
-    if not raw_url:
-        raw_url = latest_page_url(sid) or ""
-    if not raw_url:
-        raise LookupError("no Lavish page for session")
-    element = data.get("element", data.get("element_id", data.get("elementId")))
-    action = data.get("action", "tap")
-    value = data.get("value", "")
-    if value is None:
-        value = ""
-    if not isinstance(element, str) or not isinstance(action, str) or not isinstance(value, str):
-        raise ValueError("element, action and value must be strings")
-    stored = {page["url"]: page for page in get_pages(sid)}
-    title = stored.get(raw_url, {}).get("title", "")
-    html = fetch_lavish_html(raw_url)
-    page = lavish_html_to_car_page(html, raw_url, title)
-    _car_page_apply_form(page, data)
-    updated, prompt, label = apply_car_page_interaction(page, element, action, value)
-    selector = _car_page_selector(updated, _clean_text(element),
-                                  _clean_text(action).lower(), value)
-    post_lavish_prompt(raw_url, prompt, element, label, selector=selector)
-    # The agent updates the Lavish artifact asynchronously; the car keeps the
-    # immediate overlay state and refreshes the model on the next load.
-    return updated
-
-# ------------------------------------------------------------ channel profile
-
-_LOCKS_GUARD = threading.Lock()
-_SESSION_LOCKS: dict[tuple[str, str], threading.RLock] = {}
-
-
 def _safe_sid(sid: str) -> str:
     return "".join(c for c in sid if c.isalnum() or c in "_-")
-
-
-def _session_lock(sid: str, kind: str) -> threading.RLock:
-    key = (kind, _safe_sid(sid))
-    with _LOCKS_GUARD:
-        lock = _SESSION_LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _SESSION_LOCKS[key] = lock
-        return lock
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -2978,415 +2008,1775 @@ def _atomic_write(path: Path, text: str) -> None:
         raise
 
 
-def _meta_path(sid: str) -> Path:
-    return META / f"{_safe_sid(sid)}.json"
+class Bridge:
+    """The bridge's state and use cases in one object.
 
+    Paths, caches and locks live here, and the state directory is injected:
+    a test builds ``Bridge(tmp_path)`` and calls the use cases directly, with
+    no server, threads or module reload. Module-level names stay bound to a
+    default instance so the script keeps working.
+    """
 
-def _card_path(sid: str) -> Path:
-    return CARDS / f"{_safe_sid(sid)}.json"
+    def __init__(self, state: "Path | str | None" = None):
+        raw = "" if state is None else str(state).strip()
+        if not raw:
+            raw = os.environ.get("AGENT_EVERYWHERE_STATE", "").strip()
+        self.state = Path(raw) if raw else Path.home() / ".local/share/agent-everywhere"
+        self.meta_dir = self.state / "meta"
+        self.cards_dir = self.state / "cards"
+        self.turns_dir = self.state / "turns"
+        self.pages_dir = self.state / "pages"
+        self.session_directory = (
+            os.environ.get("AGENT_EVERYWHERE_SESSION_DIRECTORY", "").strip()
+            or "/home/pi/code"
+        )
+        self.TURN_GRACE = TURN_GRACE
+        self.WAIT_RETRY = WAIT_RETRY
+        self.PARTIAL_POLL = PARTIAL_POLL
+        # Per-session message previews keyed by (session updated, limit). The
+        # updated timestamp comes from opencode, so a new turn makes the key miss.
+        self._HISTORY_CACHE: dict = {}
+        # Derived titles for blank/generic opencode titles, keyed by updated.
+        self._TITLE_CACHE: dict = {}
+        # Title state per session:
+        #   pending  opencode title is blank/generic, so a prompt may supply the title
+        #   settled  title is final (written by the bridge or passed on create)
+        #   title    title to show from GET /sessions while opencode still reports blank
+        self._TITLE_STATE: dict = {}
+        # Bumped on every invalidation so an in-flight fetch cannot repopulate a
+        # preview after a say, decision or delete landed.
+        self._HISTORY_CACHE_GEN: dict = {}
+        self._HISTORY_CACHE_LOCK = threading.Lock()
+        self._PAGE_GEN: dict = {}
+        self._MODEL_CACHE: dict = {}
+        self._MODEL_CACHE_LOCK = threading.Lock()
+        self._LOCKS_GUARD = threading.Lock()
+        self._SESSION_LOCKS: dict = {}
+        self._TURN_LOCK = threading.Lock()
+        self._INBOX_CACHE: dict[str, tuple[float, int, dict]] = {}
+        self._INBOX_CACHE_LOCK = threading.Lock()
+        self._ACTIVE_LOCK = threading.Lock()
+        self._ACTIVE_TURNS: set = set()
+        self._SESSION_SNAPSHOT: tuple[float, list[dict]] | None = None
+        self._SESSION_SNAPSHOT_LOCK = threading.Lock()
+        self._GO_KEY: str | None = None
 
-
-def get_channel(sid: str) -> dict:
-    path = _meta_path(sid)
-    if path.exists():
+    def __getattr__(self, name):
+        """Pure helpers and constants still live at module level."""
         try:
-            return json.loads(path.read_text())
-        except json.JSONDecodeError:
-            pass
-    return {}
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
 
+    # -- use cases: HTTP routes map onto these -------------------------------
+    def health(self) -> tuple[int, dict]:
+        return 200, {"ok": True, "state": str(self.state), "channels": list(CHANNELS)}
 
-def set_channel(sid: str, profile: dict) -> dict:
-    with _session_lock(sid, "meta"):
-        name = profile.get("channel") or "phone"
-        if name not in CHANNELS:
-            name = "phone"
-        preset = dict(CHANNELS[name])
-        inputs = profile.get("inputs")
-        if isinstance(inputs, list):
-            preset["inputs"] = [i for i in inputs if isinstance(i, str)]
-        existing = get_channel(sid)
-        device = profile["device"] if "device" in profile else existing.get("device")
-        feature = profile["feature"] if "feature" in profile else existing.get("feature")
-        data = {
-            "channel": name,
-            "label": preset["label"],
-            "inputs": preset["inputs"],
-            "outputs": preset["outputs"],
-            "rules": preset["rules"],
-            "device": device or "",
-            "feature": feature or "",
-            "changed": int(time.time()),
+    def turn_response(self, turn: dict) -> tuple[int, dict]:
+        state = turn.get("state")
+        user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
+        user_text = user.get("text") or ""
+        user_body = {"text": user_text, "time": user.get("time")}
+        user_page = user.get("page") or message_page(user_text)
+        if user_page:
+            user_body["page"] = user_page
+        if state == "done":
+            answer = turn.get("answer") or ""
+            body = {
+                "accepted": True,
+                "answer": answer,
+                "time": turn.get("time") or 0,
+                "user": user_body,
+            }
+            page = message_page(answer)
+            if page:
+                body["page"] = page
+            return 200, body
+        if state == "failed":
+            return 502, {"accepted": False, "error": turn.get("error") or "turn failed"}
+        partial = turn.get("partial") or ""
+        body = {
+            "accepted": True,
+            "pending": True,
+            "turn": turn.get("id"),
+            "partial": partial,
+            "user": user_body,
         }
-        _atomic_write(_meta_path(sid), json.dumps(data, ensure_ascii=False, indent=2))
-        return data
+        activity = turn.get("activity")
+        if activity:
+            body["activity"] = activity
+        page = message_page(partial)
+        if page:
+            body["page"] = page
+        return 202, body
 
+    def turn(self, sid: str, wanted: str | None) -> tuple[int, dict]:
+        turn = self.get_turn(sid, wanted)
+        if turn is None or (wanted and turn.get("id") != wanted):
+            return 404, {"error": "no turn for session"}
+        if turn.get("state") == "pending":
+            self.start_turn_monitor(sid, turn)
+        return self.turn_response(turn)
 
-def context_card(sid: str) -> str:
-    """Compact card put in front of every sentence."""
-    c = get_channel(sid)
-    if not c:
-        return ""
-    parts = [
-        f"channel: {c['channel']}",
-        f"inputs: {', '.join(c['inputs'])}",
-        f"outputs: {', '.join(c['outputs'])}",
-    ]
-    if c.get("device"):
-        parts.append(f"device: {c['device']}")
-    if c.get("feature"):
-        parts.append(f"feature: {c['feature']}")
-    parts.append("rules: " + "; ".join(c["rules"]))
-    return "[context card " + " | ".join(parts) + "]"
+    def history_window_hash(self, raw) -> str:
+        return HistoryWindow(raw if isinstance(raw, list) else []).window_hash()
 
+    def history_hash_route(self, sid: str) -> tuple[int, dict]:
+        status, response, raw = self.history_window(sid)
+        if status != 200:
+            return status, response
+        return 200, {"hash": self.history_window_hash(raw)}
 
-# ------------------------------------------------------------ decision card
+    def history_delta(self, sid: str, after: str, limit: int) -> tuple[int, dict]:
+        fetch_limit = HISTORY_HASH_FETCH if after else HISTORY_HASH_LIMIT
+        status, response, raw = self.history_window(sid, fetch_limit)
+        if status != 200:
+            return status, response
+        document = HistoryWindow(raw).delta(
+            after, limit, truncated=len(raw) >= fetch_limit)
+        return 200, document
 
-def get_card(sid: str) -> dict | None:
-    path = _card_path(sid)
-    if not path.exists():
-        return None
-    try:
-        card = json.loads(path.read_text())
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(card, dict) or card.get("closed"):
-        return None
-    return card
+    def create(self, data: dict) -> tuple[int, dict]:
+        # An empty title lets opencode name the session from the conversation.
+        title = (data.get("title") or "").strip()
+        status, response = self.create_session(title, data.get("agent") or "general")
+        if status == 200 and isinstance(response, dict):
+            new = (response.get("data") or {}).get("id")
+            if new:
+                normalized = _stored_title({"title": title})
+                self._title_state_set(
+                    new, normalized, pending=not normalized, settled=bool(normalized))
+                if data.get("channel"):
+                    self.set_channel(
+                        new, {"channel": data["channel"], "device": data.get("device")})
+            return 200, {"id": new}
+        return status, response
 
+    def _begin_turn(self, sid: str):
+        """Take the session turn lock, or return (None, (status, body))."""
+        turn_lock = self._session_lock(sid, "turn")
+        if not turn_lock.acquire(blocking=False):
+            return None, (409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+        pending = self.get_turn(sid)
+        if pending and pending.get("state") == "pending":
+            turn_lock.release()
+            return None, (409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            })
+        return turn_lock, None
 
-def set_card(sid: str, card: dict) -> dict:
-    _atomic_write(_card_path(sid), json.dumps(card, ensure_ascii=False, indent=2))
-    return card
+    def _user_body_from_response(
+        self, sid: str, response, prompt: str, generation: int,
+    ) -> tuple[dict, str | None]:
+        user = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(user, dict):
+            user = {}
+        user_time = _message_time(user)
+        user_id = user.get("id") if isinstance(user.get("id"), str) else None
+        user_text = user.get("text")
+        if user_text is None:
+            user_text = (user.get("payload") or {}).get("text") or prompt
+        body = {"text": strip_context_card(user_text), "time": user_time}
+        page = message_page(body["text"])
+        if page:
+            body["page"] = page
+        self.remember_pages(sid, extract_lavish_urls(body["text"]), user_time, generation)
+        return body, user_id
 
+    def _send_steered_turn(
+        self, sid: str, turn: dict, response, prompt: str, generation: int,
+    ) -> tuple[int, dict]:
+        """Accepted into the running turn: answer the sent prompt, not the turn's first."""
+        user_body, user_id = self._user_body_from_response(
+            sid, response, prompt, generation)
+        body = {
+            "accepted": True,
+            "pending": True,
+            "turn": turn.get("id"),
+            "partial": turn.get("partial") or "",
+            "user": user_body,
+        }
+        # opencode's user message id is also the inbox item id; the app matches a
+        # cancelled inbox row to this in-flight send by it.
+        if user_id:
+            body["user_id"] = user_id
+        activity = turn.get("activity")
+        if activity:
+            body["activity"] = activity
+        page = message_page(body["partial"])
+        if page:
+            body["page"] = page
+        return 202, body
 
-# ------------------------------------------------------------------- turns
+    def _start_turn(
+        self, sid: str, response, prompt: str, generation: int,
+    ) -> tuple[int, dict]:
+        """Create and monitor a new turn for an accepted prompt."""
+        user_body, user_id = self._user_body_from_response(
+            sid, response, prompt, generation)
+        self._history_cache_invalidate(sid)
+        self._write_title_from_history(sid)
+        turn = {
+            "id": uuid.uuid4().hex,
+            "state": "pending",
+            "created": int(time.time()),
+            "user": user_body,
+            "user_id": user_id,
+        }
+        self.set_turn(sid, turn)
+        done = threading.Event()
+        self.start_turn_monitor(sid, turn, done, generation)
+        done.wait(self.TURN_GRACE)
+        current = self.get_turn(sid)
+        return self.turn_response(
+            current if current and current.get("id") == turn["id"] else turn)
 
-_TURN_LOCK = threading.Lock()
-_ACTIVE_LOCK = threading.Lock()
-_ACTIVE_TURNS: set[tuple[str, str]] = set()
+    def _say_locked(self, sid: str, text: str) -> tuple[int, dict]:
+        """Post a sentence as a turn; the caller holds the session turn lock."""
+        generation = self._page_generation(sid)
+        card = self.context_card(sid)
+        prompt = f"{card}\n\n{text}" if card else text
+        status, response = self.send_sentence(sid, prompt)
+        if status not in (200, 201):
+            return status, {
+                "accepted": False,
+                "error": _error_text(response, "prompt failed"),
+            }
+        self._inbox_cache_invalidate(sid)
+        return self._start_turn(sid, response, prompt, generation)
 
-
-def _turn_path(sid: str) -> Path:
-    return TURNS / f"{_safe_sid(sid)}.json"
-
-
-def _turn_archive_dir(sid: str) -> Path:
-    return TURNS / "archive" / _safe_sid(sid)
-
-
-def _turn_archive_path(sid: str, turn_id: str) -> Path:
-    # The turn id comes from the request's query, so keep it a plain file name.
-    return _turn_archive_dir(sid) / f"{_safe_sid(turn_id)}.json"
-
-
-def _read_turn(sid: str) -> dict | None:
-    path = _turn_path(sid)
-    if not path.exists():
-        return None
-    try:
-        turn = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(turn, dict) or not turn.get("id"):
-        return None
-    return turn
-
-
-def _write_turn(sid: str, turn: dict) -> None:
-    TURNS.mkdir(parents=True, exist_ok=True)
-    _atomic_write(_turn_path(sid), json.dumps(turn, ensure_ascii=False, indent=2))
-
-
-def _archive_turn(sid: str, turn: dict) -> None:
-    """Keeps a replaced turn readable for clients still polling it."""
-    turn_id = turn.get("id")
-    if not isinstance(turn_id, str) or not turn_id:
-        return
-    directory = _turn_archive_dir(sid)
-    try:
-        _atomic_write(_turn_archive_path(sid, turn_id), json.dumps(turn, ensure_ascii=False))
-    except OSError:
-        # The archive only helps late pollers; a full disk must not fail the send.
-        return
-    cutoff = time.time() - TURN_ARCHIVE_TTL
-    for path in directory.iterdir():
+    def _deliver_prompt(self, sid: str, text: str) -> tuple[int, dict]:
+        """Post a prompt; a running turn steers instead of blocking the composer."""
+        generation = self._page_generation(sid)
+        card = self.context_card(sid)
+        prompt = f"{card}\n\n{text}" if card else text
+        turn_lock = self._session_lock(sid, "turn")
+        if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
+            return 409, {
+                "accepted": False,
+                "error": "a turn is already running in this session",
+            }
+        running = self.get_turn(sid)
+        running_pending = running if (running and running.get("state") == "pending") else None
+        if running_pending:
+            # Steer into the running turn without holding the lock across the
+            # opencode call, so several prompts can be in flight at once.
+            turn_lock.release()
+            status, response = self.send_sentence(sid, prompt)
+            if status not in (200, 201):
+                return status, {
+                    "accepted": False,
+                    "error": _error_text(response, "prompt failed"),
+                }
+            self._inbox_cache_invalidate(sid)
+            current = self.get_turn(sid)
+            if current and current.get("id") == running_pending["id"] \
+                    and current.get("state") == "pending":
+                self._history_cache_invalidate(sid)
+                return self._send_steered_turn(
+                    sid, current, response, prompt, generation)
+            # Turn ended while the prompt was in flight: create a turn for it.
+            if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
+                current = self.get_turn(sid)
+                if current and current.get("state") == "pending":
+                    self._history_cache_invalidate(sid)
+                    return self._send_steered_turn(
+                        sid, current, response, prompt, generation)
+                # Prompt already accepted by opencode: never 409 the client, that
+                # would make it retry and submit the same prompt again.
+                turn_lock.acquire()
+            try:
+                current = self.get_turn(sid)
+                if current and current.get("state") == "pending":
+                    self._history_cache_invalidate(sid)
+                    return self._send_steered_turn(
+                        sid, current, response, prompt, generation)
+                return self._start_turn(sid, response, prompt, generation)
+            finally:
+                turn_lock.release()
+        # No pending turn: hold lock across send+create to avoid double-create.
         try:
-            if path.is_file() and path.stat().st_mtime < cutoff:
-                path.unlink()
+            return self._say_locked(sid, text)
+        finally:
+            turn_lock.release()
+
+    def say(self, sid: str, data: dict) -> tuple[int, dict]:
+        text = (data.get("text") or "").strip()
+        if not text:
+            return 400, {"error": "text missing"}
+        return self._deliver_prompt(sid, text)
+
+    def audio(self, sid: str, body: bytes, content_type: str) -> tuple[int, dict]:
+        running = self.get_turn(sid)
+        pending_turn = bool(running and running.get("state") == "pending")
+        turn_lock = None
+        if not pending_turn:
+            turn_lock, error = self._begin_turn(sid)
+            if error is not None:
+                return error
+        try:
+            try:
+                pcm = self.audio_pcm(body, content_type)
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            if not pcm:
+                return 400, {"error": "audio body is empty"}
+            status, transcript = self.transcribe_pcm(pcm, sid)
+            if status != 200:
+                return status, {
+                    "accepted": False,
+                    "error": f"transcription failed: {transcript}",
+                }
+            # A voice message steers into a running turn like a typed prompt.
+            return (self._deliver_prompt(sid, transcript) if pending_turn
+                    else self._say_locked(sid, transcript))
+        finally:
+            if turn_lock is not None:
+                turn_lock.release()
+
+    def pages(self, sid: str, data: dict) -> tuple[int, dict]:
+        url = data.get("url")
+        if not isinstance(url, str) or not is_lavish_url(url.strip()):
+            return 400, {"error": "url must be an http(s) Lavish review URL on port 4387"}
+        title = data.get("title")
+        if title is not None and not isinstance(title, str):
+            return 400, {"error": "title must be a string"}
+        entry, pages = self.add_page(sid, url.strip(), title)
+        return 200, {"page": entry["url"], "pages": pages}
+
+    def card(self, sid: str, data: dict) -> tuple[int, dict]:
+        if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
+            return 400, {"error": "card must be an object with a questions list"}
+        with self._session_lock(sid, "card"):
+            card = self.set_card(sid, data)
+        return 200, card
+
+    def decision(self, sid: str, data: dict) -> tuple[int, dict]:
+        posted = False
+        with self._session_lock(sid, "card"):
+            card = self.get_card(sid)
+            if card is None:
+                return 404, {"error": "no card for session"}
+            data = data if isinstance(data, dict) else {}
+            question_id = data.get("question")
+            question = next((
+                q for q in card.get("questions") or []
+                if isinstance(q, dict) and q.get("id") == question_id
+            ), None)
+            if question is None:
+                return 400, {"error": "unknown question"}
+            option_id = data.get("option")
+            option = next((
+                o for o in question.get("options") or []
+                if isinstance(o, dict) and o.get("id") == option_id
+            ), None)
+            if option is None:
+                return 400, {"error": "unknown option"}
+            answers = card.get("answers")
+            if not isinstance(answers, dict):
+                answers = {}
+            if question_id in answers:
+                if answers[question_id] != option_id:
+                    return 409, {"error": "question already answered"}
+            else:
+                turn_lock = self._session_lock(sid, "turn")
+                if not turn_lock.acquire(blocking=False):
+                    return 409, {
+                        "accepted": False,
+                        "error": "a turn is already running in this session",
+                    }
+                try:
+                    pending = self.get_turn(sid)
+                    if pending and pending.get("state") == "pending":
+                        return 409, {
+                            "accepted": False,
+                            "error": "a turn is already running in this session",
+                        }
+                    sentence = (f"Decision: {question.get('label') or question_id}: "
+                                f"{option.get('label') or option_id}")
+                    context = self.context_card(sid)
+                    prompt = f"{context}\n\n{sentence}" if context else sentence
+                    status, response = self.send_sentence(sid, prompt)
+                    if status not in (200, 201):
+                        return status, {
+                            "accepted": False,
+                            "error": _error_text(response, "prompt failed"),
+                        }
+                    answers[question_id] = option_id
+                    card["answers"] = answers
+                    self.set_card(sid, card)
+                    posted = True
+                finally:
+                    turn_lock.release()
+            if data.get("end"):
+                card["closed"] = True
+                self.set_card(sid, card)
+            self._history_cache_invalidate(sid)
+        if posted:
+            self._write_title_from_history(sid)
+        return 200, card
+
+    def delete(self, sid: str) -> tuple[int, dict]:
+        status, response = self.delete_session(sid)
+        self._history_cache_invalidate(sid)
+        self._title_state_forget(sid)
+        for path in (self._meta_path(sid), self._card_path(sid)):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._forget_turns(sid)
+        self._inbox_cache_invalidate(sid)
+        self._delete_pages(sid)
+        return (200 if status < 400 else status), {"deleted": status < 400}
+
+    def car_page(self, sid: str, url: str | None,
+                 data: dict | None = None) -> tuple[int, dict]:
+        try:
+            page = self.car_page_for_session(sid, url, data)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        except LookupError as exc:
+            return 404, {"error": str(exc)}
+        except RuntimeError as exc:
+            return 502, {"error": str(exc)}
+        return 200, page
+
+    def interact(self, sid: str, data: dict) -> tuple[int, dict]:
+        try:
+            page = self.interact_with_car_page(sid, data)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        except LookupError as exc:
+            return 404, {"error": str(exc)}
+        except RuntimeError as exc:
+            return 502, {"error": str(exc)}
+        return 200, page
+
+    # -- state helpers -------------------------------------------------------
+    def session_kind(self, sid: str, session: dict) -> str:
+        """Icon kind for the session list and chat header.
+
+        An open decision card makes it "decision". Sessions in the software-factory
+        workspace are "factory" (their `opencode run` sessions have no agent). Otherwise
+        the opencode agent name is used when it is one of the four kinds; unknown or
+        missing names fall back to "general".
+        """
+        if self.get_card(sid) is not None:
+            return "decision"
+        if _in_factory_workspace(session):
+            return "factory"
+        agent = session.get("agent")
+        if isinstance(agent, str):
+            agent = agent.strip().lower()
+            if agent in SESSION_KINDS:
+                return agent
+        return "general"
+
+    def _derive_title(self, sid: str, updated) -> str:
+        """Title from the first user line, cached by the session's updated timestamp."""
+        key = None
+        generation = 0
+        if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
+            key = updated
+            with self._HISTORY_CACHE_LOCK:
+                generation = self._HISTORY_CACHE_GEN.get(sid, 0)
+                cached = self._TITLE_CACHE.get(sid)
+                if cached is not None and cached[0] == key:
+                    return cached[1]
+        status, response = self.session_history(sid, limit=5)
+        if status != 200 or not isinstance(response, dict):
+            return ""
+        raw = response.get("data")
+        title = content_title(chat_turns(raw if isinstance(raw, list) else []))
+        if key is not None:
+            with self._HISTORY_CACHE_LOCK:
+                if self._HISTORY_CACHE_GEN.get(sid, 0) == generation:
+                    cached = self._TITLE_CACHE.get(sid)
+                    if cached is None or cached[0] <= key:
+                        self._TITLE_CACHE[sid] = (key, title)
+        return title
+
+    def _title_state_forget(self, sid: str) -> None:
+        with self._HISTORY_CACHE_LOCK:
+            self._TITLE_STATE.pop(sid, None)
+
+    def _title_state_prune(self, ids: set[str]) -> None:
+        with self._HISTORY_CACHE_LOCK:
+            for sid in list(self._TITLE_STATE):
+                if sid not in ids:
+                    del self._TITLE_STATE[sid]
+
+    def _title_state_set(self, sid: str, title: str = "",
+                         pending: bool = False, settled: bool = False) -> None:
+        with self._HISTORY_CACHE_LOCK:
+            self._TITLE_STATE[sid] = {
+                "pending": pending,
+                "settled": settled,
+                "title": title,
+            }
+
+    def _title_pending(self, sid: str) -> bool:
+        with self._HISTORY_CACHE_LOCK:
+            state = self._TITLE_STATE.get(sid) or {}
+            return bool(state.get("pending")) and not state.get("settled")
+
+    def _write_title(self, sid: str, title: str) -> bool:
+        """Write a derived title back to opencode once, if it is not set yet."""
+        if not sid or not title:
+            return False
+        with self._session_lock(sid, "title"):
+            with self._HISTORY_CACHE_LOCK:
+                state = self._TITLE_STATE.get(sid) or {}
+                if state.get("settled"):
+                    return False
+            try:
+                status, response = self._api("GET", f"/api/session/{sid}")
+            except Exception:
+                return False
+            session = response.get("data") if status == 200 and isinstance(response, dict) else None
+            if not isinstance(session, dict):
+                return False
+            existing = _stored_title(session)
+            if existing:
+                self._title_state_set(sid, existing, settled=True)
+                return False
+            try:
+                status, _ = self._api("PATCH", f"/api/session/{sid}", body={"title": title})
+            except Exception:
+                return False
+            if status not in (200, 201, 204):
+                return False
+            self._title_state_set(sid, title, settled=True)
+            return True
+
+    def _derive_and_write_title(self, sid: str, updated) -> str:
+        title = self._derive_title(sid, updated)
+        if title:
+            self._write_title(sid, title)
+        return title
+
+    def _write_title_from_history(self, sid: str) -> bool:
+        """Write the first user line back after a prompt on a blank-title session."""
+        if not self._title_pending(sid):
+            return False
+        title = self._derive_title(sid, None)
+        if not title:
+            return False
+        return self._write_title(sid, title)
+
+    def session_title(self, sid: str, session: dict) -> str:
+        title = _stored_title(session)
+        if title:
+            if sid:
+                self._title_state_forget(sid)
+            return title
+        if not sid:
+            return ""
+        with self._HISTORY_CACHE_LOCK:
+            state = self._TITLE_STATE.get(sid) or {}
+            fallback = state.get("title") or ""
+            if not fallback and not state.get("settled"):
+                self._TITLE_STATE[sid] = {
+                    "pending": True,
+                    "settled": False,
+                    "title": state.get("title") or "",
+                }
+        if fallback:
+            return fallback
+        return self._derive_and_write_title(sid, (session.get("time") or {}).get("updated"))
+
+    def _fetch_all_sessions(self) -> list[dict]:
+        raw: list[dict] = []
+        seen: set[str] = set()
+        cursor = None
+        for _ in range(50):
+            path = f"/api/session?limit={SESSION_FETCH_LIMIT}"
+            if cursor:
+                path += f"&cursor={quote(str(cursor), safe='')}"
+            status, data = self._api("GET", path)
+            if status != 200 or not isinstance(data, dict):
+                break
+            page = data.get("data") or []
+            if not isinstance(page, list):
+                break
+            for item in page:
+                if not isinstance(item, dict):
+                    continue
+                sid = item.get("id")
+                if isinstance(sid, str):
+                    if sid in seen:
+                        continue
+                    seen.add(sid)
+                raw.append(item)
+            if len(page) < SESSION_FETCH_LIMIT:
+                break
+            cur = data.get("cursor")
+            nxt = cur.get("next") if isinstance(cur, dict) else None
+            if not nxt or nxt == cursor:
+                break
+            cursor = nxt
+        return raw
+
+    def _session_snapshot_get(self) -> list[dict] | None:
+        with self._SESSION_SNAPSHOT_LOCK:
+            if self._SESSION_SNAPSHOT is None:
+                return None
+            stamped, raw = self._SESSION_SNAPSHOT
+            if time.monotonic() - stamped > SESSION_SNAPSHOT_TTL:
+                return None
+            return raw
+
+    def _session_snapshot_set(self, raw: list[dict]) -> None:
+        with self._SESSION_SNAPSHOT_LOCK:
+            self._SESSION_SNAPSHOT = (time.monotonic(), raw)
+
+    def _session_snapshot_clear(self) -> None:
+        with self._SESSION_SNAPSHOT_LOCK:
+            self._SESSION_SNAPSHOT = None
+
+    def list_sessions(self, limit: int = 20, reuse_snapshot: bool = False) -> list[dict]:
+        raw = self._session_snapshot_get() if reuse_snapshot else None
+        if raw is None:
+            raw = self._fetch_all_sessions()
+            if not reuse_snapshot:
+                self._session_snapshot_set(raw)
+        if not raw:
+            return []
+        by_parent = _children_by_parent(raw)
+        self._title_state_prune({
+            s.get("id") for s in raw if isinstance(s, dict) and s.get("id")
+        })
+        raw.sort(key=lambda s: (s.get("time") or {}).get("updated") or 0, reverse=True)
+        chosen = raw[:limit]
+        if chosen:
+            with ThreadPoolExecutor(max_workers=min(5, len(chosen))) as pool:
+                futures = [
+                    pool.submit(self.session_title, s.get("id") or "", s)
+                    if _needs_title(s) else None
+                    for s in chosen
+                ]
+                titles = [
+                    future.result() if future is not None else (s.get("title") or "").strip()
+                    for s, future in zip(chosen, futures)
+                ]
+        else:
+            titles = []
+        result = []
+        for s, title in zip(chosen, titles):
+            sid = s.get("id") or ""
+            if sid and not _needs_title(s):
+                self._title_state_forget(sid)
+            result.append(self._session_item(s, title, by_parent))
+        return result
+
+    def _session_item(
+        self,
+        session: dict,
+        title: str,
+        children_by_parent: dict[str, list[dict]],
+    ) -> dict:
+        ts = session.get("time") or {}
+        sid = session.get("id") or ""
+        kids = children_by_parent.get(sid, []) if sid else []
+        return {
+            "id": session.get("id"),
+            "title": title,
+            "agent": session.get("agent"),
+            "kind": self.session_kind(sid, session),
+            "updated": ts.get("updated"),
+            "channel": self.get_channel(sid).get("channel"),
+            "parent_id": session_parent_id(session),
+            "status": session_status(session),
+            "children_running": sum(
+                1 for kid in kids if session_status(kid) == "running"
+            ),
+            "children_count": len(kids),
+        }
+
+    def _children_of(self, sid: str) -> list[dict]:
+        status, data = self._api(
+            "GET", f"/api/session?parentID={quote(sid, safe='')}&limit=200")
+        if status != 200 or not isinstance(data, dict):
+            return []
+        items = data.get("data") or []
+        if not isinstance(items, list):
+            return []
+        children = [c for c in items if isinstance(c, dict)]
+        children.sort(
+            key=lambda s: (s.get("time") or {}).get("updated") or 0,
+            reverse=True,
+        )
+        return children
+
+    def session_tree(self, parts: list[str]):
+        sid = parts[0] if isinstance(parts, (list, tuple)) and parts else str(parts)
+        status, response = self._api("GET", f"/api/session/{sid}")
+        if status != 200 or not isinstance(response, dict):
+            return status, response if isinstance(response, dict) else {
+                "error": "session not found"}
+        session = response.get("data") if isinstance(response.get("data"), dict) else response
+        if not isinstance(session, dict):
+            return 404, {"error": "session not found"}
+        sid = session.get("id") or sid
+        session = {**session, "id": sid}
+        children_raw = self._children_of(sid) if TREE_DEPTH_LIMIT >= 1 else []
+        entries = [session] + children_raw
+        with ThreadPoolExecutor(max_workers=min(5, len(entries) or 1)) as pool:
+            futures = [
+                pool.submit(self.session_title, entry.get("id") or "", entry)
+                for entry in entries
+            ]
+            titles = [future.result() for future in futures]
+        parent_item = self._session_item(
+            session, titles[0], {sid: children_raw})
+        children = [
+            self._session_item(child, title, {})
+            for child, title in zip(children_raw, titles[1:])
+        ]
+        return 200, {
+            "session": parent_item,
+            "children": children,
+            "depth_limit": TREE_DEPTH_LIMIT,
+        }
+
+    def session_tool_calls(self, sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
+        return self._session_tool_calls_impl(sid, limit)
+
+    def _session_tool_calls_impl(self, sid: str, limit: int = OPENCODE_MESSAGE_LIMIT_MAX) -> list[dict]:
+        status, response = self.session_history(sid, limit=limit, latest=True)
+        if status != 200 or not isinstance(response, dict):
+            return []
+        raw = response.get("data")
+        raw = raw if isinstance(raw, list) else []
+        calls: list[dict] = []
+        for msg in raw:
+            if not isinstance(msg, dict) or msg.get("type") != "assistant":
+                continue
+            content = msg.get("content")
+            if not isinstance(content, list):
+                continue
+            turn_time = _message_time(msg)
+            for part in content:
+                if not isinstance(part, dict) or part.get("type") != "tool":
+                    continue
+                name = part.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                if name.strip().lower() not in ("shell", "bash"):
+                    continue
+                state = part.get("state")
+                if not isinstance(state, dict):
+                    continue
+                status_name = state.get("status")
+                if not isinstance(status_name, str) or not status_name.strip():
+                    continue
+                status_name = status_name.strip()
+                part_time = part.get("time") if isinstance(part.get("time"), dict) else {}
+                ran = part_time.get("ran")
+                completed = part_time.get("completed")
+                active = status_name.lower() in ("running", "streaming")
+                long_running = (
+                    isinstance(ran, (int, float)) and isinstance(completed, (int, float))
+                    and completed - ran >= SHELL_LONG_RUNNING_MS
+                )
+                if not active and not long_running:
+                    continue
+                inp = state.get("input")
+                command = ""
+                if isinstance(inp, dict):
+                    raw_cmd = inp.get("command")
+                    if isinstance(raw_cmd, str):
+                        command = raw_cmd
+                elif isinstance(inp, str):
+                    command = inp
+                call_id = part.get("id")
+                if not isinstance(call_id, str) or not call_id.strip():
+                    call_id = part.get("callID")
+                if not isinstance(call_id, str):
+                    call_id = ""
+                created = part_time.get("created")
+                calls.append({
+                    "id": call_id,
+                    "tool": name.strip().lower(),
+                    "command": command,
+                    "status": status_name,
+                    "output": _tool_call_output(state),
+                    "time": created if isinstance(created, (int, float)) else turn_time,
+                })
+        return calls
+
+    def session_detail(self, sid: str) -> tuple[int, dict]:
+        status, response = self._api("GET", f"/api/session/{sid}")
+        if status != 200 or not isinstance(response, dict):
+            return status, response if isinstance(response, dict) else {"error": "session not found"}
+        session = response.get("data") if isinstance(response.get("data"), dict) else response
+        if not isinstance(session, dict):
+            return 404, {"error": "session not found"}
+        sid = session.get("id") or sid
+        session = {**session, "id": sid}
+        children = self._children_of(sid)
+        detail = self._session_item(
+            session, self.session_title(sid, session), {sid: children})
+        detail["tool_calls"] = self.session_tool_calls(sid)
+        return 200, detail
+
+    def _history_cache_get(self,
+        sid: str, updated: int, limit: int,
+    ) -> tuple[list[dict] | None, int]:
+        """Cached messages for `updated` when they cover `limit` or the full history."""
+        with self._HISTORY_CACHE_LOCK:
+            generation = self._HISTORY_CACHE_GEN.get(sid, 0)
+            cached = self._HISTORY_CACHE.get(sid)
+            if cached is not None and cached[0][0] == updated:
+                cached_limit = cached[0][1]
+                messages = cached[1]
+                complete = bool(cached[2]) if len(cached) > 2 else False
+                if cached_limit >= limit or complete or len(messages) >= limit:
+                    return messages, generation
+        return None, generation
+
+    def _history_cache_set(self,
+        sid: str,
+        key: tuple[int, int],
+        messages: list[dict],
+        generation: int,
+        complete: bool = False,
+    ) -> None:
+        with self._HISTORY_CACHE_LOCK:
+            if self._HISTORY_CACHE_GEN.get(sid, 0) != generation:
+                return
+            cached = self._HISTORY_CACHE.get(sid)
+            if cached is not None and cached[0][0] > key[0]:
+                return
+            if cached is not None and cached[0][0] == key[0]:
+                old_complete = bool(cached[2]) if len(cached) > 2 else False
+                if not complete and (old_complete or len(cached[1]) >= len(messages)):
+                    return
+            self._HISTORY_CACHE[sid] = (key, messages, complete)
+
+    def _history_cache_invalidate(self, sid: str) -> None:
+        with self._HISTORY_CACHE_LOCK:
+            self._HISTORY_CACHE.pop(sid, None)
+            self._TITLE_CACHE.pop(sid, None)
+            self._HISTORY_CACHE_GEN[sid] = self._HISTORY_CACHE_GEN.get(sid, 0) + 1
+        self._session_snapshot_clear()
+
+    def _history_cache_prune(self, ids: set[str]) -> None:
+        with self._HISTORY_CACHE_LOCK:
+            for sid in list(self._HISTORY_CACHE):
+                if sid not in ids:
+                    del self._HISTORY_CACHE[sid]
+            for sid in list(self._TITLE_CACHE):
+                if sid not in ids:
+                    del self._TITLE_CACHE[sid]
+
+    def session_messages(self, sid: str, updated, limit: int) -> list[dict]:
+        """Latest `limit` messages of a session for the list preview; cached by updated.
+
+        The cache holds the whole visible window of the fetch, so a later list
+        request with a larger `history` limit reuses it instead of fetching again.
+        """
+        key = None
+        generation = 0
+        if isinstance(updated, int) and not isinstance(updated, bool) and updated > 0:
+            key = (updated, limit)
+            cached, generation = self._history_cache_get(sid, updated, limit)
+            if cached is not None:
+                return cached[-max(1, limit):]
+        try:
+            status, response, messages, complete = self._recent_turns(sid, limit)
+            if status != 200:
+                return []
+        except Exception:
+            return []
+        if key is not None:
+            self._history_cache_set(sid, key, messages, generation, complete)
+        return messages[-max(1, limit):]
+
+    def session_overview(self, limit: int = 20, history_limit: int = 0) -> list[dict]:
+        """Sessions with derived titles, optionally latest messages, fetched concurrently."""
+        sessions = self.list_sessions(limit, reuse_snapshot=history_limit > 0)
+        ids = {s["id"] for s in sessions if s.get("id")}
+        self._history_cache_prune(ids)
+        if not sessions:
+            return sessions
+        history_futures = {}
+        if history_limit > 0:
+            workers = len(sessions)
+            with ThreadPoolExecutor(max_workers=min(workers, HISTORY_WORKERS)) as pool:
+                for s in sessions:
+                    sid = s.get("id")
+                    if not sid:
+                        continue
+                    history_futures[sid] = pool.submit(
+                        self.session_messages, sid, s.get("updated"), history_limit)
+        else:
+            # A cold list still needs Lavish URLs from message text; scan the latest
+            # window for sessions without a cached preview and remember what it finds.
+            pending = [
+                s for s in sessions
+                if s.get("id") and self._cached_session_messages(s["id"], s.get("updated")) is None
+            ]
+            if pending:
+                with ThreadPoolExecutor(max_workers=min(len(pending), HISTORY_WORKERS)) as pool:
+                    futures = [
+                        pool.submit(self.session_messages, s["id"], s.get("updated"), 1)
+                        for s in pending
+                    ]
+                    for future in futures:
+                        future.result()
+        for s in sessions:
+            sid = s.get("id")
+            if history_limit > 0:
+                history_future = history_futures.get(sid)
+                s["messages"] = history_future.result() if history_future is not None else []
+            messages = s.get("messages") if history_limit > 0 else None
+            if messages is None:
+                messages = self._cached_session_messages(sid, s.get("updated")) if sid else None
+            pages = self.session_pages(sid, messages) if sid else []
+            s["page"] = pages[-1]["url"] if pages else None
+            s["pages"] = pages
+        return sessions
+
+    def create_session(self, title: str, agent: str = "general") -> tuple[int, dict]:
+        body = {"title": title, "agent": agent, "location": {"directory": self.session_directory}}
+        return self._api("POST", "/api/session", body=body)
+
+    def send_sentence(self, sid: str, text: str) -> tuple[int, dict]:
+        return self._api("POST", f"/api/session/{sid}/prompt", body={"text": text})
+
+    def delete_session(self, sid: str) -> tuple[int, dict]:
+        return self._api("DELETE", f"/api/session/{sid}")
+
+    def wait_for_turn(self, sid: str) -> tuple[int, dict | list | str]:
+        return self._api("POST", f"/api/experimental/session/{sid}/wait",
+                         timeout=WAIT_TIMEOUT)
+
+    def list_models(self, directory: str | None = None) -> tuple[int, dict]:
+        """Chat models for the session directory, cached briefly in memory."""
+        directory = directory or self.session_directory
+        now = time.monotonic()
+        with self._MODEL_CACHE_LOCK:
+            cached = self._MODEL_CACHE.get(directory)
+            if cached is not None and now - cached[0] < MODEL_CACHE_TTL:
+                return 200, {"models": [dict(m) for m in cached[1]]}
+        status, response = self._api("GET", _model_list_path(directory))
+        if status != 200:
+            return status, {"error": _error_text(response, "model list unavailable")}
+        if not isinstance(response, dict) or not isinstance(response.get("data"), list):
+            return 502, {"error": "invalid model list from opencode"}
+        models = []
+        for info in response["data"]:
+            if isinstance(info, dict) and info.get("type") not in (None, "chat"):
+                continue
+            model = parse_model(info)
+            if model is not None:
+                models.append(model)
+        with self._MODEL_CACHE_LOCK:
+            self._MODEL_CACHE[directory] = (now, models)
+        return 200, {"models": [dict(m) for m in models]}
+
+    def session_model(self, sid: str) -> tuple[int, dict]:
+        status, response = self._api("GET", f"/api/session/{sid}")
+        if status != 200:
+            return status, {"error": _error_text(response, "session unavailable")}
+        data = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(data, dict):
+            return 502, {"error": "invalid session from opencode"}
+        model = parse_model_ref(data.get("model"))
+        if model is None:
+            location = data.get("location")
+            directory = location.get("directory") if isinstance(location, dict) else None
+            if not isinstance(directory, str) or not directory.strip():
+                directory = self.session_directory
+            query = urlencode({"location[directory]": directory})
+            status, default = self._api("GET", f"/api/model/default?{query}")
+            if status != 200:
+                return status, {"error": _error_text(default, "default model unavailable")}
+            info = default.get("data") if isinstance(default, dict) else None
+            if isinstance(info, dict):
+                experimental = info.get("experimental")
+                experimental = experimental if isinstance(experimental, dict) else {}
+                variant = experimental.get("defaultVariant")
+                if not isinstance(variant, str) or not variant.strip():
+                    variant = "default"
+                ref = parse_model_ref({
+                    "id": info.get("id") or info.get("modelID"),
+                    "providerID": info.get("providerID"),
+                    "variant": variant,
+                })
+                if ref is not None:
+                    model = ref
+        if model is None:
+            return 404, {"error": "no model set for session"}
+        return 200, model
+
+    def switch_session_model(self, sid: str, data: dict) -> tuple[int, dict]:
+        ref = data.get("model") if isinstance(data, dict) else None
+        if not isinstance(ref, dict):
+            return 400, {"error": "model must be an object"}
+        mid = ref.get("id")
+        provider = ref.get("providerID")
+        if not isinstance(mid, str) or not mid.strip():
+            return 400, {"error": "model.id missing"}
+        if not isinstance(provider, str) or not provider.strip():
+            return 400, {"error": "model.providerID missing"}
+        variant = ref.get("variant")
+        if variant is not None and not isinstance(variant, str):
+            return 400, {"error": "model.variant must be a string"}
+        mid, provider = mid.strip(), provider.strip()
+        variant = variant.strip() if isinstance(variant, str) else ""
+        status, listing = self.list_models()
+        if status != 200:
+            return status, listing
+        candidate = next((
+            m for m in listing["models"]
+            if m["id"] == mid and m["providerID"] == provider
+        ), None)
+        if candidate is None:
+            return 400, {"error": f"unknown model: {provider}/{mid}"}
+        if variant and variant != "default" and variant not in candidate["variants"]:
+            return 400, {"error": f"unknown variant {variant} for {provider}/{mid}"}
+        body = {"model": {"id": mid, "providerID": provider}}
+        if variant:
+            body["model"]["variant"] = variant
+        status, response = self._api("POST", f"/api/session/{sid}/model", body=body)
+        if status not in (200, 201, 204):
+            return status, {"error": _error_text(response, "model switch failed")}
+        return 200, {"id": mid, "providerID": provider, "variant": variant or "default"}
+
+    def _recent_turns(self, sid: str, limit: int = 50):
+        """Visible messages of one bounded raw window, oldest first.
+
+        Returns `(status, response, messages, complete)`. `messages` is the whole
+        visible window, not cut to `limit`, so callers can cache it and serve a
+        later larger limit from the same fetch. `complete` is true when the raw
+        window was not truncated, so `messages` is the session's full history.
+        """
+        wanted = max(1, limit)
+        raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+        generation = self._page_generation(sid)
+        while True:
+            status, response = self.session_history(sid, raw_limit, latest=True)
+            if status != 200 or not isinstance(response, dict):
+                return status, response, [], False
+            raw = response.get("data")
+            raw = raw if isinstance(raw, list) else []
+            truncated = len(raw) >= raw_limit
+            messages = chat_turns(raw)
+            # A window cut inside a multi-step answer starts with an incomplete assistant turn.
+            if truncated:
+                while messages and messages[0].get("role") == "assistant":
+                    messages.pop(0)
+            if len(messages) >= wanted or not truncated or raw_limit >= HISTORY_RAW_MAX:
+                self.remember_page_entries(sid, pages_from_messages(messages), generation)
+                return 200, response, messages, not truncated
+            raw_limit = min(raw_limit * 2, HISTORY_RAW_MAX)
+
+    def recent_messages(self, sid: str, limit: int = 50) -> tuple[int, dict | list | str]:
+        """Latest `limit` visible chat messages, oldest first.
+
+        opencode counts raw history entries, including blank assistant steps and idle
+        messages, so fetch a bounded window and grow it only while fewer visible
+        messages than requested were found.
+        """
+        status, response, messages, _ = self._recent_turns(sid, limit)
+        if status != 200:
+            return status, response
+        return 200, {"messages": messages[-max(1, limit):]}
+
+    def _message_page(self, sid: str, limit: int, cursor: str | None = None):
+        limit = min(max(1, limit), HISTORY_RAW_MAX)
+        if cursor:
+            path = (f"/api/session/{sid}/message?limit={limit}"
+                    f"&cursor={quote(cursor, safe='')}")
+        else:
+            path = f"/api/session/{sid}/message?order=desc&limit={limit}"
+        return self._api("GET", path)
+
+    def history_page(self, sid: str, limit: int = 50, before: str | None = None):
+        """Older page of visible chat turns, following opencode's backward cursor.
+
+        `before` is the opaque cursor from the previous page's `next`; an empty
+        value starts at the newest page. Raw pages are consumed whole so `next`
+        stays aligned. If a page starts inside a multi-step assistant turn, older
+        pages are joined until that turn is whole. Duplicate raw ids across pages
+        are dropped so overlapping page boundaries never repeat visible messages.
+        """
+        wanted = max(1, limit)
+        raw_limit = min(max(wanted * HISTORY_OVERFETCH, HISTORY_RAW_MIN), HISTORY_RAW_MAX)
+        generation = self._page_generation(sid)
+        cursor = before or None
+        raw: list = []
+        seen_ids: set[str] = set()
+        next_cursor = None
+        turns: list[dict] = []
+        while True:
+            status, response = self._message_page(sid, raw_limit, cursor)
+            if status != 200 or not isinstance(response, dict):
+                return status, response
+            data = response.get("data")
+            page = data if isinstance(data, list) else []
+            cursor_info = response.get("cursor")
+            page_next = cursor_info.get("next") if isinstance(cursor_info, dict) else None
+            next_cursor = page_next if isinstance(page_next, str) and page_next else None
+            oldest_first = []
+            for msg in reversed(page):
+                if isinstance(msg, dict):
+                    mid = msg.get("id")
+                    if isinstance(mid, str) and mid:
+                        if mid in seen_ids:
+                            continue
+                        seen_ids.add(mid)
+                oldest_first.append(msg)
+            raw = oldest_first + raw
+            turns = chat_turns(raw)
+            if not page:
+                next_cursor = None
+                break
+            if not next_cursor:
+                break
+            if (raw and _is_assistant(raw[0])) or len(turns) < wanted:
+                cursor = next_cursor
+                continue
+            break
+        self.remember_page_entries(sid, pages_from_messages(turns), generation)
+        return 200, {"messages": turns, "next": next_cursor,
+                     "has_more": next_cursor is not None}
+
+    def session_history(self, sid: str, limit: int = 50, latest: bool = False) -> tuple[int, dict | list | str]:
+        order = "desc" if latest else "asc"
+        limit = min(limit, OPENCODE_MESSAGE_LIMIT_MAX)
+        status, response = self._api("GET", f"/api/session/{sid}/message?order={order}&limit={limit}")
+        if latest and isinstance(response, dict) and isinstance(response.get("data"), list):
+            response = {**response, "data": list(reversed(response["data"]))}
+        return status, response
+
+    def history_window(self, sid: str, limit: int = HISTORY_HASH_LIMIT):
+        generation = self._page_generation(sid)
+        status, response = self.session_history(sid, limit, latest=True)
+        if status != 200:
+            return status, response, None
+        raw = response.get("data") if isinstance(response, dict) else []
+        raw = raw if isinstance(raw, list) else []
+        self.remember_page_entries(sid, pages_from_messages(chat_turns(raw)), generation)
+        return 200, response, raw
+
+    def _page_path(self, sid: str) -> Path:
+        return self.pages_dir / f"{_safe_sid(sid)}.json"
+
+    def get_pages(self, sid: str) -> list[dict]:
+        path = self._page_path(sid)
+        if not path.exists():
+            return []
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [p for p in data if isinstance(p, dict) and isinstance(p.get("url"), str)]
+
+    def add_page(self, sid: str, url: str, title: str | None = None) -> tuple[dict, list[dict]]:
+        url = url.strip()
+        with self._session_lock(sid, "page"):
+            pages = self.get_pages(sid)
+            existing = next((p for p in pages if p.get("url") == url), None)
+            if title is None:
+                title = existing.get("title", "") if existing else ""
+            pages = [p for p in pages if p.get("url") != url]
+            entry = {"url": url, "title": title, "updated": _now_ms()}
+            pages.append(entry)
+            _atomic_write(self._page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+        return entry, pages
+
+    def _page_generation(self, sid: str) -> int:
+        with self._HISTORY_CACHE_LOCK:
+            return self._PAGE_GEN.get(sid, 0)
+
+    def _delete_pages(self, sid: str) -> None:
+        """Remove a session's page file and invalidate in-flight history writes."""
+        with self._session_lock(sid, "page"):
+            with self._HISTORY_CACHE_LOCK:
+                self._PAGE_GEN[sid] = self._PAGE_GEN.get(sid, 0) + 1
+            try:
+                self._page_path(sid).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def remember_page_entries(self, sid: str, entries, generation: int | None = None) -> None:
+        """Keep Lavish URLs found in messages without overwriting stored titles."""
+        if not entries:
+            return
+        with self._session_lock(sid, "page"):
+            if generation is not None:
+                with self._HISTORY_CACHE_LOCK:
+                    if self._PAGE_GEN.get(sid, 0) != generation:
+                        return
+            stored = self.get_pages(sid)
+            pages = _merge_pages(stored, entries)
+            if pages != stored:
+                _atomic_write(self._page_path(sid), json.dumps(pages, ensure_ascii=False, indent=2))
+
+    def remember_pages(self, sid: str, urls: list[str], timestamp=None,
+                       generation: int | None = None) -> None:
+        if not urls:
+            return
+        updated = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else _now_ms()
+        self.remember_page_entries(sid, [{"url": url, "updated": updated} for url in urls],
+                              generation)
+
+    def session_pages(self, sid: str, messages=None) -> list[dict]:
+        return _merge_pages(self.get_pages(sid), pages_from_messages(messages))
+
+    def _cached_session_messages(self, sid: str, updated=None):
+        with self._HISTORY_CACHE_LOCK:
+            cached = self._HISTORY_CACHE.get(sid)
+        if cached is None:
+            return None
+        if isinstance(updated, int) and not isinstance(updated, bool) and cached[0][0] != updated:
+            return None
+        return cached[1]
+
+    def latest_page_url(self, sid: str, messages=None) -> str | None:
+        pages = self.session_pages(sid, messages)
+        return pages[-1]["url"] if pages else None
+
+    def car_page_for_session(self, sid: str, url: str | None = None,
+                             form: dict | None = None) -> dict:
+        """Fetch and convert the session's Lavish page; raises LookupError when absent."""
+        if url is not None and not isinstance(url, str):
+            raise ValueError("url must be a string")
+        raw_url = url.strip() if isinstance(url, str) else ""
+        if raw_url and not is_lavish_url(raw_url):
+            raise ValueError("url must be an http(s) Lavish review URL on port 4387")
+        if not raw_url:
+            raw_url = self.latest_page_url(sid) or ""
+        if not raw_url:
+            raise LookupError("no Lavish page for session")
+        stored = {page["url"]: page for page in self.get_pages(sid)}
+        title = stored.get(raw_url, {}).get("title", "")
+        html = self.fetch_lavish_html(raw_url)
+        page = self.lavish_html_to_car_page(html, raw_url, title)
+        if form:
+            _car_page_apply_form(page, form)
+            page["rows"] = _car_page_rows(page)
+        return page
+
+    def interact_with_car_page(self, sid: str, data: dict) -> dict:
+        """Apply a car interaction, queue it for the Lavish agent and return the page."""
+        url = data.get("url")
+        if url is not None and not isinstance(url, str):
+            raise ValueError("url must be a string")
+        raw_url = url.strip() if isinstance(url, str) else ""
+        if raw_url and not is_lavish_url(raw_url):
+            raise ValueError("url must be an http(s) Lavish review URL on port 4387")
+        if not raw_url:
+            raw_url = self.latest_page_url(sid) or ""
+        if not raw_url:
+            raise LookupError("no Lavish page for session")
+        element = data.get("element", data.get("element_id", data.get("elementId")))
+        action = data.get("action", "tap")
+        value = data.get("value", "")
+        if value is None:
+            value = ""
+        if not isinstance(element, str) or not isinstance(action, str) or not isinstance(value, str):
+            raise ValueError("element, action and value must be strings")
+        stored = {page["url"]: page for page in self.get_pages(sid)}
+        title = stored.get(raw_url, {}).get("title", "")
+        html = self.fetch_lavish_html(raw_url)
+        page = self.lavish_html_to_car_page(html, raw_url, title)
+        _car_page_apply_form(page, data)
+        updated, prompt, label = self.apply_car_page_interaction(
+            page, element, action, value)
+        selector = _car_page_selector(updated, _clean_text(element),
+                                      _clean_text(action).lower(), value)
+        self.post_lavish_prompt(raw_url, prompt, element, label, selector=selector)
+        # The agent updates the Lavish artifact asynchronously; the car keeps the
+        # immediate overlay state and refreshes the model on the next load.
+        return updated
+
+    def _session_lock(self, sid: str, kind: str) -> threading.RLock:
+        key = (kind, _safe_sid(sid))
+        with self._LOCKS_GUARD:
+            lock = self._SESSION_LOCKS.get(key)
+            if lock is None:
+                lock = threading.RLock()
+                self._SESSION_LOCKS[key] = lock
+            return lock
+
+    def _meta_path(self, sid: str) -> Path:
+        return self.meta_dir / f"{_safe_sid(sid)}.json"
+
+    def _card_path(self, sid: str) -> Path:
+        return self.cards_dir / f"{_safe_sid(sid)}.json"
+
+    def get_channel(self, sid: str) -> dict:
+        path = self._meta_path(sid)
+        if path.exists():
+            try:
+                return json.loads(path.read_text())
+            except json.JSONDecodeError:
+                pass
+        return {}
+
+    def set_channel(self, sid: str, profile: dict) -> dict:
+        with self._session_lock(sid, "meta"):
+            name = profile.get("channel") or "phone"
+            if name not in CHANNELS:
+                name = "phone"
+            preset = dict(CHANNELS[name])
+            inputs = profile.get("inputs")
+            if isinstance(inputs, list):
+                preset["inputs"] = [i for i in inputs if isinstance(i, str)]
+            existing = self.get_channel(sid)
+            device = profile["device"] if "device" in profile else existing.get("device")
+            feature = profile["feature"] if "feature" in profile else existing.get("feature")
+            data = {
+                "channel": name,
+                "label": preset["label"],
+                "inputs": preset["inputs"],
+                "outputs": preset["outputs"],
+                "rules": preset["rules"],
+                "device": device or "",
+                "feature": feature or "",
+                "changed": int(time.time()),
+            }
+            _atomic_write(self._meta_path(sid), json.dumps(data, ensure_ascii=False, indent=2))
+            return data
+
+    def context_card(self, sid: str) -> str:
+        """Compact card put in front of every sentence."""
+        c = self.get_channel(sid)
+        if not c:
+            return ""
+        parts = [
+            f"channel: {c['channel']}",
+            f"inputs: {', '.join(c['inputs'])}",
+            f"outputs: {', '.join(c['outputs'])}",
+        ]
+        if c.get("device"):
+            parts.append(f"device: {c['device']}")
+        if c.get("feature"):
+            parts.append(f"feature: {c['feature']}")
+        parts.append("rules: " + "; ".join(c["rules"]))
+        return "[context card " + " | ".join(parts) + "]"
+
+    def get_card(self, sid: str) -> dict | None:
+        path = self._card_path(sid)
+        if not path.exists():
+            return None
+        try:
+            card = json.loads(path.read_text())
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(card, dict) or card.get("closed"):
+            return None
+        return card
+
+    def set_card(self, sid: str, card: dict) -> dict:
+        _atomic_write(self._card_path(sid), json.dumps(card, ensure_ascii=False, indent=2))
+        return card
+
+    def _turn_path(self, sid: str) -> Path:
+        return self.turns_dir / f"{_safe_sid(sid)}.json"
+
+    def _read_turn(self, sid: str) -> dict | None:
+        path = self._turn_path(sid)
+        if not path.exists():
+            return None
+        try:
+            turn = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(turn, dict) or not turn.get("id"):
+            return None
+        return turn
+
+    def _write_turn(self, sid: str, turn: dict) -> None:
+        self.turns_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write(self._turn_path(sid), json.dumps(turn, ensure_ascii=False, indent=2))
+
+    def _turn_archive_dir(self, sid: str) -> Path:
+        return self.turns_dir / "archive" / _safe_sid(sid)
+
+    def _turn_archive_path(self, sid: str, turn_id: str) -> Path:
+        # The turn id comes from the request's query, so keep it a plain file name.
+        return self._turn_archive_dir(sid) / f"{_safe_sid(turn_id)}.json"
+
+    def _archive_turn(self, sid: str, turn: dict) -> None:
+        """Keeps a replaced turn readable for clients still polling it."""
+        turn_id = turn.get("id")
+        if not isinstance(turn_id, str) or not turn_id:
+            return
+        directory = self._turn_archive_dir(sid)
+        try:
+            _atomic_write(self._turn_archive_path(sid, turn_id),
+                          json.dumps(turn, ensure_ascii=False))
+        except OSError:
+            # The archive only helps late pollers; a full disk must not fail the send.
+            return
+        cutoff = time.time() - self.TURN_ARCHIVE_TTL
+        try:
+            for path in directory.iterdir():
+                try:
+                    if path.is_file() and path.stat().st_mtime < cutoff:
+                        path.unlink()
+                except OSError:
+                    pass
         except OSError:
             pass
 
-
-def _read_archived_turn(sid: str, turn_id: str) -> dict | None:
-    path = _turn_archive_path(sid, turn_id)
-    if not path.exists():
-        return None
-    try:
-        if path.stat().st_mtime < time.time() - TURN_ARCHIVE_TTL:
-            path.unlink(missing_ok=True)
+    def _read_archived_turn(self, sid: str, turn_id: str) -> dict | None:
+        path = self._turn_archive_path(sid, turn_id)
+        if not path.exists():
             return None
-        turn = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(turn, dict) or turn.get("id") != turn_id:
-        return None
-    return turn
-
-
-def _forget_turns(sid: str) -> None:
-    """Drops the current turn and its archive when a session is deleted."""
-    try:
-        _turn_path(sid).unlink(missing_ok=True)
-    except OSError:
-        pass
-    directory = _turn_archive_dir(sid)
-    try:
-        for path in directory.iterdir():
-            path.unlink()
-        directory.rmdir()
-    except OSError:
-        pass
-
-
-def get_turn(sid: str, turn_id: str | None = None) -> dict | None:
-    with _TURN_LOCK:
-        turn = _read_turn(sid)
-        if turn_id and (turn is None or turn.get("id") != turn_id):
-            turn = _read_archived_turn(sid, turn_id)
+        try:
+            if path.stat().st_mtime < time.time() - self.TURN_ARCHIVE_TTL:
+                path.unlink(missing_ok=True)
+                return None
+            turn = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(turn, dict) or turn.get("id") != turn_id:
+            return None
         return turn
 
+    def _forget_turns(self, sid: str) -> None:
+        """Drops the current turn and its archive when a session is deleted."""
+        try:
+            self._turn_path(sid).unlink(missing_ok=True)
+        except OSError:
+            pass
+        directory = self._turn_archive_dir(sid)
+        try:
+            for path in directory.iterdir():
+                path.unlink()
+            directory.rmdir()
+        except OSError:
+            pass
 
-def set_turn(sid: str, turn: dict) -> dict:
-    with _TURN_LOCK:
-        previous = _read_turn(sid)
-        if previous and previous.get("id") != turn.get("id"):
-            _archive_turn(sid, previous)
-        _write_turn(sid, turn)
-    return turn
+    def get_turn(self, sid: str, turn_id: str | None = None) -> dict | None:
+        with self._TURN_LOCK:
+            turn = self._read_turn(sid)
+            if turn_id and (turn is None or turn.get("id") != turn_id):
+                turn = self._read_archived_turn(sid, turn_id)
+            return turn
 
+    def set_turn(self, sid: str, turn: dict) -> dict:
+        with self._TURN_LOCK:
+            previous = self._read_turn(sid)
+            if previous and previous.get("id") != turn.get("id"):
+                self._archive_turn(sid, previous)
+            self._write_turn(sid, turn)
+        return turn
 
-def _inbox_cache_invalidate(sid: str) -> None:
-    with _INBOX_CACHE_LOCK:
-        _INBOX_CACHE.pop(sid, None)
+    def _inbox_cache_invalidate(self, sid: str) -> None:
+        with self._INBOX_CACHE_LOCK:
+            self._INBOX_CACHE.pop(sid, None)
 
+    def inbox(self, sid: str) -> tuple[int, dict]:
+        """Prompts opencode still holds for a session, oldest first.
 
-def session_inbox(sid: str) -> tuple[int, dict]:
-    """Prompts opencode still holds for a session, oldest first.
+        These are undelivered inbox items: opencode steers or queues them into the
+        running turn, so they are exactly the messages that are still pending.
+        """
+        with self._session_lock(sid, "inbox"):
+            with self._INBOX_CACHE_LOCK:
+                cached = self._INBOX_CACHE.get(sid)
+                if cached is not None and time.monotonic() - cached[0] < self.INBOX_CACHE_TTL:
+                    return cached[1], cached[2]
+            status, response = self._api("GET", f"/api/session/{sid}/inbox")
+            if status != 200:
+                return status, response if isinstance(response, dict) else {"error": str(response)}
+            raw = response.get("data") if isinstance(response, dict) else response
+            items = []
+            for entry in raw if isinstance(raw, list) else []:
+                if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+                    continue
+                # The inbox is a union: synthetic, compaction and move entries are not
+                # prompts the user typed, so they must not become editable pending rows.
+                kind = entry.get("type")
+                if kind is not None and kind != "user":
+                    continue
+                payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+                # The prompt carries the internal context card; the pending row and its
+                # Edit action show only what the user wrote.
+                text = strip_context_card(payload.get("text") or "")
+                if not text.strip():
+                    continue
+                items.append({
+                    "id": entry["id"],
+                    "text": text,
+                    "delivery": entry.get("delivery") or "steer",
+                })
+            payload = {"items": items}
+            with self._INBOX_CACHE_LOCK:
+                self._INBOX_CACHE[sid] = (time.monotonic(), 200, payload)
+            return 200, payload
 
-    These are undelivered inbox items: opencode steers or queues them into the
-    running turn, so they are exactly the messages that are still pending.
-    """
-    with _session_lock(sid, "inbox"):
-        with _INBOX_CACHE_LOCK:
-            cached = _INBOX_CACHE.get(sid)
-            if cached is not None and time.monotonic() - cached[0] < INBOX_CACHE_TTL:
-                return cached[1], cached[2]
-        status, response = _api("GET", f"/api/session/{sid}/inbox")
-        if status != 200:
-            return status, response if isinstance(response, dict) else {"error": str(response)}
-        raw = response.get("data") if isinstance(response, dict) else response
-        items = []
-        for entry in raw if isinstance(raw, list) else []:
-            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
-                continue
-            # The inbox is a union: synthetic, compaction and move entries are not
-            # prompts the user typed, so they must not become editable pending rows.
-            kind = entry.get("type")
-            if kind is not None and kind != "user":
-                continue
-            payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
-            # The prompt carries the internal context card; the pending row and its
-            # Edit action show only what the user wrote.
-            text = strip_context_card(payload.get("text") or "")
-            if not text.strip():
-                continue
-            items.append({
-                "id": entry["id"],
-                "text": text,
-                "delivery": entry.get("delivery") or "steer",
-            })
-        payload = {"items": items}
-        with _INBOX_CACHE_LOCK:
-            _INBOX_CACHE[sid] = (time.monotonic(), 200, payload)
-        return 200, payload
+    def cancel_inbox(self, sid: str, item: str) -> tuple[int, dict]:
+        """Cancels one undelivered inbox prompt."""
+        with self._session_lock(sid, "inbox"):
+            status, response = self._api("DELETE", f"/api/session/{sid}/inbox/{item}")
+            if status not in (200, 204):
+                return status, response if isinstance(response, dict) else {"error": str(response)}
+            self._inbox_cache_invalidate(sid)
+        return 200, {"cancelled": True}
 
-
-def cancel_inbox(sid: str, item: str) -> tuple[int, dict]:
-    """Cancels one undelivered inbox prompt."""
-    with _session_lock(sid, "inbox"):
-        status, response = _api("DELETE", f"/api/session/{sid}/inbox/{item}")
-        if status not in (200, 204):
-            return status, response if isinstance(response, dict) else {"error": str(response)}
-        _inbox_cache_invalidate(sid)
-    return 200, {"cancelled": True}
-
-
-def _update_turn(sid: str, turn_id: str, only_state: str | None = None,
-                 **fields) -> bool:
-    """Update a stored turn; False when it was deleted or belongs to another turn."""
-    with _TURN_LOCK:
-        turn = _read_turn(sid)
-        if not turn or turn.get("id") != turn_id:
-            return False
-        if only_state is not None and turn.get("state") != only_state:
-            return False
-        turn.update(fields)
-        _write_turn(sid, turn)
-        if fields.get("state") in ("done", "failed"):
-            _inbox_cache_invalidate(sid)
-        return True
-
-
-def _monitor_turn(sid: str, turn_id: str, user_time,
-                  user_id: str | None = None,
-                  done: threading.Event | None = None,
-                  page_scope: _PageScope | None = None) -> None:
-    """Wait for the turn in the background, polling its partial text meanwhile."""
-    key = (sid, turn_id)
-    if page_scope is None:
-        page_scope = SESSION_PAGES.scope(sid)
-    stop_partial = threading.Event()
-
-    def poll_partial() -> None:
-        while not stop_partial.wait(PARTIAL_POLL):
-            turn = get_turn(sid)
-            if not turn or turn.get("id") != turn_id or turn.get("state") != "pending":
-                return
-            status, response = session_history(sid)
-            if status != 200 or not isinstance(response, dict):
-                continue
-            raw = response.get("data")
-            raw = raw if isinstance(raw, list) else []
-            partial, _, _ = turn_answer(raw, user_time, user_id)
-            activity = turn_activity(raw, user_time, user_id)
-            fields = {}
-            if partial and partial != turn.get("partial"):
-                fields["partial"] = partial
-            if activity is not None and activity != turn.get("activity"):
-                fields["activity"] = activity
-            if fields:
-                _update_turn(sid, turn_id, only_state="pending", **fields)
-
-    poller = threading.Thread(target=poll_partial, daemon=True)
-    poller.start()
-    try:
-        while True:
-            turn = get_turn(sid)
+    def _update_turn(self, sid: str, turn_id: str, only_state: str | None = None,
+                     **fields) -> bool:
+        """Update a stored turn; False when it was deleted or belongs to another turn."""
+        with self._TURN_LOCK:
+            turn = self._read_turn(sid)
             if not turn or turn.get("id") != turn_id:
+                return False
+            if only_state is not None and turn.get("state") != only_state:
+                return False
+            turn.update(fields)
+            self._write_turn(sid, turn)
+            if fields.get("state") in ("done", "failed"):
+                self._inbox_cache_invalidate(sid)
+            return True
+
+    def _monitor_turn(self, sid: str, turn_id: str, user_time,
+                      user_id: str | None = None,
+                      done: threading.Event | None = None,
+                      generation: int | None = None) -> None:
+        """Wait for the turn in the background, polling its partial text meanwhile."""
+        key = (sid, turn_id)
+        if generation is None:
+            generation = self._page_generation(sid)
+        stop_partial = threading.Event()
+
+        def poll_partial() -> None:
+            while not stop_partial.wait(self.PARTIAL_POLL):
+                turn = self.get_turn(sid)
+                if not turn or turn.get("id") != turn_id or turn.get("state") != "pending":
+                    return
+                status, response = self.session_history(sid)
+                if status != 200 or not isinstance(response, dict):
+                    continue
+                raw = response.get("data")
+                raw = raw if isinstance(raw, list) else []
+                partial, _, _ = turn_answer(raw, user_time, user_id)
+                activity = turn_activity(raw, user_time, user_id)
+                fields = {}
+                if partial and partial != turn.get("partial"):
+                    fields["partial"] = partial
+                if activity is not None and activity != turn.get("activity"):
+                    fields["activity"] = activity
+                if fields:
+                    self._update_turn(sid, turn_id, only_state="pending", **fields)
+
+        poller = threading.Thread(target=poll_partial, daemon=True)
+        poller.start()
+        try:
+            while True:
+                turn = self.get_turn(sid)
+                if not turn or turn.get("id") != turn_id:
+                    return
+                status, response = self.wait_for_turn(sid)
+                if status in (200, 204):
+                    break
+                if status == 504:
+                    time.sleep(self.WAIT_RETRY)
+                    continue
+                stop_partial.set()
+                self._update_turn(sid, turn_id, state="failed",
+                             error=_error_text(response, "turn timed out or failed"),
+                             partial="", activity=None)
                 return
-            status, response = wait_for_turn(sid)
-            if status in (200, 204):
-                break
-            if status == 504:
-                time.sleep(WAIT_RETRY)
-                continue
             stop_partial.set()
-            _update_turn(sid, turn_id, state="failed",
-                         error=_error_text(response, "turn timed out or failed"),
-                         partial="", activity=None)
-            return
-        stop_partial.set()
-        status, response = session_history(sid)
-        if status != 200:
-            _update_turn(sid, turn_id, state="failed",
-                         error=_error_text(response, "history failed"),
-                         partial="", activity=None)
-            return
-        raw = response.get("data") if isinstance(response, dict) else []
-        answer, failure, answer_time = turn_answer(raw or [], user_time, user_id)
-        if failure:
-            _update_turn(sid, turn_id, state="failed", error=failure,
-                         partial="", activity=None)
-            return
-        if _update_turn(sid, turn_id, state="done", answer=answer,
-                        time=answer_time or 0, error=None, partial="",
-                        activity=None):
-            # Only record pages while the turn (and its session file) still exists.
-            page_scope.remember_urls(extract_lavish_urls(answer), answer_time)
-    except Exception as exc:
-        stop_partial.set()
-        _update_turn(sid, turn_id, state="failed",
-                     error=str(exc) or "turn failed", partial="", activity=None)
-    finally:
-        stop_partial.set()
-        poller.join(timeout=1.0)
-        with _ACTIVE_LOCK:
-            _ACTIVE_TURNS.discard(key)
-        if done is not None:
-            done.set()
+            status, response = self.session_history(sid)
+            if status != 200:
+                self._update_turn(sid, turn_id, state="failed",
+                             error=_error_text(response, "history failed"),
+                             partial="", activity=None)
+                return
+            raw = response.get("data") if isinstance(response, dict) else []
+            answer, failure, answer_time = turn_answer(raw or [], user_time, user_id)
+            if failure:
+                self._update_turn(sid, turn_id, state="failed", error=failure,
+                             partial="", activity=None)
+                return
+            if self._update_turn(sid, turn_id, state="done", answer=answer,
+                            time=answer_time or 0, error=None, partial="",
+                            activity=None):
+                # Only record pages while the turn (and its session file) still exists.
+                self.remember_pages(sid, extract_lavish_urls(answer), answer_time,
+                               generation)
+        except Exception as exc:
+            stop_partial.set()
+            self._update_turn(sid, turn_id, state="failed",
+                         error=str(exc) or "turn failed", partial="", activity=None)
+        finally:
+            stop_partial.set()
+            poller.join(timeout=1.0)
+            with self._ACTIVE_LOCK:
+                self._ACTIVE_TURNS.discard(key)
+            if done is not None:
+                done.set()
 
+    def start_turn_monitor(self, sid: str, turn: dict,
+                           done: threading.Event | None = None,
+                           generation: int | None = None) -> None:
+        key = (sid, turn["id"])
+        with self._ACTIVE_LOCK:
+            if key in self._ACTIVE_TURNS:
+                return
+            self._ACTIVE_TURNS.add(key)
+        if generation is None:
+            generation = self._page_generation(sid)
+        user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
+        user_id = turn.get("user_id") if isinstance(turn.get("user_id"), str) else None
+        thread = threading.Thread(
+            target=self._monitor_turn,
+            args=(sid, turn["id"], user.get("time"), user_id, done, generation),
+            daemon=True,
+        )
+        thread.start()
 
-def start_turn_monitor(sid: str, turn: dict,
-                       done: threading.Event | None = None,
-                       page_scope: _PageScope | None = None) -> None:
-    key = (sid, turn["id"])
-    with _ACTIVE_LOCK:
-        if key in _ACTIVE_TURNS:
-            return
-        _ACTIVE_TURNS.add(key)
-    if page_scope is None:
-        page_scope = SESSION_PAGES.scope(sid)
-    user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
-    user_id = turn.get("user_id") if isinstance(turn.get("user_id"), str) else None
-    thread = threading.Thread(
-        target=_monitor_turn,
-        args=(sid, turn["id"], user.get("time"), user_id, done, page_scope),
-        daemon=True,
-    )
-    thread.start()
+    # -- audio use cases -----------------------------------------------------
+    def go_api_key(self) -> str:
+        """OpenCode Go key: the environment first, then the opencode auth store."""
+        key = os.environ.get(GO_KEY_ENV, "").strip()
+        if key:
+            return key
+        if self._GO_KEY:
+            return self._GO_KEY
+        # Only a non-empty key is cached: after a transient store error, or when
+        # the owner stores the key later, the next voice message retries.
+        try:
+            # shortcut: opencode keeps its logins in the SQLite credential table;
+            # upgrade this read if that schema ever changes.
+            with contextlib.closing(sqlite3.connect(
+                    f"file:{self.GO_AUTH_DB}?mode=ro", uri=True)) as db:
+                row = db.execute(
+                    "select value from credential "
+                    "where integration_id = 'opencode-go' and active = 1"
+                ).fetchone()
+            stored = json.loads(row[0]) if row else None
+            if isinstance(stored, dict):
+                self._GO_KEY = str(stored.get("key") or "").strip() or None
+        except (sqlite3.Error, OSError, ValueError):
+            self._GO_KEY = None
+        return self._GO_KEY or ""
+
+    def pcm_to_wav(self, pcm: bytes, rate: int | None = None) -> bytes:
+        """Wrap mono s16le PCM in a WAV container with the stdlib wave module."""
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(self.AUDIO_RATE if rate is None else rate)
+            wav.writeframes(pcm)
+        return buffer.getvalue()
+
+    def pcm_chunks(self, pcm: bytes) -> list[bytes]:
+        """Split PCM into AUDIO_CHUNK_SECONDS pieces, one Go request each."""
+        # shortcut: a fixed boundary can cut a word; upgrade to silence detection
+        # if long dictations show it.
+        step = self.AUDIO_RATE * 2 * self.AUDIO_CHUNK_SECONDS
+        return [pcm[start:start + step] for start in range(0, len(pcm), step)]
+
+    def audio_pcm(self, body: bytes, content_type: str) -> bytes:
+        """16 kHz mono s16le PCM from a raw or WAV upload."""
+        kind, payload = _audio_payload(body, content_type)
+        if kind == "pcm":
+            if len(payload) % 2:
+                raise ValueError("PCM must be signed 16-bit samples")
+            return payload
+        try:
+            with wave.open(io.BytesIO(payload), "rb") as wav:
+                params = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
+                if params != (1, 2, self.AUDIO_RATE):
+                    raise ValueError(
+                        f"WAV must be {self.AUDIO_RATE} Hz mono 16-bit, got "
+                        f"{params[2]} Hz, {params[0]} channels, {8 * params[1]}-bit")
+                return wav.readframes(wav.getnframes())
+        except (wave.Error, EOFError) as exc:
+            raise ValueError(f"invalid WAV: {exc}") from exc
+
+    def go_transcribe(self, wav: bytes, key: str, session: str) -> tuple[int, str]:
+        """One transcription request; returns (status, transcript or error)."""
+        body = {
+            "model": self.AUDIO_MODEL,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": self.AUDIO_INSTRUCTION},
+                    {"type": "input_audio", "input_audio": {
+                        "data": base64.b64encode(wav).decode("ascii"),
+                        "format": "wav",
+                    }},
+                ],
+            }],
+        }
+        request = urllib.request.Request(
+            self.GO_INFERENCE_URL,
+            data=json.dumps(body).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {key}",
+                # Go rejects requests without a stable session header.
+                "x-opencode-session": session,
+                "User-Agent": "agent-everywhere/0.1",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.AUDIO_TIMEOUT) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace").strip()
+            return 502, f"OpenCode Go HTTP {exc.code}: {detail[:300] or exc.reason}"
+        except (urllib.error.URLError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError):
+                return 504, f"OpenCode Go timed out after {self.AUDIO_TIMEOUT} s"
+            return 502, f"OpenCode Go unreachable: {reason}"
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return 502, "OpenCode Go returned no JSON"
+        message = {}
+        if isinstance(data, dict):
+            choices = data.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                message = choices[0].get("message") or {}
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            content = "".join(
+                part.get("text") or "" for part in content
+                if isinstance(part, dict) and part.get("type") in ("text", "output_text"))
+        text = clean_transcript(content) if isinstance(content, str) else ""
+        if not text:
+            error = data.get("error") if isinstance(data, dict) else None
+            return 502, f"OpenCode Go returned no transcript: {_error_text(error, 'empty answer')}"
+        return 200, text
+
+    def transcribe_pcm(self, pcm: bytes, session: str) -> tuple[int, str]:
+        """Transcript of 16 kHz mono PCM through OpenCode Go, chunk by chunk."""
+        key = self.go_api_key()
+        if not key:
+            return 503, (f"OpenCode Go key missing: set {GO_KEY_ENV} or store it "
+                         "with `opencode auth`")
+        texts = []
+        for chunk in self.pcm_chunks(pcm):
+            status, text = self.go_transcribe(self.pcm_to_wav(chunk), key, session)
+            if status != 200:
+                return status, text
+            texts.append(text)
+        return 200, " ".join(texts).strip()
 
 
 # ---------------------------------------------------------------- audio
-
-_GO_KEY: str | None = None
-
-
-def go_api_key() -> str:
-    """OpenCode Go key: the environment first, then the opencode auth store."""
-    global _GO_KEY
-    key = os.environ.get(GO_KEY_ENV, "").strip()
-    if key:
-        return key
-    if _GO_KEY:
-        return _GO_KEY
-    # Only a non-empty key is cached: after a transient store error, or when the
-    # owner stores the key later, the next voice message retries the store.
-    try:
-        # shortcut: opencode keeps its logins in the SQLite credential table;
-        # upgrade this read if that schema ever changes.
-        with contextlib.closing(sqlite3.connect(
-                f"file:{GO_AUTH_DB}?mode=ro", uri=True)) as db:
-            row = db.execute(
-                "select value from credential "
-                "where integration_id = 'opencode-go' and active = 1"
-            ).fetchone()
-        stored = json.loads(row[0]) if row else None
-        if isinstance(stored, dict):
-            _GO_KEY = str(stored.get("key") or "").strip() or None
-    except (sqlite3.Error, OSError, ValueError):
-        _GO_KEY = None
-    return _GO_KEY or ""
-
-
-def pcm_to_wav(pcm: bytes, rate: int = AUDIO_RATE) -> bytes:
-    """Wrap mono s16le PCM in a WAV container with the stdlib wave module."""
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(rate)
-        wav.writeframes(pcm)
-    return buffer.getvalue()
-
-
-def pcm_chunks(pcm: bytes) -> list[bytes]:
-    """Split PCM into AUDIO_CHUNK_SECONDS pieces, one Go request each."""
-    # shortcut: a fixed boundary can cut a word; upgrade to silence detection
-    # if long dictations show it.
-    step = AUDIO_RATE * 2 * AUDIO_CHUNK_SECONDS
-    return [pcm[start:start + step] for start in range(0, len(pcm), step)]
-
 
 # What the bridge can read: WAV or raw 16 kHz mono s16le PCM.
 _AUDIO_TYPES = {
@@ -3439,25 +3829,6 @@ def _audio_payload(body: bytes, content_type: str) -> tuple[str, bytes]:
         "or multipart/form-data")
 
 
-def audio_pcm(body: bytes, content_type: str) -> bytes:
-    """16 kHz mono s16le PCM from a raw or WAV upload."""
-    kind, payload = _audio_payload(body, content_type)
-    if kind == "pcm":
-        if len(payload) % 2:
-            raise ValueError("PCM must be signed 16-bit samples")
-        return payload
-    try:
-        with wave.open(io.BytesIO(payload), "rb") as wav:
-            params = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
-            if params != (1, 2, AUDIO_RATE):
-                raise ValueError(
-                    f"WAV must be {AUDIO_RATE} Hz mono 16-bit, got "
-                    f"{params[2]} Hz, {params[0]} channels, {8 * params[1]}-bit")
-            return wav.readframes(wav.getnframes())
-    except (wave.Error, EOFError) as exc:
-        raise ValueError(f"invalid WAV: {exc}") from exc
-
-
 # Models sometimes prefix the answer with a label even when the instruction
 # says to return only the text; the label is not part of what the user said.
 _TRANSCRIPT_LABEL = re.compile(
@@ -3469,84 +3840,15 @@ def clean_transcript(text: str) -> str:
     return _TRANSCRIPT_LABEL.sub("", text.strip()).strip()
 
 
-def go_transcribe(wav: bytes, key: str, session: str) -> tuple[int, str]:
-    """One transcription request; returns (status, transcript or error)."""
-    body = {
-        "model": AUDIO_MODEL,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": AUDIO_INSTRUCTION},
-                {"type": "input_audio", "input_audio": {
-                    "data": base64.b64encode(wav).decode("ascii"),
-                    "format": "wav",
-                }},
-            ],
-        }],
-    }
-    request = urllib.request.Request(
-        GO_INFERENCE_URL,
-        data=json.dumps(body).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {key}",
-            # Go rejects requests without a stable session header.
-            "x-opencode-session": session,
-            "User-Agent": "agent-everywhere/0.1",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=AUDIO_TIMEOUT) as response:
-            raw = response.read()
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace").strip()
-        return 502, f"OpenCode Go HTTP {exc.code}: {detail[:300] or exc.reason}"
-    except (urllib.error.URLError, OSError) as exc:
-        reason = getattr(exc, "reason", exc)
-        if isinstance(reason, TimeoutError) or isinstance(exc, TimeoutError):
-            return 504, f"OpenCode Go timed out after {AUDIO_TIMEOUT} s"
-        return 502, f"OpenCode Go unreachable: {reason}"
-    try:
-        data = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return 502, "OpenCode Go returned no JSON"
-    message = {}
-    if isinstance(data, dict):
-        choices = data.get("choices")
-        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-            message = choices[0].get("message") or {}
-    content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, list):
-        content = "".join(
-            part.get("text") or "" for part in content
-            if isinstance(part, dict) and part.get("type") in ("text", "output_text"))
-    text = clean_transcript(content) if isinstance(content, str) else ""
-    if not text:
-        error = data.get("error") if isinstance(data, dict) else None
-        return 502, f"OpenCode Go returned no transcript: {_error_text(error, 'empty answer')}"
-    return 200, text
-
-
-def transcribe_pcm(pcm: bytes, session: str) -> tuple[int, str]:
-    """Transcript of 16 kHz mono PCM through OpenCode Go, chunk by chunk."""
-    key = go_api_key()
-    if not key:
-        return 503, (f"OpenCode Go key missing: set {GO_KEY_ENV} or store it "
-                     "with `opencode auth`")
-    texts = []
-    for chunk in pcm_chunks(pcm):
-        status, text = go_transcribe(pcm_to_wav(chunk), key, session)
-        if status != 200:
-            return status, text
-        texts.append(text)
-    return 200, " ".join(texts).strip()
-
-
 # ---------------------------------------------------------------- HTTP
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
     daemon_threads = True
+
+    def __init__(self, server_address, handler_cls, bridge: "Bridge | None" = None,
+                 **kwargs):
+        super().__init__(server_address, handler_cls, **kwargs)
+        self.bridge = bridge if bridge is not None else _default_bridge()
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
@@ -3557,6 +3859,10 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "agent-everywhere/0.1"
+
+    @property
+    def bridge(self) -> "Bridge":
+        return getattr(self.server, "bridge", None) or _default_bridge()
 
     def _send(self, code: int, data, use_gzip: bool = False) -> None:
         raw = data if isinstance(data, bytes) else json.dumps(
@@ -3574,105 +3880,6 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             # The client closed the connection before reading the response.
             pass
-
-    def _send_turn(self, turn: dict) -> None:
-        state = turn.get("state")
-        user = turn.get("user") if isinstance(turn.get("user"), dict) else {}
-        user_text = user.get("text") or ""
-        user_body = {"text": user_text, "time": user.get("time")}
-        user_page = user.get("page") or message_page(user_text)
-        if user_page:
-            user_body["page"] = user_page
-        if state == "done":
-            answer = turn.get("answer") or ""
-            body = {
-                "accepted": True,
-                "answer": answer,
-                "time": turn.get("time") or 0,
-                "user": user_body,
-            }
-            page = message_page(answer)
-            if page:
-                body["page"] = page
-            return self._send(200, body)
-        if state == "failed":
-            return self._send(502, {
-                "accepted": False,
-                "error": turn.get("error") or "turn failed",
-            })
-        partial = turn.get("partial") or ""
-        body = {
-            "accepted": True,
-            "pending": True,
-            "turn": turn.get("id"),
-            "partial": partial,
-            "user": user_body,
-        }
-        activity = turn.get("activity")
-        if activity:
-            body["activity"] = activity
-        page = message_page(partial)
-        if page:
-            body["page"] = page
-        return self._send(202, body)
-
-    def _user_body_from_response(self, response, prompt: str, page_scope) -> tuple[dict, str | None]:
-        user = response.get("data") if isinstance(response, dict) else None
-        if not isinstance(user, dict):
-            user = {}
-        user_time = _message_time(user)
-        user_id = user.get("id") if isinstance(user.get("id"), str) else None
-        user_text = user.get("text")
-        if user_text is None:
-            user_text = (user.get("payload") or {}).get("text") or prompt
-        body = {"text": strip_context_card(user_text), "time": user_time}
-        page = message_page(body["text"])
-        if page:
-            body["page"] = page
-        page_scope.remember_urls(extract_lavish_urls(body["text"]), user_time)
-        return body, user_id
-
-    def _send_steered_turn(self, turn: dict, response, prompt: str, page_scope) -> None:
-        """Accepted into the running turn: answer the sent prompt, not the turn's first."""
-        user_body, user_id = self._user_body_from_response(response, prompt, page_scope)
-        body = {
-            "accepted": True,
-            "pending": True,
-            "turn": turn.get("id"),
-            "partial": turn.get("partial") or "",
-            "user": user_body,
-        }
-        # opencode's user message id is also the inbox item id; the app matches a
-        # cancelled inbox row to this in-flight send by it.
-        if user_id:
-            body["user_id"] = user_id
-        activity = turn.get("activity")
-        if activity:
-            body["activity"] = activity
-        page = message_page(body["partial"])
-        if page:
-            body["page"] = page
-        return self._send(202, body)
-
-    def _start_turn(self, sid: str, response, prompt: str, page_scope) -> None:
-        """Create and monitor a new turn for an accepted prompt."""
-        user_body, user_id = self._user_body_from_response(response, prompt, page_scope)
-        _history_cache_invalidate(sid)
-        _write_title_from_history(sid)
-        turn = {
-            "id": uuid.uuid4().hex,
-            "state": "pending",
-            "created": int(time.time()),
-            "user": user_body,
-            "user_id": user_id,
-        }
-        set_turn(sid, turn)
-        done = threading.Event()
-        start_turn_monitor(sid, turn, done, page_scope)
-        done.wait(TURN_GRACE)
-        current = get_turn(sid)
-        return self._send_turn(
-            current if current and current.get("id") == turn["id"] else turn)
 
     def _content_length(self) -> int:
         try:
@@ -3713,144 +3920,30 @@ class Handler(BaseHTTPRequestHandler):
             raise OverflowError(f"body larger than {limit} bytes")
         return self.rfile.read(length) if length else b""
 
-    def _begin_turn(self, sid: str):
-        """Take the session turn lock or send 409; None when the turn is refused."""
-        turn_lock = _session_lock(sid, "turn")
-        if not turn_lock.acquire(blocking=False):
-            self._send(409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
-            return None
-        pending = get_turn(sid)
-        if pending and pending.get("state") == "pending":
-            turn_lock.release()
-            self._send(409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
-            return None
-        return turn_lock
-
     def _post_audio(self, sid: str) -> None:
         try:
-            body = self._read_body(AUDIO_MAX_BYTES)
+            body = self._read_body(self.bridge.AUDIO_MAX_BYTES)
         except OverflowError as exc:
             return self._send(413, {"error": str(exc)})
         except ValueError as exc:
             return self._send(400, {"error": str(exc)})
-        running = get_turn(sid)
-        pending_turn = bool(running and running.get("state") == "pending")
-        turn_lock = None
-        if not pending_turn:
-            turn_lock = self._begin_turn(sid)
-            if turn_lock is None:
-                return
-        try:
-            try:
-                pcm = audio_pcm(body, self.headers.get("Content-Type") or "")
-            except ValueError as exc:
-                return self._send(400, {"error": str(exc)})
-            if not pcm:
-                return self._send(400, {"error": "audio body is empty"})
-            status, transcript = transcribe_pcm(pcm, sid)
-            if status != 200:
-                return self._send(status, {
-                    "accepted": False,
-                    "error": f"transcription failed: {transcript}",
-                })
-            # A voice message steers into a running turn like a typed prompt.
-            return (self._deliver_prompt(sid, transcript) if pending_turn
-                    else self._say_locked(sid, transcript))
-        finally:
-            if turn_lock is not None:
-                turn_lock.release()
-
-    def _post_say(self, sid: str, text: str) -> None:
-        return self._deliver_prompt(sid, text)
-
-    def _deliver_prompt(self, sid: str, text: str) -> None:
-        """Post a prompt; a running turn steers instead of blocking the composer."""
-        page_scope = SESSION_PAGES.scope(sid)
-        card = context_card(sid)
-        prompt = f"{card}\n\n{text}" if card else text
-        turn_lock = _session_lock(sid, "turn")
-        if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
-            return self._send(409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
-        running = get_turn(sid)
-        running_pending = running if (running and running.get("state") == "pending") else None
-        if running_pending:
-            # Steer into the running turn without holding the lock across the
-            # opencode call, so several prompts can be in flight at once.
-            turn_lock.release()
-            status, response = send_sentence(sid, prompt)
-            if status not in (200, 201):
-                return self._send(status, {
-                    "accepted": False,
-                    "error": _error_text(response, "prompt failed"),
-                })
-            _inbox_cache_invalidate(sid)
-            current = get_turn(sid)
-            if current and current.get("id") == running_pending["id"] \
-                    and current.get("state") == "pending":
-                _history_cache_invalidate(sid)
-                return self._send_steered_turn(current, response, prompt, page_scope)
-            # Turn ended while the prompt was in flight: create a turn for it.
-            if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
-                current = get_turn(sid)
-                if current and current.get("state") == "pending":
-                    _history_cache_invalidate(sid)
-                    return self._send_steered_turn(
-                        current, response, prompt, page_scope)
-                # Prompt already accepted by opencode: never 409 the client, that
-                # would make it retry and submit the same prompt again.
-                turn_lock.acquire()
-            try:
-                current = get_turn(sid)
-                if current and current.get("state") == "pending":
-                    _history_cache_invalidate(sid)
-                    return self._send_steered_turn(
-                        current, response, prompt, page_scope)
-                return self._start_turn(sid, response, prompt, page_scope)
-            finally:
-                turn_lock.release()
-        # No pending turn: hold lock across send+create to avoid double-create.
-        try:
-            return self._say_locked(sid, text)
-        finally:
-            turn_lock.release()
-
-    def _say_locked(self, sid: str, text: str) -> None:
-        """Post a sentence as a turn; the caller holds the session turn lock."""
-        page_scope = SESSION_PAGES.scope(sid)
-        card = context_card(sid)
-        prompt = f"{card}\n\n{text}" if card else text
-        status, response = send_sentence(sid, prompt)
-        if status not in (200, 201):
-            return self._send(status, {
-                "accepted": False,
-                "error": _error_text(response, "prompt failed"),
-            })
-        _inbox_cache_invalidate(sid)
-        return self._start_turn(sid, response, prompt, page_scope)
+        return self._send(*self.bridge.audio(
+            sid, body, self.headers.get("Content-Type") or ""))
 
     def log_message(self, fmt, *args):  # stay quiet
         sys.stderr.write("%s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
 
-    # -- routes
+    # -- routes: parse the path, hand the work to the bridge
     def do_GET(self):
         path = urlparse(self.path)
         parts = [p for p in path.path.split("/") if p]
+        bridge = self.bridge
 
         if parts == ["health"]:
-            return self._send(200, {"ok": True, "state": str(STATE), "channels": list(CHANNELS)})
+            return self._send(*bridge.health())
 
         if parts == ["models"]:
-            status, payload = list_models()
-            return self._send(status, payload)
+            return self._send(*bridge.list_models())
 
         if parts == ["sessions"]:
             query = parse_qs(path.query)
@@ -3861,25 +3954,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "limit and history must be numbers"})
             if history_limit < 0:
                 history_limit = 0
-            return self._send(200, {"sessions": session_overview(limit, history_limit)})
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
-            return self._send(200, get_channel(parts[1]) or {"channel": None})
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "model":
-            status, payload = session_model(parts[1])
-            return self._send(status, payload)
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "card":
-            card = get_card(parts[1])
-            if card is None:
-                return self._send(404, {"error": "no card for session"})
-            encodings = self.headers.get("Accept-Encoding", "")
-            wants_gzip = any(
-                part.split(";")[0].strip().lower() == "gzip"
-                for part in encodings.split(",")
-            )
-            return self._send(200, card, use_gzip=wants_gzip)
+            return self._send(200, {"sessions": bridge.session_overview(limit, history_limit)})
 
         if len(parts) in (3, 4) and parts[0] == "sessions" and parts[2] in ("turn", "turns"):
             if len(parts) == 4:
@@ -3887,76 +3962,61 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 query = parse_qs(path.query)
                 wanted = (query.get("turn") or query.get("id") or [None])[0]
-            turn = get_turn(parts[1], wanted)
-            if turn is None or (wanted and turn.get("id") != wanted):
-                return self._send(404, {"error": "no turn for session"})
-            if turn.get("state") == "pending":
-                start_turn_monitor(parts[1], turn)
-            return self._send_turn(turn)
+            return self._send(*bridge.turn(parts[1], wanted))
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "inbox":
-            status, payload = session_inbox(parts[1])
+            status, payload = bridge.inbox(parts[1])
             return self._send(status, payload)
 
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "history" and parts[3] == "hash":
-            status, response = history_hash_document(parts[1])
-            return self._send(status, response)
+            return self._send(*bridge.history_hash_route(parts[1]))
 
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "history":
-            query = parse_qs(path.query, keep_blank_values=True)
-            try:
-                limit = int((query.get("limit") or ["50"])[0])
-            except ValueError:
-                return self._send(400, {"error": "limit must be a number"})
-            if limit < 0:
-                limit = 0
-            if "after" in query:
-                after = (query.get("after") or [""])[0]
-                status, response = history_delta(parts[1], after, limit)
-                return self._send(status, response)
-            if "before" in query:
-                before = (query.get("before") or [""])[0] or None
-                status, response = history_page(parts[1], limit, before)
-                return self._send(status, response)
-            status, response = recent_messages(parts[1], limit)
-            return self._send(status, response)
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] in (
-                "car-page", "carpage", "car_page"):
-            query = parse_qs(path.query)
-            url = (query.get("url") or [""])[0] or None
-            try:
-                page = car_page_for_session(parts[1], url)
-            except ValueError as exc:
-                return self._send(400, {"error": str(exc)})
-            except LookupError as exc:
-                return self._send(404, {"error": str(exc)})
-            except RuntimeError as exc:
-                return self._send(502, {"error": str(exc)})
-            return self._send(200, page)
+        if len(parts) == 3 and parts[0] == "sessions":
+            sid, leaf = parts[1], parts[2]
+            if leaf == "channel":
+                return self._send(200, bridge.get_channel(sid) or {"channel": None})
+            if leaf == "model":
+                return self._send(*bridge.session_model(sid))
+            if leaf == "card":
+                card = bridge.get_card(sid)
+                if card is None:
+                    return self._send(404, {"error": "no card for session"})
+                encodings = self.headers.get("Accept-Encoding", "")
+                wants_gzip = any(
+                    part.split(";")[0].strip().lower() == "gzip"
+                    for part in encodings.split(",")
+                )
+                return self._send(200, card, use_gzip=wants_gzip)
+            if leaf == "history":
+                query = parse_qs(path.query, keep_blank_values=True)
+                try:
+                    limit = int((query.get("limit") or ["50"])[0])
+                except ValueError:
+                    return self._send(400, {"error": "limit must be a number"})
+                if limit < 0:
+                    limit = 0
+                if "after" in query:
+                    after = (query.get("after") or [""])[0]
+                    return self._send(*bridge.history_delta(sid, after, limit))
+                if "before" in query:
+                    before = (query.get("before") or [""])[0] or None
+                    return self._send(*bridge.history_page(sid, limit, before))
+                return self._send(*bridge.recent_messages(sid, limit))
+            if leaf in ("car-page", "carpage", "car_page"):
+                query = parse_qs(path.query)
+                url = (query.get("url") or [""])[0] or None
+                return self._send(*bridge.car_page(sid, url))
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "tree":
-            status, payload = session_tree([parts[1]])
+            status, payload = bridge.session_tree([parts[1]])
             return self._send(status, payload)
 
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "tools":
-            return self._send(200, {"tool_calls": session_tool_calls(parts[1])})
+            return self._send(200, {"tool_calls": bridge.session_tool_calls(parts[1])})
 
         if len(parts) == 2 and parts[0] == "sessions":
-            sid = parts[1]
-            status, response = _api("GET", f"/api/session/{sid}")
-            if status != 200 or not isinstance(response, dict):
-                return self._send(status, response)
-            session = response.get("data") if isinstance(response.get("data"), dict) else response
-            if not isinstance(session, dict):
-                return self._send(404, {"error": "session not found"})
-            sid = session.get("id") or sid
-            session = {**session, "id": sid}
-            children = _children_of(sid)
-            detail = _session_item(
-                session, session_title(sid, session), {sid: children})
-            detail["tool_calls"] = session_tool_calls(sid)
-            return self._send(200, detail)
+            status, payload = bridge.session_detail(parts[1])
+            return self._send(status, payload)
 
         return self._send(404, {"error": "unknown path"})
 
@@ -3968,170 +4028,59 @@ class Handler(BaseHTTPRequestHandler):
             data = self._read()
         except ValueError as exc:
             return self._send(400, {"error": str(exc)})
+        bridge = self.bridge
 
         if parts == ["sessions"]:
-            # An empty title lets opencode name the session from the conversation.
-            title = (data.get("title") or "").strip()
-            status, response = create_session(title, data.get("agent") or "general")
-            if status == 200 and isinstance(response, dict):
-                new = (response.get("data") or {}).get("id")
-                if new:
-                    normalized = _stored_title({"title": title})
-                    _title_state_set(
-                        new, normalized, pending=not normalized,
-                        settled=bool(normalized))
-                    if data.get("channel"):
-                        set_channel(new, {"channel": data["channel"], "device": data.get("device")})
-                return self._send(200, {"id": new})
-            return self._send(status, response)
+            return self._send(*bridge.create(data))
 
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "say":
-            sid, text = parts[1], (data.get("text") or "").strip()
-            if not text:
-                return self._send(400, {"error": "text missing"})
-            return self._post_say(sid, text)
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "channel":
-            return self._send(200, set_channel(parts[1], data))
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "model":
-            status, payload = switch_session_model(parts[1], data)
-            return self._send(status, payload)
+        if len(parts) == 3 and parts[0] == "sessions":
+            sid, leaf = parts[1], parts[2]
+            if leaf == "say":
+                return self._send(*bridge.say(sid, data))
+            if leaf == "channel":
+                return self._send(200, bridge.set_channel(sid, data))
+            if leaf == "model":
+                return self._send(*bridge.switch_session_model(sid, data))
+            if leaf == "page":
+                return self._send(*bridge.pages(sid, data))
+            if leaf == "card":
+                return self._send(*bridge.card(sid, data))
+            if leaf == "decision":
+                return self._send(*bridge.decision(sid, data))
 
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "page" \
                 and parts[3] in ("interaction", "interact"):
-            try:
-                page = interact_with_car_page(parts[1], data)
-            except ValueError as exc:
-                return self._send(400, {"error": str(exc)})
-            except LookupError as exc:
-                return self._send(404, {"error": str(exc)})
-            except RuntimeError as exc:
-                return self._send(502, {"error": str(exc)})
-            return self._send(200, page)
+            return self._send(*bridge.interact(parts[1], data))
 
         if len(parts) == 3 and parts[0] == "sessions" \
                 and parts[2] in ("car-page", "carpage", "car_page"):
-            url = data.get("url")
-            if url is not None and not isinstance(url, str):
-                return self._send(400, {"error": "url must be a string"})
-            try:
-                page = car_page_for_session(parts[1], url, data)
-            except ValueError as exc:
-                return self._send(400, {"error": str(exc)})
-            except LookupError as exc:
-                return self._send(404, {"error": str(exc)})
-            except RuntimeError as exc:
-                return self._send(502, {"error": str(exc)})
-            return self._send(200, page)
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "page":
-            url = data.get("url")
-            if not isinstance(url, str) or not is_lavish_url(url.strip()):
-                return self._send(400, {"error": "url must be an http(s) Lavish review URL on port 4387"})
-            title = data.get("title")
-            if title is not None and not isinstance(title, str):
-                return self._send(400, {"error": "title must be a string"})
-            entry, pages = add_page(parts[1], url.strip(), title)
-            return self._send(200, {
-                "page": entry["url"],
-                "pages": pages,
-            })
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "card":
-            if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
-                return self._send(400, {"error": "card must be an object with a questions list"})
-            with _session_lock(parts[1], "card"):
-                card = set_card(parts[1], data)
-            return self._send(200, card)
-
-        if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "decision":
-            sid = parts[1]
-            posted = False
-            with _session_lock(sid, "card"):
-                card = get_card(sid)
-                if card is None:
-                    return self._send(404, {"error": "no card for session"})
-                data = data if isinstance(data, dict) else {}
-                question_id = data.get("question")
-                question = next((
-                    q for q in card.get("questions") or []
-                    if isinstance(q, dict) and q.get("id") == question_id
-                ), None)
-                if question is None:
-                    return self._send(400, {"error": "unknown question"})
-                option_id = data.get("option")
-                option = next((
-                    o for o in question.get("options") or []
-                    if isinstance(o, dict) and o.get("id") == option_id
-                ), None)
-                if option is None:
-                    return self._send(400, {"error": "unknown option"})
-                answers = card.get("answers")
-                if not isinstance(answers, dict):
-                    answers = {}
-                if question_id in answers:
-                    if answers[question_id] != option_id:
-                        return self._send(409, {"error": "question already answered"})
-                else:
-                    turn_lock = _session_lock(sid, "turn")
-                    if not turn_lock.acquire(blocking=False):
-                        return self._send(409, {
-                            "accepted": False,
-                            "error": "a turn is already running in this session",
-                        })
-                    try:
-                        pending = get_turn(sid)
-                        if pending and pending.get("state") == "pending":
-                            return self._send(409, {
-                                "accepted": False,
-                                "error": "a turn is already running in this session",
-                            })
-                        sentence = (f"Decision: {question.get('label') or question_id}: "
-                                    f"{option.get('label') or option_id}")
-                        context = context_card(sid)
-                        prompt = f"{context}\n\n{sentence}" if context else sentence
-                        status, response = send_sentence(sid, prompt)
-                        if status not in (200, 201):
-                            return self._send(status, {
-                                "accepted": False,
-                                "error": _error_text(response, "prompt failed"),
-                            })
-                        answers[question_id] = option_id
-                        card["answers"] = answers
-                        set_card(sid, card)
-                        posted = True
-                    finally:
-                        turn_lock.release()
-                if data.get("end"):
-                    card["closed"] = True
-                    set_card(sid, card)
-                _history_cache_invalidate(sid)
-            if posted:
-                _write_title_from_history(sid)
-            return self._send(200, card)
+            return self._send(*bridge.car_page(parts[1], data.get("url"), data))
 
         return self._send(404, {"error": "unknown path"})
 
     def do_DELETE(self):
         parts = [p for p in urlparse(self.path).path.split("/") if p]
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "inbox":
-            status, payload = cancel_inbox(parts[1], parts[3])
+            status, payload = self.bridge.cancel_inbox(parts[1], parts[3])
             return self._send(status, payload)
         if len(parts) == 2 and parts[0] == "sessions":
-            status, response = delete_session(parts[1])
-            _history_cache_invalidate(parts[1])
-            _title_state_forget(parts[1])
-            for path in (_meta_path(parts[1]), _card_path(parts[1])):
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            _forget_turns(parts[1])
-            _inbox_cache_invalidate(parts[1])
-            SESSION_PAGES.delete(parts[1])
-            return self._send(200 if status < 400 else status, {"deleted": status < 400})
+            return self._send(*self.bridge.delete(parts[1]))
         return self._send(404, {"error": "unknown path"})
+
+
+def _default_bridge() -> Bridge:
+    return _DEFAULT_BRIDGE
+
+
+_DEFAULT_BRIDGE = Bridge()
+
+
+def __getattr__(name):
+    """Module-level names stay bound to the default bridge."""
+    try:
+        return getattr(_DEFAULT_BRIDGE, name)
+    except AttributeError:
+        raise AttributeError(name) from None
 
 
 def main() -> int:
@@ -4139,9 +4088,11 @@ def main() -> int:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8787)
     a = p.parse_args()
-    META.mkdir(parents=True, exist_ok=True)
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    print(f"agent-everywhere on http://{a.host}:{a.port}  (state: {STATE})", flush=True)
+    bridge = _default_bridge()
+    bridge.meta_dir.mkdir(parents=True, exist_ok=True)
+    srv = ThreadingHTTPServer((a.host, a.port), Handler, bridge=bridge)
+    print(f"agent-everywhere on http://{a.host}:{a.port}  (state: {bridge.state})",
+          flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
