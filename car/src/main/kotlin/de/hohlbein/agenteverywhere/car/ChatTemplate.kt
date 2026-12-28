@@ -31,6 +31,8 @@ internal const val VOICE_RECORDING_TITLE = "Recording…"
 internal const val VOICE_TRANSCRIBING_TITLE = "Transcribing voice message…"
 internal const val VOICE_RETRY_TITLE = "Retry voice message"
 internal const val VOICE_DISCARD_TITLE = "Tap to discard recording"
+internal const val VOICE_PERMISSION_TITLE = "Microphone permission needed"
+internal const val VOICE_PERMISSION_HINT = "Allow Microphone in Agent Everywhere on your phone"
 // The car host drops list items past the sixth row.
 internal const val CHAT_MAX_ITEMS = 6
 
@@ -63,6 +65,7 @@ fun buildChatTemplate(
     modelLabel: String? = null,
     onOpenModel: () -> Unit = {},
     voice: CarVoiceState = CarVoiceState(),
+    microphoneGranted: Boolean = true,
     onVoice: () -> Unit = {},
     onDiscardVoice: () -> Unit = {},
 ): ListTemplate {
@@ -85,7 +88,7 @@ fun buildChatTemplate(
         row.build()
     }
     val olderRow = if (hasMoreOlder) loadOlderRow(loadingOlder) else null
-    val voiceRow = voiceRow(voice)
+    val voiceRow = voiceRow(voice, microphoneGranted)
     val pageRow = pageTitle?.let { title ->
         val row = Row.Builder()
             .setTitle(OPEN_PAGE_TITLE)
@@ -145,22 +148,34 @@ fun buildChatTemplate(
         .build()
 }
 
-internal fun voiceRow(state: CarVoiceState): Row? = when (state.phase) {
-    CarVoicePhase.IDLE -> Row.Builder()
-        .setTitle(VOICE_RECORD_TITLE)
-        .build()
-    CarVoicePhase.RECORDING -> Row.Builder()
-        .setTitle(VOICE_RECORDING_TITLE)
-        .addText(VOICE_STOP_TITLE)
-        .build()
-    CarVoicePhase.TRANSCRIBING -> Row.Builder()
-        .setTitle(VOICE_TRANSCRIBING_TITLE)
-        .setEnabled(false)
-        .build()
-    CarVoicePhase.ERROR -> {
-        val row = Row.Builder()
-            .setTitle(if (state.canRetry) VOICE_RETRY_TITLE else VOICE_RECORD_TITLE)
-        row.build()
+internal fun voiceRow(state: CarVoiceState, microphoneGranted: Boolean = true): Row? {
+    // The car host drops the permission dialog while driving and shows it on the phone,
+    // so a missing grant needs a visible hint instead of a row that looks dead.
+    if (!microphoneGranted && !state.canRetry &&
+        (state.phase == CarVoicePhase.IDLE || state.phase == CarVoicePhase.ERROR)
+    ) {
+        return Row.Builder()
+            .setTitle(VOICE_PERMISSION_TITLE)
+            .addText(VOICE_PERMISSION_HINT)
+            .build()
+    }
+    return when (state.phase) {
+        CarVoicePhase.IDLE -> Row.Builder()
+            .setTitle(VOICE_RECORD_TITLE)
+            .build()
+        CarVoicePhase.RECORDING -> Row.Builder()
+            .setTitle(VOICE_RECORDING_TITLE)
+            .addText(VOICE_STOP_TITLE)
+            .build()
+        CarVoicePhase.TRANSCRIBING -> Row.Builder()
+            .setTitle(VOICE_TRANSCRIBING_TITLE)
+            .setEnabled(false)
+            .build()
+        CarVoicePhase.ERROR -> {
+            val row = Row.Builder()
+                .setTitle(if (state.canRetry) VOICE_RETRY_TITLE else VOICE_RECORD_TITLE)
+            row.build()
+        }
     }
 }
 

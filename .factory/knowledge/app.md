@@ -226,9 +226,13 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `Action` and `RemoteInput` are required by the category and feed the same shared send.
   Text goes unchanged to the bridge, no second confirmation.
 - Car voice recording: `ChatTemplate` shows a voice row (idle/recording/transcribing/retry
-  and voice error). `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
+  and voice error). While `RECORD_AUDIO` is missing the row reads `Microphone permission
+  needed` with the hint `Allow Microphone in Agent Everywhere on your phone` (#245): the
+  host may drop `CarContext.requestPermissions` while driving and shows the dialog on the
+  phone, so a bare record row looked dead; tapping the hint row still calls
+  `requestPermissions`. `ChatScreen` uses `CarAudioRecord` (`androidx.car.app:app-projected`,
   `RECORD_AUDIO` permission) on a user tap and requests permission via
-  `CarContext.requestPermissions` (parked-safe). Recording reads 16 kHz mono 16-bit PCM
+  `CarContext.requestPermissions`. Recording reads 16 kHz mono 16-bit PCM
   in 512-byte chunks (`CarAudioRecord.AUDIO_CONTENT_BUFFER_SIZE`) until the user stops it
   (no pause stop), capped at `CarVoiceRecorder.MAX_AUDIO_BYTES` = 16 MiB (the bridge's
   `AUDIO_MAX_BYTES`); reaching the cap stops capture and shows `Recording too long` without
