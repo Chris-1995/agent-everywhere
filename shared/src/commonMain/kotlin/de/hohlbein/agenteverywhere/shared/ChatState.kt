@@ -74,6 +74,8 @@ class ChatState(
         private set
     var pendingElsewhere: Boolean = false
         private set
+    // Sends whose inbox prompt was cancelled/edited while the request was still in flight.
+    private val cancelledPendingTexts = mutableMapOf<String, Int>()
     private val listeners = mutableListOf<() -> Unit>()
 
     val activityState: ActivityState get() = activityStateFor(waiting || pendingElsewhere, activity)
@@ -263,13 +265,26 @@ class ChatState(
 
     /** Drops one pending prompt from opencode's inbox; false keeps it in the list. */
     suspend fun cancelPending(itemId: String): Boolean {
+        val item = pending.firstOrNull { it.id == itemId }
         val result = withContext(ioDispatcher) {
             runCatching { client.cancelInbox(sessionId, itemId) }
         }
         result.exceptionOrNull()?.let { error = it.message ?: FALLBACK_ERROR }
         if (!result.getOrDefault(false)) return false
+        val text = item?.text
+        if (text != null) {
+            cancelledPendingTexts[text] = (cancelledPendingTexts[text] ?: 0) + 1
+        }
         pending = pending.filterNot { it.id == itemId }
         notifyChanged()
+        return true
+    }
+
+    private fun consumeCancelledPending(text: String): Boolean {
+        if (text.isBlank()) return false
+        val left = (cancelledPendingTexts[text] ?: 0) - 1
+        if (left < 0) return false
+        if (left == 0) cancelledPendingTexts.remove(text) else cancelledPendingTexts[text] = left
         return true
     }
 
@@ -306,7 +321,7 @@ class ChatState(
     /** Returns true when the send was attempted; failures are reported in [error]. */
     suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
         if (messages == null || text.isBlank()) return false
-        sendTurn(onChanged) { onPartial, onActivity ->
+        sendTurn(text, onChanged) { onPartial, onActivity ->
             sendReply(client, sessionId, text, onPartial, onActivity)
         }
         return true
@@ -315,13 +330,14 @@ class ChatState(
     /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
     suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
         if (messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
-        val sent = sendTurn(onChanged) { onPartial, onActivity ->
+        val sent = sendTurn("", onChanged) { onPartial, onActivity ->
             client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
         }
         return if (sent) AudioSendResult.SENT else AudioSendResult.FAILED
     }
 
     private suspend fun sendTurn(
+        sentText: String,
         onChanged: () -> Unit,
         request: ((String) -> Unit, (ToolActivity?) -> Unit) -> Reply,
     ): Boolean {
@@ -375,6 +391,13 @@ class ChatState(
                 delay(SEND_CONFLICT_RETRY_MS)
             }
             val finalResult = result!!
+            val cancelled = consumeCancelledPending(sentText)
+            if (cancelled) {
+                if (sending == 1) partialAnswer = ""
+                applyPending(null)
+                if (!unreachable) refreshInbox()
+                return true
+            }
             if (finalResult.isSuccess) {
                 val reply = finalResult.getOrThrow()
                 if (sending == 1) partialAnswer = ""

@@ -3363,10 +3363,14 @@ class Handler(BaseHTTPRequestHandler):
                         current, response, prompt, page_scope)
                 # Turn ended while the prompt was in flight: create a turn for it.
                 if not turn_lock.acquire(timeout=TURN_LOCK_WAIT):
-                    return self._send(409, {
-                        "accepted": False,
-                        "error": "a turn is already running in this session",
-                    })
+                    current = get_turn(sid)
+                    if current and current.get("state") == "pending":
+                        _history_cache_invalidate(sid)
+                        return self._send_steered_turn(
+                            current, response, prompt, page_scope)
+                    # Prompt already accepted by opencode: never 409 the client, that
+                    # would make it retry and submit the same prompt again.
+                    turn_lock.acquire()
                 try:
                     current = get_turn(sid)
                     if current and current.get("state") == "pending":
