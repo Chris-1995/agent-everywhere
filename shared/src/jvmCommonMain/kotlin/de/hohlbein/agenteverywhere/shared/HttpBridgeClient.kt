@@ -276,7 +276,8 @@ class HttpBridgeClient(
 
     private fun parseObject(raw: String): Any = try {
         BridgeProtocolCodec.parseObject(raw)
-    } catch (e: RuntimeException) {
+    } catch (e: Exception) {
+        // Android's JSONException extends Exception, not RuntimeException.
         throw BridgeResponseException(200, "bridge returned invalid JSON")
     }
 
