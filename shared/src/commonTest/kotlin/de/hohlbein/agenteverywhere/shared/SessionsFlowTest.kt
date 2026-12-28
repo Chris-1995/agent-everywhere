@@ -16,6 +16,8 @@ private class SessionsFlowFakeClient(
     private val createResult: (String?, String?) -> String = { _, _ -> "ses_new" },
 ) : SessionListApi {
     val createdChannels = mutableListOf<Pair<String?, String?>>()
+    val createdAgents = mutableListOf<String>()
+    val deleted = mutableListOf<String>()
     val previewCalls = mutableListOf<Pair<Int, Int>>()
 
     override fun sessions(limit: Int): List<Session> = sessionsResult()
@@ -32,6 +34,7 @@ private class SessionsFlowFakeClient(
         agent: String,
     ): String {
         createdChannels += channel to device
+        createdAgents += agent
         return createResult(channel, device)
     }
 }
@@ -703,5 +706,130 @@ class SessionsFlowTest {
         awaitUntil { flow.state.find("ses_one")?.messages == listOf(message) }
         assertEquals(listOf("ses_one", "ses_new"), flow.state.sessions!!.map { it.id })
         assertEquals(listOf("ses_one", "ses_new"), localList.load().map { it.sessionId })
+    }
+
+    @Test
+    fun carCreateUsesTheCarValuesAndAddsTheSession() = runBlocking {
+        val opened = CompletableDeferred<Session>()
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { emptyList() },
+            createResult = { _, _ -> "ses_car" },
+        )
+        val localList = InMemoryChatListStore()
+        val flow = SessionsFlow(
+            client = fake,
+            channel = "car",
+            device = "android-auto",
+            scope = this,
+            onOpen = { opened.complete(it) },
+            localList = localList,
+            agent = "general",
+        )
+
+        flow.load()
+        awaitUntil { flow.state.loaded && !flow.state.loading }
+        flow.create()
+
+        assertEquals("ses_car", withTimeout(5_000) { opened.await() }.id)
+        assertEquals(
+            listOf<Pair<String?, String?>>("car" to "android-auto"),
+            fake.createdChannels,
+        )
+        assertEquals(listOf("general"), fake.createdAgents)
+        assertEquals(listOf("ses_car"), flow.state.sessions!!.map { it.id })
+        assertEquals(listOf("ses_car"), localList.load().map { it.sessionId })
+    }
+
+    @Test
+    fun carListAddExistingAndDeleteUseTheSharedFlow() = runBlocking {
+        val message = Message("assistant", "Charger is on the list.", 12)
+        val carSession = Session("ses_car", "Road trip notes", listOf(message))
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = { listOf(carSession.copy(messages = emptyList())) },
+            previewsResult = { _, _ -> listOf(carSession) },
+        )
+        val cacheStore = MemoryChatCacheStore()
+        cacheStore.save("ses_car", ChatCache("h1", listOf(Message("user", "Hi", 1))))
+        val localList = store("ses_car")
+        val opened = CompletableDeferred<Session>()
+        lateinit var flow: SessionsFlow
+        flow = SessionsFlow(
+            client = fake,
+            channel = "car",
+            device = "android-auto",
+            scope = this,
+            onOpen = { opened.complete(it) },
+            cache = cacheStore,
+            localList = localList,
+        )
+
+        flow.load()
+        awaitUntil {
+            flow.state.sessions?.singleOrNull()?.messages == listOf(message) &&
+                !flow.state.loading
+        }
+        assertEquals(listOf(10 to 5), fake.previewCalls)
+
+        val picked = Session("ses_other", "Garden plan")
+        flow.addExisting(picked)
+        assertEquals(picked, withTimeout(5_000) { opened.await() })
+        awaitUntil {
+            localList.load().map { it.sessionId } == listOf("ses_car", "ses_other")
+        }
+
+        flow.requestDelete("ses_car")
+        flow.confirmDelete()
+        awaitUntil {
+            flow.state.sessions?.map { it.id } == listOf("ses_other") &&
+                flow.state.pendingDeleteId == null &&
+                cacheStore.removed == listOf("ses_car")
+        }
+        assertEquals(listOf("ses_other"), localList.load().map { it.sessionId })
+        assertTrue(fake.deleted.isEmpty())
+    }
+
+    @Test
+    fun carReloadDuringAFetchDiscardsTheStaleResponse() = runBlocking {
+        val staleStarted = CompletableDeferred<Unit>()
+        val releaseStale = CompletableDeferred<Unit>()
+        val fresh = Session("ses_fresh", "Fresh")
+        var calls = 0
+        val fake = SessionsFlowFakeClient(
+            sessionsResult = {
+                when (calls++) {
+                    0 -> listOf(Session("ses_car", "Road trip notes"))
+                    1 -> {
+                        staleStarted.complete(Unit)
+                        runBlocking { releaseStale.await() }
+                        listOf(Session("ses_deleted", "Deleted"))
+                    }
+                    else -> listOf(fresh)
+                }
+            },
+        )
+        val localList = store("ses_car", "ses_fresh")
+        val flow = SessionsFlow(
+            client = fake,
+            channel = "car",
+            device = "android-auto",
+            scope = this,
+            localList = localList,
+        )
+
+        flow.load()
+        awaitUntil {
+            flow.state.sessions?.any { it.id == "ses_car" } == true && !flow.state.loading
+        }
+        flow.load()
+        withTimeout(5_000) { staleStarted.await() }
+        flow.load()
+        releaseStale.complete(Unit)
+
+        awaitUntil {
+            flow.state.sessions?.find { it.id == "ses_fresh" }?.title == "Fresh" &&
+                !flow.state.loading
+        }
+        assertFalse(flow.state.sessions!!.any { it.id == "ses_deleted" })
+        assertTrue(flow.state.sessions!!.any { it.id == "ses_car" })
     }
 }
