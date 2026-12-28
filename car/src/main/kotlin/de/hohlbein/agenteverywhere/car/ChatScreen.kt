@@ -161,10 +161,10 @@ class ChatScreen(
 
     private fun reply(text: String) {
         scope.launch {
-            val handled = state.send(text, ::invalidate)
+            val outcome = state.sendWithOutcome(text, ::invalidate)
             followPendingTurn()
-            if (handled) {
-                state.messages?.lastOrNull()
+            if (outcome.handled) {
+                outcome.answer
                     ?.takeIf { it.role == "assistant" }
                     ?.let {
                         postAnswerAndRemember(
@@ -177,13 +177,11 @@ class ChatScreen(
                     }
                 return@launch
             }
-            if (!handled) {
-                CarToast.makeText(
-                    carContext,
-                    state.error ?: "Message not sent. Try again.",
-                    CarToast.LENGTH_SHORT,
-                ).show()
-            }
+            CarToast.makeText(
+                carContext,
+                state.error ?: "Message not sent. Try again.",
+                CarToast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -367,11 +365,12 @@ class ChatScreen(
 
     private fun uploadVoice(pcm: ByteArray) {
         scope.launch {
-            when (state.sendAudio(pcm, ::invalidate)) {
+            val outcome = state.sendAudioWithOutcome(pcm, ::invalidate)
+            when (outcome.result) {
                 AudioSendResult.SENT -> {
                     followPendingTurn()
                     voice.sent()
-                    state.messages?.lastOrNull()
+                    outcome.answer
                         ?.takeIf { it.role == "assistant" }
                         ?.let {
                             postAnswerAndRemember(

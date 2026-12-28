@@ -27,6 +27,15 @@ private const val SEND_CONFLICT_RETRY_MS = 500L
 
 enum class AudioSendResult { SENT, FAILED, REFUSED }
 
+/** Outcome of one send: [answer] is the assistant message this send appended, if any. */
+data class SendOutcome(val handled: Boolean, val answer: Message? = null)
+
+/** Outcome of one voice send; [answer] is the message this send appended, if any. */
+data class AudioSendOutcome(
+    val result: AudioSendResult,
+    val answer: Message? = null,
+)
+
 private sealed interface SendUpdate {
     data class Partial(val text: String) : SendUpdate
     data class Activity(val activity: ToolActivity?) : SendUpdate
@@ -91,7 +100,12 @@ class ChatState(
         val followUp: Boolean,
         val audio: Boolean = false,
     )
-    private data class SendCompletion(val messages: List<Message>, val successful: Boolean)
+    private data class SendCompletion(
+        val messages: List<Message>,
+        val successful: Boolean,
+        val answer: Message? = null,
+    )
+    private data class AppendedSend(val appended: Boolean, val answer: Message?)
     private var sendSeqCounter = 0L
     private val activeSends = mutableListOf<ActiveSend>()
     private val sendCompletions = mutableMapOf<Long, SendCompletion>()
@@ -381,20 +395,40 @@ class ChatState(
     }
 
     /** Returns true when the send completed; false when not attempted or not accepted. */
-    suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean {
-        if (messages == null || text.isBlank()) return false
+    suspend fun send(text: String, onChanged: () -> Unit = {}): Boolean =
+        sendWithOutcome(text, onChanged).handled
+
+    /**
+     * Sends a prompt and reports the assistant message this send actually appended.
+     * The answer is null while the completion waits behind an earlier send, and for
+     * cancelled or failed sends, so callers never report a stale or duplicate answer.
+     */
+    suspend fun sendWithOutcome(text: String, onChanged: () -> Unit = {}): SendOutcome {
+        if (messages == null || text.isBlank()) return SendOutcome(handled = false)
         return sendTurn(text, onChanged) { onPartial, onActivity ->
             sendReply(client, sessionId, text, onPartial, onActivity)
         }
     }
 
     /** Sends a recorded voice message (16 kHz mono 16-bit PCM) through the bridge. */
-    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult {
-        if (messages == null || pcm16Mono16k.isEmpty()) return AudioSendResult.REFUSED
-        val sent = sendTurn("", onChanged, audio = true) { onPartial, onActivity ->
+    suspend fun sendAudio(pcm16Mono16k: ByteArray, onChanged: () -> Unit = {}): AudioSendResult =
+        sendAudioWithOutcome(pcm16Mono16k, onChanged).result
+
+    /** Sends a voice message and reports the assistant message it actually appended. */
+    suspend fun sendAudioWithOutcome(
+        pcm16Mono16k: ByteArray,
+        onChanged: () -> Unit = {},
+    ): AudioSendOutcome {
+        if (messages == null || pcm16Mono16k.isEmpty()) {
+            return AudioSendOutcome(AudioSendResult.REFUSED)
+        }
+        val outcome = sendTurn("", onChanged, audio = true) { onPartial, onActivity ->
             client.sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
         }
-        return if (sent) AudioSendResult.SENT else AudioSendResult.FAILED
+        return AudioSendOutcome(
+            if (outcome.handled) AudioSendResult.SENT else AudioSendResult.FAILED,
+            outcome.answer,
+        )
     }
 
     private suspend fun sendTurn(
@@ -402,7 +436,7 @@ class ChatState(
         onChanged: () -> Unit,
         audio: Boolean = false,
         request: ((String) -> Unit, (ToolActivity?) -> Unit) -> Reply,
-    ): Boolean {
+    ): SendOutcome {
         fun changed() {
             onChanged()
             notifyChanged()
@@ -443,16 +477,24 @@ class ChatState(
                     for (update in updates) {
                         when (update) {
                             is SendUpdate.Partial -> {
-                                val visible = update.text != partialAnswer
-                                partialAnswer = update.text
-                                partialOwnerSeq = seq
-                                if (visible) changed()
+                                // A later send owns the shared preview; a late chunk from
+                                // an earlier poll must not overwrite or clear it.
+                                val ownedByLater = partialOwnerSeq?.let { it > seq } == true
+                                if (!ownedByLater) {
+                                    val visible = update.text != partialAnswer
+                                    partialAnswer = update.text
+                                    partialOwnerSeq = seq
+                                    if (visible) changed()
+                                }
                             }
                             is SendUpdate.Activity -> {
-                                val visible = update.activity != activity
-                                activity = update.activity
-                                activityOwnerSeq = if (update.activity == null) null else seq
-                                if (visible) changed()
+                                val ownedByLater = activityOwnerSeq?.let { it > seq } == true
+                                if (!ownedByLater) {
+                                    val visible = update.activity != activity
+                                    activity = update.activity
+                                    activityOwnerSeq = if (update.activity == null) null else seq
+                                    if (visible) changed()
+                                }
                             }
                         }
                     }
@@ -485,13 +527,13 @@ class ChatState(
                 // A cancelled follow-up to a turn running elsewhere keeps that remote turn
                 // pending, so the screen keeps polling and reloads its finished history.
                 if (!pendingElsewhere) applyPending(null)
-                val appended = completeSend(seq, SendCompletion(emptyList(), false))
+                val appended = completeSend(seq, SendCompletion(emptyList(), false)).appended
                 completed = true
                 if (appended && cache != null) {
                     withContext(ioDispatcher) { saveCache() }
                 }
                 if (!unreachable) refreshInbox()
-                return true
+                return SendOutcome(handled = true)
             }
             val completion = if (finalResult.isSuccess) {
                 val reply = finalResult.getOrThrow()
@@ -500,12 +542,11 @@ class ChatState(
                 clearPartialIfOwnedBy(seq)
                 clearActivityIfOwnedBy(seq)
                 applyPending(null)
+                val answer = Message("assistant", reply.answer, reply.time, page = reply.page)
                 SendCompletion(
-                    listOf(
-                        reply.user.copy(provisional = true),
-                        Message("assistant", reply.answer, reply.time, page = reply.page),
-                    ),
+                    listOf(reply.user.copy(provisional = true), answer),
                     successful = true,
+                    answer = answer,
                 )
             } else {
                 val failure = finalResult.exceptionOrNull()!!
@@ -526,21 +567,21 @@ class ChatState(
                 }
                 SendCompletion(emptyList(), false)
             }
-            val appended = completeSend(seq, completion)
+            val appendedSend = completeSend(seq, completion)
             completed = true
-            if (appended && cache != null) {
+            if (appendedSend.appended && cache != null) {
                 // Keep the old hash: the next open fetches the new tail and merges it,
                 // including other channels' messages sent around this turn. No hash
                 // round trip on the answer/notification path.
                 withContext(ioDispatcher) { saveCache() }
             }
             if (!unreachable) refreshInbox()
-            return finalResult.isSuccess
+            return SendOutcome(finalResult.isSuccess, appendedSend.answer)
         } finally {
             if (!completed) {
                 clearPartialIfOwnedBy(seq)
                 clearActivityIfOwnedBy(seq)
-                val appended = completeSend(seq, SendCompletion(emptyList(), false))
+                val appended = completeSend(seq, SendCompletion(emptyList(), false)).appended
                 if (appended && cache != null) {
                     withContext(NonCancellable) {
                         withContext(ioDispatcher) { saveCache() }
@@ -565,12 +606,14 @@ class ChatState(
 
     /**
      * Appends completed sends in local send order, so a burst shares the turn in the
-     * order the user sent it no matter which HTTP poll finishes first.
+     * order the user sent it no matter which HTTP poll finishes first. Reports the
+     * assistant answer only when [seq]'s own completion was appended now.
      */
-    private fun completeSend(seq: Long, completion: SendCompletion): Boolean {
+    private fun completeSend(seq: Long, completion: SendCompletion): AppendedSend {
         activeSends.removeAll { it.seq == seq }
         sendCompletions[seq] = completion
         var appended = false
+        var answer: Message? = null
         while (true) {
             val nextActive = activeSends.minOfOrNull { it.seq }
             val nextDone = sendCompletions.keys.minOrNull() ?: break
@@ -581,8 +624,9 @@ class ChatState(
                 messages = appendSent(messages.orEmpty(), done.messages)
                 appended = true
             }
+            if (nextDone == seq) answer = done.answer
         }
-        return appended
+        return AppendedSend(appended, answer)
     }
 
     private fun Throwable?.isTurnConflict(): Boolean =

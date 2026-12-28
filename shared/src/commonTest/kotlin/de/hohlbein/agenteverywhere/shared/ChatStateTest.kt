@@ -826,13 +826,11 @@ class ChatStateTest {
         val firstGate = CompletableDeferred<Reply>()
         val secondGate = CompletableDeferred<Reply>()
         val secondEntered = CompletableDeferred<Unit>()
-        var calls = 0
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
         )
         client.onProgress = { text, onPartial ->
-            calls++
-            val call = calls
+            val call = if (text == "one") 1 else 2
             if (call == 2) secondEntered.complete(Unit)
             onPartial("Streamed $call")
             runBlocking {
@@ -874,13 +872,11 @@ class ChatStateTest {
         val secondEntered = CompletableDeferred<Unit>()
         val firstActivity = ToolActivity("shell", "Shell", "running", "pytest")
         val secondActivity = ToolActivity("read", "Read", "running", "bridge.py")
-        var calls = 0
         val client = ChatFakeBridgeClient(
             historyResult = { listOf(Message("user", "Hello", 1)) },
         )
         client.onProgressActivity = { text, onPartial, onActivity ->
-            calls++
-            val call = calls
+            val call = if (text == "one") 1 else 2
             if (call == 1) {
                 onPartial("Turn A")
                 onActivity(firstActivity)

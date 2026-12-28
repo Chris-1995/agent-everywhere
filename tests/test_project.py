@@ -4382,6 +4382,61 @@ class BridgeHttpTest(unittest.TestCase):
         self.assertEqual(code, 409)
         self.assertFalse(body["accepted"])
 
+    def test_audio_transcription_does_not_block_a_typed_say(self):
+        transcribing = threading.Event()
+        release = threading.Event()
+        prompts = []
+
+        def transcribe(data, session):
+            transcribing.set()
+            self.assertTrue(release.wait(10))
+            return 200, "Hallo"
+
+        def run(cmd, **kwargs):
+            path = cmd[3]
+            if path.endswith("/prompt"):
+                text = json.loads(cmd[-1])["text"]
+                prompts.append(text)
+                user = {
+                    "id": f"msg_{len(prompts)}", "type": "user",
+                    "time": {"created": 1000 * len(prompts)},
+                    "payload": {"text": text},
+                }
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"data": user}), "")
+            if path.endswith("/wait"):
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            history = {"data": [
+                {"id": "msg_a", "type": "assistant", "time": {"created": 2000},
+                 "content": [{"type": "text", "text": "Hi"}]},
+                {"id": "msg_idle", "type": "idle", "outcome": "succeeded",
+                 "time": {"created": 2001}},
+            ]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(history), "")
+
+        uploaded = {}
+
+        def upload():
+            uploaded["reply"] = self._post_raw(
+                "/sessions/ses_x/audio", b"\x00\x00", "audio/l16")
+
+        with unittest.mock.patch.object(
+                self.bridge, "transcribe_pcm", side_effect=transcribe), \
+                unittest.mock.patch.object(
+                    self.bridge.subprocess, "run", side_effect=run):
+            thread = threading.Thread(target=upload)
+            thread.start()
+            self.assertTrue(transcribing.wait(5))
+            code, _ = self._post("/sessions/ses_x/say", {"text": "typed"})
+            self.assertEqual(code, 200)
+            self.assertTrue(any("typed" in prompt for prompt in prompts))
+            release.set()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+
+        self.assertIn(uploaded["reply"][0], (200, 202))
+        self.assertTrue(any("Hallo" in prompt for prompt in prompts))
+
     def test_audio_while_turn_runs_steers_into_the_same_turn(self):
         self.bridge.set_turn("ses_x", {
             "id": "turn_1",

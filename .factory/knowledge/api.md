@@ -182,8 +182,11 @@ Existing routes:
   per chunk) and then runs the joined transcript through the same turn pipeline as
   `/say`; while a turn is pending it steers into that turn, and the response shape is
   identical (200 answer or 202 pending turn polled via
-  `/sessions/<id>/turn`). Query parameters are ignored. Errors: 400 empty/invalid body
-  or unsupported type, 413 oversize, 409 turn lock, 502/503/504 transcription failures.
+  `/sessions/<id>/turn`). Transcription runs before the turn lock is taken, so only the
+  prompt/start step is serialized with `/say`; an already busy turn lock is still
+  rejected with 409 before transcribing. Query parameters are ignored. Errors: 400
+  empty/invalid body or unsupported type, 413 oversize, 409 turn lock, 502/503/504
+  transcription failures.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
   chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
   entries include `agent` when opencode provides it, and any message whose text contains

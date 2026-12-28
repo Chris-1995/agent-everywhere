@@ -2152,23 +2152,6 @@ class Bridge:
             return 200, {"id": new}
         return status, response
 
-    def _begin_turn(self, sid: str):
-        """Take the session turn lock, or return (None, (status, body))."""
-        turn_lock = self._session_lock(sid, "turn")
-        if not turn_lock.acquire(blocking=False):
-            return None, (409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
-        pending = self.get_turn(sid)
-        if pending and pending.get("state") == "pending":
-            turn_lock.release()
-            return None, (409, {
-                "accepted": False,
-                "error": "a turn is already running in this session",
-            })
-        return turn_lock, None
-
     def _user_body_from_response(
         self, sid: str, response, prompt: str, generation: int,
     ) -> tuple[dict, str | None]:
@@ -2313,30 +2296,32 @@ class Bridge:
     def audio(self, sid: str, body: bytes, content_type: str) -> tuple[int, dict]:
         running = self.get_turn(sid)
         pending_turn = bool(running and running.get("state") == "pending")
-        turn_lock = None
         if not pending_turn:
-            turn_lock, error = self._begin_turn(sid)
-            if error is not None:
-                return error
-        try:
-            try:
-                pcm = self.audio_pcm(body, content_type)
-            except ValueError as exc:
-                return 400, {"error": str(exc)}
-            if not pcm:
-                return 400, {"error": "audio body is empty"}
-            status, transcript = self.transcribe_pcm(pcm, sid)
-            if status != 200:
-                return status, {
+            # Reject an already busy session at once, but do not hold the turn lock
+            # across transcription: a long voice message must not stall a typed
+            # /say from another device.
+            turn_lock = self._session_lock(sid, "turn")
+            if not turn_lock.acquire(blocking=False):
+                return 409, {
                     "accepted": False,
-                    "error": f"transcription failed: {transcript}",
+                    "error": "a turn is already running in this session",
                 }
-            # A voice message steers into a running turn like a typed prompt.
-            return (self._deliver_prompt(sid, transcript) if pending_turn
-                    else self._say_locked(sid, transcript))
-        finally:
-            if turn_lock is not None:
-                turn_lock.release()
+            turn_lock.release()
+        try:
+            pcm = self.audio_pcm(body, content_type)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        if not pcm:
+            return 400, {"error": "audio body is empty"}
+        status, transcript = self.transcribe_pcm(pcm, sid)
+        if status != 200:
+            return status, {
+                "accepted": False,
+                "error": f"transcription failed: {transcript}",
+            }
+        # A voice message steers into a running turn like a typed prompt; only the
+        # prompt/start step itself is serialized with /say.
+        return self._deliver_prompt(sid, transcript)
 
     def pages(self, sid: str, data: dict) -> tuple[int, dict]:
         url = data.get("url")

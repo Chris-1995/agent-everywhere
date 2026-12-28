@@ -66,7 +66,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   role/text/time and drops the stale cached copy on reopen. `ChatState` tracks which
   send owns `partialAnswer` and `activity`: a completing, failing or cancelled send
   clears only its own preview/activity, so a burst spanning a turn boundary keeps the
-  next turn's streamed preview and tool activity. Cancelling a follow-up to a turn
+  next turn's streamed preview and tool activity; a late preview/activity update from an
+  earlier send never overwrites a later send's owner. `sendWithOutcome` and
+  `sendAudioWithOutcome` return the assistant message this send actually appended (null
+  while its completion is held behind an earlier send, or for cancelled/failed sends);
+  `ChatController` and the car live chat notify only for that message, never from
+  `messages.lastOrNull()`. Cancelling a follow-up to a turn
   running elsewhere keeps `pendingElsewhere` set so the screen polls on and reloads the
   finished remote turn's history; `refreshPending` re-checks `waiting` after awaiting
   `pendingTurn` and skips the history reload while a send is in flight. `PhoneChatUi.canSend`
