@@ -1308,6 +1308,30 @@ class PhoneE2ETest {
     }
 
     @Test
+    fun watchService_showsStandingNotification_withStopAction() {
+        launchActivity()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        waitUntil {
+            manager.activeNotifications.any { it.id == PhoneWatchService.NOTIFICATION_ID }
+        }
+        val notification = manager.activeNotifications
+            .first { it.id == PhoneWatchService.NOTIFICATION_ID }
+            .notification
+        assertEquals(
+            "Agent Everywhere läuft",
+            notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
+        )
+        val stop = notification.actions.orEmpty().firstOrNull { it.title.toString() == "Stop" }
+        assertTrue("standing notification offers a Stop action", stop != null)
+
+        stop!!.actionIntent.send()
+        waitUntil {
+            manager.activeNotifications.none { it.id == PhoneWatchService.NOTIFICATION_ID }
+        }
+    }
+
+    @Test
     fun backgroundAnswerWatch_postsOneMessagingCard_andDoesNotRepeatIt() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -1447,7 +1471,6 @@ class PhoneE2ETest {
             styleOf(active().single().notification).messages.last().text.toString(),
         )
         cancelAnswerNotification(context, sessionId)
-
     }
 
     @Test
