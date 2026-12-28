@@ -476,16 +476,19 @@ class PhoneE2ETest {
         waitUntil { !hasTag("pending_row_inbox-four") }
         waitForInputText("four")
 
+        // Release the gate while the chat is open: the in-flight sends complete
+        // and their bubbles move to Delivered. Leaving the chat cancels the screen's
+        // send jobs, so the transition has to be observed before navigating away.
+        server.sayGate?.countDown()
+        waitForText(fixtureReplyAnswer())
+        waitForTag("message_state_delivered")
+
         // Leaving the chat and coming back keeps the pending list.
         onNodeWithTag("chat_back").performClick()
         waitForTag("session_row_busy-1")
         onNodeWithTag("session_row_busy-1").performClick()
         waitForTag("pending_row_inbox-three")
         waitForTag("pending_row_inbox-one")
-
-        server.sayGate?.countDown()
-        waitForText(fixtureReplyAnswer())
-        waitForTag("message_state_delivered")
     }
 
     @Test

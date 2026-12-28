@@ -843,7 +843,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `sessions_reloading` row while its `GET /sessions` is in flight, composer short and
   long multi-line paste with cursor placement, markdown preview/chat,
   five sends in flight during a turn with the pending list (edit, cancel, kept
-  across reopen; `sayGate` on `FakeBridgeServer`), decision selection/end, remove-from-list cancel/confirm (server session kept,
+  across reopen; `sayGate` on `FakeBridgeServer`; leaving the chat cancels its
+  screen-scoped send jobs, so the Delivered transition is asserted before navigating
+  away while `keepInboxAfterSay` keeps the inbox rows), decision selection/end, remove-from-list cancel/confirm (server session kept,
   no DELETE request), the remove dialog at 1.5x accessibility font scale, the content
   reload row after removal (gated list latch and fast pull), empty-list creation,
   list error/retry,
