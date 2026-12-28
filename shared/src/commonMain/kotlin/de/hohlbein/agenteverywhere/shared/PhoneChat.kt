@@ -18,12 +18,57 @@ fun phoneChatUi(state: ChatState, input: String): PhoneChatUi =
     phoneChatUi(phoneChatMessages(state), state, input)
 
 /** Converts the history once so callers can remember it across input changes. */
-fun phoneChatMessages(state: ChatState): List<Message> {
-    val partial = state.partialAnswer
-        .takeIf { state.waiting && it.isNotBlank() }
-        ?.let { Message(role = "assistant", text = it) }
-    val messages = if (partial == null) state.messages.orEmpty() else state.messages.orEmpty() + partial
-    return messages.filter { it.text.isNotBlank() }
+fun phoneChatMessages(state: ChatState): List<Message> = chatMessages(state)
+
+/**
+ * Shared chat bubble list for the phone and car: drops blanks, optionally adds the
+ * streamed partial answer, and marks stored user bubbles as delivered so every
+ * bubble carries exactly one state.
+ */
+fun chatMessages(state: ChatState, includePartial: Boolean = true): List<Message> {
+    val partial = if (includePartial) {
+        state.partialAnswer
+            .takeIf { state.waiting && it.isNotBlank() }
+            ?.let { Message(role = "assistant", text = it) }
+    } else {
+        null
+    }
+    val loaded = state.messages.orEmpty()
+    val last = loaded.lastOrNull()
+    // A history refresh during a turn can already carry the streaming assistant answer.
+    // Show newer partial text on that bubble instead of adding a second copy.
+    val partialInHistory = partial != null && last != null &&
+        last.role == "assistant" && last.text.isNotBlank() &&
+        (partial.text.startsWith(last.text) || last.text.startsWith(partial.text))
+    val messages = if (partial == null) {
+        loaded
+    } else if (!partialInHistory) {
+        loaded + partial
+    } else {
+        val previous = last!!
+        if (partial.text.length > previous.text.length) {
+            loaded.dropLast(1) + previous.copy(text = partial.text)
+        } else {
+            loaded
+        }
+    }
+    return messages
+        .filter { it.text.isNotBlank() }
+        .map { message ->
+            // A bubble without an optimistic state is a stored, delivered message.
+            if (message.role == "user" && message.state == null) {
+                message.copy(state = MessageState.Delivered)
+            } else {
+                message
+            }
+        }
+}
+
+fun messageStateLabel(state: MessageState): String = when (state) {
+    MessageState.Sending -> "Sending"
+    MessageState.Queued -> "Queued"
+    MessageState.Delivered -> "Delivered"
+    MessageState.Failed -> "Failed"
 }
 
 fun phoneChatUi(

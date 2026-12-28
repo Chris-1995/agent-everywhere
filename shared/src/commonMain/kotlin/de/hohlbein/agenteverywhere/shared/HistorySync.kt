@@ -29,7 +29,7 @@ object HistorySync {
         val maxOverlap = minOf(messages.size, accumulated.size)
         for (overlap in maxOverlap downTo 1) {
             val start = messages.size - overlap
-            if ((0 until overlap).all { messages[start + it] == accumulated[it] }) {
+            if ((0 until overlap).all { sameMessage(messages[start + it], accumulated[it]) }) {
                 return messages.dropLast(overlap)
             }
         }
@@ -37,11 +37,15 @@ object HistorySync {
     }
 }
 
+private fun messageId(message: Message): String? =
+    message.id?.trim()?.takeIf { it.isNotEmpty() }
+
 /**
- * Identity used to match a cached message with its bridge counterpart.
- * Role and time stay stable when text or agent metadata changes.
+ * Identity used to match a cached message with its bridge counterpart: the bridge
+ * message id when present, otherwise role and time.
  */
-fun messageKey(message: Message): String = "${message.role}|${message.time}"
+fun messageKey(message: Message): String =
+    messageId(message) ?: "${message.role}|${message.time}"
 
 /** Unmatched messages before the loaded window and after it. */
 data class OlderSplit(
@@ -49,20 +53,58 @@ data class OlderSplit(
     val newer: List<Message>,
 )
 
-/**
- * Same turn across bridge windows. Assistant text may be replaced by a newer
- * version at the same role/time; user text never changes, so a user message
- * with another text at a replaying timestamp is a distinct turn.
- */
-private fun sameTurn(a: Message, b: Message): Boolean {
-    if (messageKey(a) == messageKey(b)) return a.role == "assistant" || a.text == b.text
-    return provisionalMatch(a, b) || provisionalMatch(b, a)
-}
-
 /** A sent user message matches its delivered history message once its time changes. */
 private fun provisionalMatch(cached: Message, incoming: Message): Boolean =
     cached.provisional && cached.role == "user" && incoming.role == "user" &&
         cached.text == incoming.text && cached.time <= incoming.time
+
+/**
+ * One identity rule for a pair of messages across cache merge, reload reconciliation
+ * and send append. When both sides have a bridge id, only the id decides. A missing
+ * id falls back to role and time, with user text required to agree because two user
+ * turns can share a timestamp; assistant text may be replaced in place. A provisional
+ * sent user message matches its stored history copy once the delivery time arrives.
+ * With [continuation] a newer assistant answer that starts with the cached partial
+ * text also matches.
+ */
+fun sameMessage(
+    a: Message,
+    b: Message,
+    continuation: Boolean = false,
+    exactText: Boolean = false,
+): Boolean {
+    val aId = messageId(a)
+    val bId = messageId(b)
+    if (aId != null && bId != null) return aId == bId
+    if (!exactText && (provisionalMatch(a, b) || provisionalMatch(b, a))) return true
+    if (a.role == b.role && a.time == b.time) {
+        if (exactText) return a.text == b.text
+        if (a.role == "assistant" || a.text == b.text) return true
+    }
+    return !exactText && continuation &&
+        a.role == "assistant" && b.role == "assistant" &&
+        a.text.isNotBlank() &&
+        a.time <= b.time &&
+        b.text.startsWith(a.text)
+}
+
+/**
+ * Matches a message a send appended against an entry already in the list: by
+ * bridge id, as a provisional copy once delivered, as an exact repeat, or as a
+ * continued assistant answer. Two assistant messages that share a timestamp but
+ * carry unrelated text are distinct turns and both stay visible.
+ */
+fun matchesSentMessage(candidate: Message, sent: Message): Boolean {
+    val candidateId = messageId(candidate)
+    val sentId = messageId(sent)
+    if (candidateId != null && sentId != null) return candidateId == sentId
+    if (provisionalMatch(candidate, sent) || provisionalMatch(sent, candidate)) return true
+    if (sameMessage(candidate, sent, exactText = true)) return true
+    return candidate.role == "assistant" && sent.role == "assistant" &&
+        candidate.text.isNotBlank() &&
+        candidate.time <= sent.time &&
+        sent.text.startsWith(candidate.text)
+}
 
 /**
  * Splits a bridge page window (oldest first) around the loaded messages.
@@ -103,7 +145,7 @@ fun mergeOlderMessages(existing: List<Message>, older: List<Message>): List<Mess
     val maxOverlap = minOf(page.size, existing.size)
     for (overlap in maxOverlap downTo 1) {
         val pageStart = page.size - overlap
-        if ((0 until overlap).all { sameTurn(page[pageStart + it], existing[it]) }) {
+        if ((0 until overlap).all { sameMessage(page[pageStart + it], existing[it]) }) {
             return page.take(pageStart) + existing
         }
     }
@@ -123,7 +165,7 @@ private fun longestOverlap(window: List<Message>, existing: List<Message>): Over
         val end = minOf(window.size, existing.size - offset)
         var runStart = windowStart
         for (i in windowStart until end) {
-            if (sameTurn(window[i], existing[i + offset])) {
+            if (sameMessage(window[i], existing[i + offset])) {
                 val length = i - runStart + 1
                 if (length > (best?.length ?: 0)) {
                     best = Overlap(runStart, length)
@@ -149,7 +191,7 @@ fun mergeChatMessages(cached: List<Message>, incoming: List<Message>): List<Mess
                 // whole turn, or follow elements inside this overlap that matched.
                 val continuation = offset > 0 ||
                     (cachedStart == cached.size - 1 && incomingStart == 0)
-                if (!messagesMatch(
+                if (!sameMessage(
                         cached[cachedStart + offset],
                         incoming[incomingStart + offset],
                         continuation,
@@ -175,29 +217,12 @@ private fun dropDuplicates(cached: List<Message>, incoming: List<Message>): List
     if (cached.isEmpty() || incoming.isEmpty()) return cached
     val remaining = incoming.toMutableList()
     return cached.filter { message ->
-        val key = messageKey(message)
-        var index = remaining.indexOfFirst { messageKey(it) == key }
-        if (index < 0 && message.provisional && message.role == "user") {
-            index = remaining.indexOfFirst {
-                it.role == "user" && it.text == message.text && it.time >= message.time
-            }
-        }
-        if (index >= 0) {
-            remaining.removeAt(index)
+        val match = remaining.indexOfFirst { sameMessage(message, it) }
+        if (match >= 0) {
+            remaining.removeAt(match)
             false
         } else {
             true
         }
     }
 }
-
-/** Same turn; an assistant turn may also continue and replace its cached partial answer. */
-private fun messagesMatch(cached: Message, incoming: Message, continuation: Boolean): Boolean =
-    messageKey(cached) == messageKey(incoming) ||
-        provisionalMatch(cached, incoming) ||
-        (continuation &&
-            cached.role == "assistant" &&
-            incoming.role == "assistant" &&
-            cached.text.isNotBlank() &&
-            cached.time <= incoming.time &&
-            incoming.text.startsWith(cached.text))

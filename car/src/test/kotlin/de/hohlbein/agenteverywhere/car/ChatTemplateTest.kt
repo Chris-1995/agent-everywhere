@@ -10,6 +10,7 @@ import de.hohlbein.agenteverywhere.shared.BridgeStatus
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.LAVISH_PAGE_FALLBACK_TITLE
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.MessageState
 import de.hohlbein.agenteverywhere.shared.Session
 import de.hohlbein.agenteverywhere.shared.SessionPage
 import de.hohlbein.agenteverywhere.shared.ToolActivity
@@ -162,6 +163,44 @@ class ChatTemplateTest {
         assertFalse(row.isEnabled)
         assertNull(row.onClickDelegate)
         loadingList.select(0)
+    }
+
+    @Test
+    fun userBubblesShowOneDeliveryState() {
+        val messages = listOf(
+            Message("user", "Sending", 1, state = MessageState.Sending),
+            Message("user", "Queued", 2, state = MessageState.Queued),
+            Message("user", "Stored", 3, state = MessageState.Delivered),
+            Message("user", "Broken", 4, state = MessageState.Failed),
+            Message("assistant", "Answer", 5),
+        )
+
+        val template = buildChatTemplate("ses_one", "Nightly run", messages)
+        val item = template.singleList!!.items.filterIsInstance<ConversationItem>().single()
+        assertEquals(
+            listOf(
+                "Sending · Sending",
+                "Queued · Queued",
+                "Delivered · Stored",
+                "Failed · Broken",
+                "Answer",
+            ),
+            item.messages.map { it.body.toString() },
+        )
+
+        val history = buildChatHistoryTemplate("Nightly run", messages)
+        val rows = history.singleList!!.items.filterIsInstance<Row>()
+            .filter { it.title.toString() == "Me" }
+        // History rows are newest first, like the rest of the car history screen.
+        assertEquals(
+            listOf(
+                "Failed · Broken",
+                "Delivered · Stored",
+                "Queued · Queued",
+                "Sending · Sending",
+            ),
+            rows.map { it.texts.single().toString() },
+        )
     }
 
     @Test

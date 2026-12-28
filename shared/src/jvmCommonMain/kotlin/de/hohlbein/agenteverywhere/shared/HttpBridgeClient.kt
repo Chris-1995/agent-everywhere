@@ -125,10 +125,24 @@ class HttpBridgeClient(
         text: String,
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
+    ): Reply = say(sessionId, text, onPartial, onActivity) {}
+
+    override fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
     ): Reply {
         val body = BridgeProtocolCodec.encodeSay(text).toString()
         // The bridge starts the turn and returns 202 at once when it is still running.
         val response = parseObject(request("POST", "/sessions/$sessionId/say", body))
+        val reply = BridgeProtocolCodec.decodeReply(response, text)
+        if (!BridgeProtocolCodec.isPending(response)) {
+            onAccepted(reply.user)
+            return reply
+        }
+        onAccepted(reply.user)
         return finishTurn(sessionId, response, text, onPartial, onActivity)
     }
 
@@ -139,6 +153,14 @@ class HttpBridgeClient(
         pcm16Mono16k: ByteArray,
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity) {}
+
+    override fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
     ): Reply {
         val response = parseObject(
             requestBytes(
@@ -149,6 +171,12 @@ class HttpBridgeClient(
                 AUDIO_READ_TIMEOUT_MS,
             ),
         )
+        val reply = BridgeProtocolCodec.decodeReply(response, "")
+        if (!BridgeProtocolCodec.isPending(response)) {
+            onAccepted(reply.user)
+            return reply
+        }
+        onAccepted(reply.user)
         return finishTurn(sessionId, response, "", onPartial, onActivity)
     }
 

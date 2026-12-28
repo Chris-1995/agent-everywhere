@@ -91,6 +91,9 @@ val Session.lavishPages: List<SessionPage>
 val Session.hasLavishPage: Boolean
     get() = lavishPages.isNotEmpty()
 
+/** Delivery state of a sent message, shown as one marker on its bubble. */
+enum class MessageState { Sending, Queued, Delivered, Failed }
+
 data class Message(
     val role: String,
     val text: String,
@@ -98,6 +101,9 @@ data class Message(
     val agent: String? = null,
     val activity: ToolActivity? = null,
     val page: String? = null,
+    val id: String? = null,
+    val state: MessageState? = null,
+    val localId: String? = null,
     /** A sent user message carries the prompt response time until history reconciles it. */
     val provisional: Boolean = false,
 )

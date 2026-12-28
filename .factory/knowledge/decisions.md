@@ -463,9 +463,9 @@ recognition, no cached answers.
   `ChatScreen` keeps its own loop) and reloads history when it ends, including a reachable
   HTTP error such as the bridge's 502 for a failed turn;
   only transport failures are retried. A rejected HTTP send (409) re-queries
-  `pendingTurn` so the box stays visible. A
-  car conversation reply while a turn runs is rejected by `ChatState.send` and posts a
-  `postReplyFailureNotification` instead of dropping the text.
+  `pendingTurn` so the box stays visible. A car
+  conversation reply goes through `ChatState.sendWithOutcome` and steers into a running
+  turn; only a failed send shows a `CarToast` with the error instead of dropping the text.
 
 - Phone session list UI (#140, 2026-12-22): `+ New Session` and `Add Existing` sit side
   by side as equal-width actions (New Session `primarySoft`/`primary`, Add Existing
@@ -569,6 +569,19 @@ recognition, no cached answers.
   returns history -> chat -> session overview; every template shows `Action.BACK` and
   the root session list closes the car app via its `OnBackPressedCallback` (PR #154
   behavior).
+
+- Sent message states (#202, 2026-12-27): a user message appears immediately as an
+  optimistic bubble with one of four states (`Sending`, `Queued`, `Delivered`, `Failed`).
+  The bridge response's user message moves it to `Queued`, the finished reply replaces
+  it as delivered, and history reload reconciles by message id (both sides' bridge `id`,
+  else `role|time` with user text equality so no-id caches still migrate) so matched
+  copies are not duplicated and failed messages the bridge never accepted disappear.
+  A retry drops the earlier failed bubble, optimistic text is trimmed to the bridge's
+  stored form, `Sending` only matches a message newer than the confirmed history, and
+  `loadOlder` reconciles the same way. A failed send keeps its failed marker until
+  reload/retry and restores its text through `restoreFailedSend`, merging with any
+  newer draft. The car maps the same state-aware list and prefixes user bubbles with
+  their state.
 
 - Shared session list controller (#209, 2026-12-27): the car session list moved onto the
   shared `SessionsFlow` in `commonMain` (channel `car`, device `android-auto`, agent

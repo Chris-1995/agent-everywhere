@@ -51,6 +51,7 @@ object BridgeProtocolCodec {
         agent = optionalString(item, "agent"),
         activity = decodeToolActivity(item.optJSONObject("activity")),
         page = optionalString(item, "page"),
+        id = optionalString(item, "id"),
     )
 
     fun encodeMessage(message: Message): JSONObject {
@@ -61,6 +62,7 @@ object BridgeProtocolCodec {
         message.agent?.let { item.put("agent", it) }
         message.activity?.let { item.put("activity", encodeToolActivity(it)) }
         message.page?.let { item.put("page", it) }
+        message.id?.let { item.put("id", it) }
         return item
     }
 
@@ -557,6 +559,7 @@ object BridgeProtocolCodec {
                 text = user.optString("text", fallbackUserText),
                 time = user.optLong("time", 0L),
                 page = optionalString(user, "page"),
+                id = optionalString(user, "id"),
             ),
             time = o.optLong("time", 0L),
             page = optionalString(o, "page"),
@@ -570,6 +573,7 @@ object BridgeProtocolCodec {
             .put("text", reply.user.text)
             .put("time", reply.user.time)
         reply.user.page?.let { user.put("page", it) }
+        reply.user.id?.let { user.put("id", it) }
         val obj = JSONObject()
         reply.accepted?.let { obj.put("accepted", it) }
         obj.put("answer", reply.answer)
@@ -782,6 +786,7 @@ object BridgeProtocolCodec {
                 agent = item.optString("agent").takeIf { it.isNotBlank() },
                 activity = decodeToolActivity(item.optJSONObject("activity")),
                 page = item.optString("page").takeIf { it.isNotBlank() },
+                id = item.optString("id").takeIf { it.isNotBlank() },
                 provisional = item.optBoolean("provisional", false),
             )
         }
@@ -806,6 +811,7 @@ object BridgeProtocolCodec {
                 .put("time", message.time)
             message.agent?.let { item.put("agent", it) }
             message.page?.let { item.put("page", it) }
+            message.id?.let { item.put("id", it) }
             if (message.provisional) item.put("provisional", true)
             message.activity?.let { item.put("activity", encodeToolActivity(it)) }
             messages.put(item)

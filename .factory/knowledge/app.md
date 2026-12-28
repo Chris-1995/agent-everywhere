@@ -51,8 +51,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   text but not a running turn: `sending` counts concurrent sends and `waiting` is derived,
   so several prompts can be in flight at once. Load/send drop blank messages while keeping
   all loaded pages. Raw-message history window fixtures shared with the bridge tests are
-  in `tests/fixtures/history_window.json`. A sent reply is appended, keeping an exact
-  repeat (role, time, text) only once and at its newest position. `pending` mirrors
+  in `tests/fixtures/history_window.json`. A sent reply replaces its matching copy in
+  place (by bridge id, or by role/time/text when the copy is not part of the pre-send
+  baseline), so history order stays stable and repeated turns append separately. `pending` mirrors
   opencode's inbox for the pending list (`refreshInbox`, `cancelPending`). A send made
   while a turn runs elsewhere is also a follow-up, and a steered reply's `inboxId`
   (the opencode user message id, also the inbox item id) matches a cancelled inbox row
@@ -287,13 +288,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   six-item limit, and a host-closed microphone moves the recorder to an error state.
   `sayAudio` posts to `/sessions/<id>/audio` with a 19-minute read timeout (9 chunks *
   120 s plus the turn); `ChatState.sendAudio` returns `SENT`/`FAILED`/`REFUSED` (refused
-  keeps the PCM). `ChatState.send` returns true only when the send completed; false for
-  blank/not-loaded, a failed send, or a 409 that still conflicts after the retry loop
-  (up to 21 attempts, each waiting up to `TURN_LOCK_WAIT` 10 s, plus 20 × 0.5 s delay:
-  roughly 220 s worst case). A 409 is retried without setting an error row, and the phone
-  restores the failed text into the composer only when this send returned false (not
-  when another concurrent send set a shared error). `CarVoiceRecorder` is the pure state
-  machine covered by car unit tests.
+  keeps the PCM). `ChatState.send` returns true when the bridge accepted the message or
+  the full turn completed, and false when the send was refused locally (blank/not-loaded)
+  or the bridge never accepted it, including a 409 that still conflicts after the retry
+  loop (up to 21 attempts, each waiting up to `TURN_LOCK_WAIT` 10 s, plus 20 × 0.5 s
+  delay: roughly 220 s worst case). A 409 is retried without setting an error row; an
+  unaccepted failed send is marked Failed and the phone restores its text into the
+  composer only when this send returned false (not when another concurrent send set a
+  shared error). A send accepted by the bridge whose poll then fails keeps its Queued
+  bubble and returns true, so the composer is not restored. `CarVoiceRecorder` is the
+  pure state machine covered by car unit tests.
 - Notifications: `CarNotifications.kt` builds a `NotificationCompat.MessagingStyle` for an
   assistant answer with conversation title = session title, a reply action
   (`RemoteInput` key `reply_text`, `SEMANTIC_ACTION_REPLY`, no UI, mutable service
@@ -671,8 +675,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SemanticsProperties.TextSelectionRange` and Send enabled. Android 10+ denies clipboard
   reads without input focus, so `.github/scripts/emulator-e2e.sh` sets
   `hide_error_dialogs 1` and broadcasts `CLOSE_SYSTEM_DIALOGS` to clear the boot-time
-  launcher ANR dialog. The IME's own paste gesture stays a manual emulator/phone check in
-  `docs/testing.md`.
+  launcher ANR dialog. `launchActivity` itself does not wait for window focus (Compose
+  semantics clicks and text input work without it); only the clipboard tests call
+  `waitForWindowFocus`, which retries after a `CLOSE_SYSTEM_DIALOGS` broadcast and logs
+  `dumpsys window` focus lines before failing, so a stale system dialog does not fail
+  every test in the run. The IME's own paste gesture stays a manual emulator/phone check
+  in `docs/testing.md`.
 - Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
   shared car helper with the session kind; tapping it launches `MainActivity` with
   `session_id`, `session_title` and `session_kind`, which opens
@@ -839,7 +847,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `sessions_reloading` row while its `GET /sessions` is in flight, composer short and
   long multi-line paste with cursor placement, markdown preview/chat,
   five sends in flight during a turn with the pending list (edit, cancel, kept
-  across reopen; `sayGate` on `FakeBridgeServer`), decision selection/end, remove-from-list cancel/confirm (server session kept,
+  across reopen; `sayGate` on `FakeBridgeServer`; leaving the chat cancels its
+  screen-scoped send jobs, so the Delivered transition is asserted before navigating
+  away while `keepInboxAfterSay` keeps the inbox rows), decision selection/end, remove-from-list cancel/confirm (server session kept,
   no DELETE request), the remove dialog at 1.5x accessibility font scale, the content
   reload row after removal (gated list latch and fast pull), empty-list creation,
   list error/retry,
@@ -1658,3 +1668,91 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the host wraps and truncates visually.
 - Pane/List selection still uses the non-interactive delivered rows plus status rows;
   a single-input page's `Speak answer` row is delivered by the bridge with `mic: true`.
+
+## Optimistic sent messages (#202, 2026-12-27)
+
+- `Message` carries `id` (bridge message id when provided), `state: MessageState?`
+  (`Sending`, `Queued`, `Delivered`, `Failed`), `localId` for the optimistic copy and
+  `provisional` for a sent user message whose response time may change once history
+  reconciles it. `ChatState.sendTurn` appends a `Sending` user bubble before calling the
+  bridge and supports concurrent sends (#227): each send has a sequence number and
+  `localId = "local-<seq>"`, sends complete in send order via `completeSend`, and a 409
+  is retried up to 20 times. The `BridgeClient.say` / `sendReply` `onAccepted` callback
+  reports the stored user message from the bridge response and moves the bubble to
+  `Queued`; success replaces it in place with the stored turn (`Delivered`, with
+  `provisional = true` on the user message so a changed history time still matches), an
+  unaccepted failure keeps it marked `Failed` while the screen restores the text through
+  `restoreFailedSend`, and a failure after acceptance keeps the `Queued` bubble and does
+  not restore the composer. A cancelled inbox prompt removes its optimistic bubble.
+  `HttpBridgeClient` calls `onAccepted` after `POST /sessions/<id>/say` (both 200 and
+  202) and parses optional `id` on history/reply messages.
+- History merge and reconciliation share one identity helper, `sameMessage` in
+  `HistorySync.kt`: both bridge `id`s decide when both sides carry one; a missing id
+  (older cache or bridge response) falls back to role/time with user text equality,
+  assistant text may be replaced, a `provisional` sent user message matches its stored
+  copy once its time arrives, and `continuation` matches a growing answer.
+  `mergeChatMessages`/`mergeOlderMessages`/`splitOlderMessages`/`dropDuplicates` and
+  `ChatState.remainingOptimistic` use it. `appendSent` replaces a copy in place (never
+  moving it to the end, so a concurrent refresh cannot reorder confirmed history): by
+  bridge id when the reply carries one, otherwise only a copy that was not in the
+  pre-send baseline (a concurrent history refresh), so repeated identical turns with a
+  reused timestamp append as separate turns instead of overwriting the older one.
+  Appending uses `matchesSentMessage` (id, provisional copy, exact repeat, or assistant
+  text continuation), not plain `sameMessage`: two assistant answers that share a
+  timestamp but have unrelated text are distinct turns and must both stay visible.
+  `messageKey` remains the id-or-`role|time` persistence key. `Message.id` and
+  `Message.provisional` are carried by `BridgeProtocolCodec` cache encode/decode and
+  `Message.id` by the `history_window.json` fixture; the bridge emits the opencode
+  message id on history turns and on the `say` user object (including pending turn
+  polls).
+- On reload `ChatState` reconciles optimistic bubbles against incoming history, drops a
+  matched optimistic copy (history authoritative), drops failed unaccepted sends, and
+  keeps still-pending sends. A `Sending` bubble without an accepted id/time matches an
+  incoming user message at or after the confirmed history time that is not already in
+  the confirmed list: first by trimmed text, then the remaining newer candidates one by
+  one (the bridge may store a different text such as a voice transcript). The time is
+  `>=` (not `>`) because the bridge can reuse timestamps across turns; incoming
+  candidates are consumed one per bubble so concurrent sends do not collapse into one.
+  An optimistic bubble is trimmed while the unchanged raw text still goes to `say`; the
+  `Accepted` update copies `accepted.text`/id/time. Starting a new send drops earlier
+  failed bubbles so a retry leaves one copy. `loadOlder` reconciles optimistic bubbles
+  the same way, matching against the page's incoming messages (`older`+`newer`) and the
+  pre-merge confirmed list, not the merged list (otherwise a stored copy in the newer
+  tail hides the still-`Sending` bubble and duplicates it). Cache writes exclude
+  optimistic copies. `AeChatScreen` renders one state marker on each user bubble
+  (`Sending`/`Queued`/`Delivered`/`Failed`, test tags `message_state_<state>`), with
+  history bubbles shown as `Delivered`. Car chat and history map messages through
+  `chatMessages(state, includePartial = false)` and prefix each user bubble with its
+  state (`messageStateMarker` in `CarMessaging.kt`).
+- `ChatState` serializes every synchronous state transition under a reentrant lock
+  (`withStateLock` expect/actual in `Lock.kt` / `Lock.jvm.kt`), because concurrent sends
+  can resume on different threads: in the Compose E2E run `completeSend` iterated
+  `sendCompletions.keys` while another send inserted into the map, throwing
+  `ConcurrentModificationException`. The lock also covers `activeSends`, `cancelled*`,
+  `sendSeqCounter`, `messages`/`pending`/preview updates and the listener list. Nothing
+  suspends inside the lock; bridge calls stay on `ioDispatcher`, and `saveCache`
+  snapshots the cache under the lock before writing on `ioDispatcher`. `fetchUpdate` /
+  `fetchOlder` take the cursor/hash captured under the lock instead of reading fields on
+  the IO thread.
+- Tests: shared `ChatStateTest` covers the sending → queued → delivered transitions,
+  reload reconciliation without duplicates, a stripped stored text while queued,
+  keeping a sending bubble next to an older identical text, a reload during an
+  in-flight voice send before acceptance when the bridge stored different text,
+  reconciling `loadOlder` against the newer page and during an in-flight send before
+  acceptance, an accepted send whose bubble was reconciled by a reload before the poll
+  failure (still returns handled, no composer restore), repeated identical sends with
+  reused timestamps keeping both turns, retrying after a failed send, dropping an
+  unaccepted failed bubble, the #227 concurrent-send, inbox-cancel, 409-retry and
+  provisional-history cases, and multi-threaded concurrent send completions on
+  `Dispatchers.Default` (`concurrentSendsCompletingOnSeveralThreadsKeepEveryBubbleAndAnswer`);
+  `ChatCacheTest` covers bridge-id merge and no-id cache
+  migration to id-bearing incoming; `PhoneChatUiTest` covers delivered/failed markers;
+  car `ChatTemplateTest` covers the four states in chat and history rows;
+  `PhoneE2ETest` asserts the state tags around a gated send; that test releases the
+  fake bridge's gate while the chat is still open so the delivered transition is
+  observed before navigating away (leaving the screen cancels its in-flight send jobs),
+  and the fake keeps the inbox rows after the say so the history reopen check still sees
+  the pending list. The chat `LazyColumn` carries the test tag `chat_list`: with the
+  keyboard open and three pending rows the viewport fits only the answer bubble with its
+  page button, so the virtualized list drops the older user bubbles from the semantics
+  tree; the E2E scrolls `chat_list` to `message_state_delivered` before asserting it.

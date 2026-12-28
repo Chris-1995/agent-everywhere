@@ -56,14 +56,14 @@ text parts joined in order, without reasoning parts, and the assistant message's
 
 ```json
 {"accepted": true, "answer": "…", "time": 1796755116879,
- "user": {"text": "…", "time": 1796755116000}}
+ "user": {"id": "msg_…", "text": "…", "time": 1796755116000}}
 ```
 
 A longer turn returns 202 immediately with its state for the client to poll:
 
 ```json
 {"accepted": true, "pending": true, "turn": "<id>", "partial": "first words …",
- "user": {"text": "…", "time": 1796755116000}}
+ "user": {"id": "msg_…", "text": "…", "time": 1796755116000}}
 ```
 
 `partial` is the growing text of the current assistant answer (only `type: "text"` parts;

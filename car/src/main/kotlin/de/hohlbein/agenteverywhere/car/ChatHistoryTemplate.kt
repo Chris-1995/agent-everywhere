@@ -207,5 +207,5 @@ private fun historyStartRow(error: String?): Row {
 internal fun historyMessageRow(message: Message, kind: SessionKind = SessionKind.GENERAL): Row =
     Row.Builder()
         .setTitle(messageSenderLabel(message.role, message.agent, kind))
-        .addText(markdownToPlainText(message.text))
+        .addText((messageStateMarker(message) ?: "") + markdownToPlainText(message.text))
         .build()

@@ -8,6 +8,7 @@ import androidx.core.app.Person
 import de.hohlbein.agenteverywhere.shared.CHAT_TURNS
 import de.hohlbein.agenteverywhere.shared.ConnectionStatus
 import de.hohlbein.agenteverywhere.shared.Message
+import de.hohlbein.agenteverywhere.shared.messageStateLabel
 
 val selfPerson: Person = Person.Builder().setName("Me").setKey("me").build()
 
@@ -21,10 +22,20 @@ fun sessionTitle(title: String): String = title
 
 private fun senderFor(role: String): Person = if (role == "user") selfPerson else agentPerson
 
+/** Prefix marking the one delivery state on a user bubble; assistant turns have none. */
+fun messageStateMarker(message: Message): String? {
+    if (message.role != "user") return null
+    val state = message.state ?: return null
+    return "${messageStateLabel(state)} · "
+}
+
+fun carMessageText(message: Message): String =
+    (messageStateMarker(message) ?: "") + message.text
+
 fun carMessage(message: Message): CarMessage =
     CarMessage.Builder()
         .setSender(senderFor(message.role))
-        .setBody(CarText.create(message.text))
+        .setBody(CarText.create(carMessageText(message)))
         .setReceivedTimeEpochMillis(message.time)
         .setRead(true)
         .build()

@@ -102,6 +102,7 @@ class HistorySyncFixtureTest {
                 text = item.getString("text"),
                 time = item.optLong("time", 0L),
                 agent = item.optString("agent").takeIf { it.isNotBlank() && item.has("agent") },
+                id = item.optString("id").takeIf { it.isNotBlank() },
             )
         }
 
@@ -135,7 +136,8 @@ class HistorySyncFixtureTest {
                     val text = if (msg.has("text")) msg.optString("text", "")
                     else msg.optJSONObject("payload")?.optString("text", "") ?: ""
                     val time = msg.optJSONObject("time")?.optLong("created", 0L) ?: 0L
-                    turns += Message(role = "user", text = text, time = time)
+                    val id = msg.optString("id").takeIf { it.isNotBlank() }
+                    turns += Message(role = "user", text = text, time = time, id = id)
                 }
                 "assistant" -> {
                     val content = msg.optJSONArray("content") ?: JSONArray()
@@ -152,7 +154,8 @@ class HistorySyncFixtureTest {
                         val joined = if (text.isNotBlank()) last.text + text else last.text
                         turns += last.copy(text = joined, time = time, agent = agent ?: last.agent)
                     } else if (text.isNotBlank()) {
-                        turns += Message(role = "assistant", text = text, time = time, agent = agent)
+                        val id = msg.optString("id").takeIf { it.isNotBlank() }
+                        turns += Message(role = "assistant", text = text, time = time, agent = agent, id = id)
                     }
                     previousAssistant = true
                 }

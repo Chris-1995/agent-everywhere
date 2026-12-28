@@ -41,6 +41,15 @@ interface SayApi {
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
     ): Reply
+
+    /** Same as [say], also reporting the stored user message once the bridge accepts it. */
+    fun say(
+        sessionId: String,
+        text: String,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
+    ): Reply = say(sessionId, text, onPartial, onActivity)
 }
 
 fun SayApi.say(sessionId: String, text: String): Reply =
@@ -58,6 +67,15 @@ interface AudioSayApi {
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
     ): Reply
+
+    /** Same as [sayAudio], also reporting the stored user message once the bridge accepts it. */
+    fun sayAudio(
+        sessionId: String,
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+        onAccepted: (Message) -> Unit,
+    ): Reply = sayAudio(sessionId, pcm16Mono16k, onPartial, onActivity)
 }
 
 fun AudioSayApi.sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
@@ -160,7 +178,8 @@ fun sendReply(
     text: String,
     onPartial: (String) -> Unit = {},
     onActivity: (ToolActivity?) -> Unit = {},
-): Reply = client.say(sessionId, text, onPartial, onActivity)
+    onAccepted: (Message) -> Unit = {},
+): Reply = client.say(sessionId, text, onPartial, onActivity, onAccepted)
 
 /** Updates the channel card when a screen opens a session; a failed update stays silent. */
 suspend fun ChannelApi.syncChannel(sessionId: String, channel: String) {

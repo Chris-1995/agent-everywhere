@@ -362,7 +362,8 @@ class ChatControllerTest {
         assertEquals("turn failed", controller.state.error)
         assertFalse(controller.state.waiting)
         assertFalse(controller.state.unreachable)
-        assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+        assertEquals(listOf("Hello", "Question"), controller.state.messages!!.map { it.text })
+        assertEquals(MessageState.Failed, controller.state.messages!!.last().state)
         assertTrue(answers.isEmpty())
     }
 
@@ -394,7 +395,11 @@ class ChatControllerTest {
             assertTrue(controller.state.waiting)
             assertNull(controller.state.error)
             assertNull(handled)
-            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+            assertEquals(
+                listOf("Hello", "Please retry this"),
+                controller.state.messages!!.map { it.text },
+            )
+            assertEquals(MessageState.Sending, controller.state.messages!!.last().state)
 
             gate.complete(Unit)
             awaitControllerUntil { handled != null }
@@ -403,7 +408,11 @@ class ChatControllerTest {
             assertFalse(controller.state.waiting)
             assertEquals("turn failed", controller.state.error)
             assertFalse(controller.state.unreachable)
-            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+            assertEquals(
+                listOf("Hello", "Please retry this"),
+                controller.state.messages!!.map { it.text },
+            )
+            assertEquals(MessageState.Failed, controller.state.messages!!.last().state)
         } finally {
             controllerJob.cancel()
         }
@@ -441,7 +450,11 @@ class ChatControllerTest {
             assertTrue(controller.state.waiting)
             assertNull(handled)
             assertEquals("Checking", phoneChatUi(controller.state, "").messages.last().text)
-            assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+            assertEquals(
+                listOf("Hello", "Question"),
+                controller.state.messages!!.map { it.text },
+            )
+            assertEquals(MessageState.Sending, controller.state.messages!!.last().state)
 
             firstPartial.complete(Unit)
             awaitControllerUntil { controller.state.partialAnswer == "Checking more" }

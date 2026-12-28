@@ -141,11 +141,12 @@ Existing routes:
   out) and reads `/api/session/<id>/message?order=asc&limit=50`. The turn is saved under
   `turns/<id>.json` in the state directory. When it finishes within `TURN_GRACE` (1 s) it
   returns `{"accepted": true, "answer": "...", "time": <assistant message time>, "user":
-  {"text", "time"}}` with the assistant text parts after the user message joined in order,
-  reasoning dropped. `user.text` has the context card prefix stripped. `time` is the last
+  {"text", "time", "id"?}}` with the assistant text parts after the user message joined in
+  order, reasoning dropped. `user.text` has the context card prefix stripped and `user.id`
+  carries the opencode user message id when present. `time` is the last
   positive integer `_message_time` among assistant messages, or 0 when none exists.
   Otherwise it returns 202 `{"accepted": true, "pending": true, "turn": "<id>", "partial":
-  "<text so far>", "user": {"text", "time"}}`; `GET /sessions/<id>/turn?turn=<id>` (or
+  "<text so far>", "user": {"text", "time", "id"?}}`; `GET /sessions/<id>/turn?turn=<id>` (or
   `/sessions/<id>/turn/<id>`) returns 202 with the current `partial` while pending and the
   same 200 answer object once done, and restarts the monitor for a pending turn saved before
   a bridge restart. The background monitor starts a poll thread (`PARTIAL_POLL`, 0.5 s)
@@ -188,8 +189,10 @@ Existing routes:
   empty/invalid body or unsupported type, 413 oversize, 409 turn lock, 502/503/504
   transcription failures.
 - `GET /sessions/<id>/history?limit=N` (default 50) returns the latest N **visible**
-  chat messages oldest first as `{"messages": [{"role","text","time"}]}`; assistant
-  entries include `agent` when opencode provides it, and any message whose text contains
+  chat messages oldest first as `{"messages": [{"role","text","time","id"?}]}`; each turn
+  carries the opencode message `id` of its user message or the first assistant step when
+  present, assistant entries include `agent` when opencode provides it, and any message
+  whose text contains
   a Lavish review URL (`:4387/session/<key>`, Markdown backticks/asterisks/underscores
   and trailing punctuation ignored) gets a `page` URL field (the latest URL in
   that message). Messages without a Lavish URL keep the old shape; turn responses carry

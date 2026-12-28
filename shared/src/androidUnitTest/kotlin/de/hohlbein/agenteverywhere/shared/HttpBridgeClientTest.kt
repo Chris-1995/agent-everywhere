@@ -637,10 +637,13 @@ class HttpBridgeClientTest {
         server.start()
         try {
             val partials = mutableListOf<String>()
+            val accepted = mutableListOf<Message>()
             val reply = HttpBridgeClient("http://127.0.0.1:${server.address.port}")
-                .say("ses_one", "hello") { partials += it }
+                .say("ses_one", "hello", { partials += it }, { }, { accepted += it })
 
             assertEquals(listOf("Long "), partials)
+            assertEquals(listOf("hello"), accepted.map { it.text })
+            assertEquals(listOf(1L), accepted.map { it.time })
             assertEquals("Long done", reply.answer)
             assertEquals(3L, reply.time)
             assertEquals("hello", reply.user.text)

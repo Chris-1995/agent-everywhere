@@ -60,9 +60,63 @@ class ChatCacheTest {
     }
 
     @Test
+    fun mergeReplacesTheSameBridgeIdEvenWhenTimeDiffers() {
+        val older = Message("user", "One", 1, id = "m1")
+        val answer = Message("assistant", "Two", 2, id = "m2")
+        val changedTime = Message("user", "One", 5, id = "m1")
+
+        val merged = mergeChatMessages(
+            listOf(older, answer),
+            listOf(changedTime, answer),
+        )
+
+        assertEquals(listOf(changedTime, answer), merged)
+    }
+
+    @Test
+    fun mergeMigratesANoIdCacheAgainstIdBearingIncoming() {
+        val cached = listOf(
+            Message("user", "Hello", 1),
+            Message("assistant", "Hi", 2),
+        )
+        val incoming = listOf(
+            Message("user", "Hello", 1, id = "u1"),
+            Message("assistant", "Hi", 2, id = "a1"),
+            Message("user", "Next", 3, id = "u2"),
+        )
+
+        assertEquals(incoming, mergeChatMessages(cached, incoming))
+    }
+
+    @Test
+    fun sameMessageFallsBackToRoleAndTimeWhenOnlyOneSideHasAnId() {
+        val plain = Message("user", "Hello", 10)
+        val withId = Message("user", "Hello", 10, id = "m1")
+
+        assertTrue(sameMessage(plain, withId))
+        assertTrue(sameMessage(withId, plain))
+        assertFalse(sameMessage(Message("user", "Other", 10), withId))
+        assertFalse(sameMessage(Message("user", "Hello", 10, id = "m2"), withId))
+        assertTrue(
+            sameMessage(
+                Message("assistant", "Old", 10),
+                Message("assistant", "New", 10, id = "a1"),
+            ),
+        )
+    }
+
+    @Test
     fun mergeWithEmptyIncomingKeepsTheCacheUnchanged() {
         val cached = listOf(Message("user", "One", 1))
         assertEquals(cached, mergeChatMessages(cached, emptyList()))
+    }
+
+    @Test
+    fun messageIdentityUsesTheBridgeIdWhenPresent() {
+        val first = Message("user", "One", 1, id = "m1")
+        val moved = Message("user", "One", 99, id = "m1")
+        assertEquals(messageKey(first), messageKey(moved))
+        assertEquals(moved, mergeChatMessages(listOf(first), listOf(moved)).single())
     }
 
     @Test
