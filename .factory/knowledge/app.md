@@ -895,7 +895,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `.github/scripts/android_auto_e2e.py`. The driver uses `uiautomator dump` to enable
   Android Auto developer mode (Version x10), Unknown sources, Start head unit server and
   the notification listener, connects the headless DHU under Xvfb with SDL software
-  rendering (`desktop-head-unit --headless`) through `adb emu redir add tcp:5277:5277`,
+  rendering (`desktop-head-unit --headless`) through `adb forward tcp:5277 tcp:5277`,
   accepts first-connect onboarding on the emulator screen, opens the Android Auto app
   grid, taps Agent Everywhere (pinned Android Auto 18.2, 720p DHU layout) and asserts
   that the car screen requests `GET /sessions?limit=10&history=5` from the fake bridge.
@@ -922,10 +922,16 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `adb shell settings put` right after boot and an `error: closed` there failed the job
   while the emulator was still alive (`adb emu kill` succeeded); `android_auto_e2e.py`
   `wait_boot` already sets the three animation scales to 0 and tolerates an adb hiccup.
-  Known intermittent failure (2026-12-23): the DHU TLS handshake can fail on every
+  Known intermittent failure (2026-12-23): the DHU TLS handshake could fail on every
   attempt while `GH.DHUService` logs `Network server running on port 5277`; the same
-  commit passed the android-auto workflow 30 minutes earlier and `main` shows the same
-  flake. Re-run before attributing a red `car-e2e` to a change.
+  commit passed the android-auto workflow 30 minutes earlier and `main` showed the same
+  flake. Cause found in #168 round 28: the job used `adb emu redir add
+  tcp:5277:5277`, and QEMU's console redirect occasionally accepted the DHU's TCP
+  connect on the host without ever delivering it to the guest listener, so the DHU sat
+  before the ServerHello until its 45 s timeout on every attempt. The driver now uses
+  `adb forward tcp:5277 tcp:5277` (through adbd to the device's listener, same as the
+  manual DHU steps), removes any leftover console redirect first (`ensure_head_unit_forward`)
+  and re-asserts the forward before each DHU attempt.
 - Desktop Head Unit runs on the developer's computer, not the Pi (aarch64, no Android
   Studio): SDK package `extras;google;auto`, Android Auto app on the phone (updated, signed
   in), Android Auto developer mode (tap Version 10 times), Start head unit server, USB

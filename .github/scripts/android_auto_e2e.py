@@ -580,6 +580,23 @@ class Dhu:
         self.log_file.close()
 
 
+def ensure_head_unit_forward() -> None:
+    """Forward host port 5277 through adb to the head unit server on the emulator.
+
+    adb forward reaches the device's listener through adbd, while ``adb emu redir``
+    depends on the emulator's guest network stack: QEMU can accept the DHU's TCP
+    connect on the host without ever delivering it to the guest listener, leaving the
+    DHU stuck before the ServerHello until its TLS timeout (seen in #168 rounds 4 and
+    28). Remove a leftover console redirect first so it cannot hold host port 5277.
+    """
+    adb("emu", "redir", "del", "tcp:5277")
+    cp = adb("forward", "tcp:5277", "tcp:5277")
+    out = (cp.stdout + cp.stderr).strip()
+    if cp.returncode != 0:
+        raise RuntimeError(f"adb forward tcp:5277 tcp:5277 failed: {out}")
+    log(f"adb forward 5277: {out or 'ok'}")
+
+
 def restart_head_unit_server(ui: Ui) -> None:
     log("restarting Android Auto head unit server")
     dismiss_anr(ui)
@@ -610,6 +627,7 @@ def restart_head_unit_server(ui: Ui) -> None:
 
 def connect_dhu(ui: Ui, attempts: int = 5) -> Dhu:
     for attempt in range(1, attempts + 1):
+        ensure_head_unit_forward()
         name = "dhu.log" if attempt == 1 else f"dhu-attempt-{attempt}.log"
         dhu = Dhu(OUT / name)
         if dhu.wait_for_tls(45) and dhu.send("focus video"):
@@ -1344,8 +1362,7 @@ def main() -> int:
         seed_local_sessions()
         configure_android_auto(ui)
         grant_notification_listener()
-        cp = adb("emu", "redir", "add", "tcp:5277:5277")
-        log(f"adb emu redir: {(cp.stdout + cp.stderr).strip()}")
+        ensure_head_unit_forward()
         # Accept onboarding before the DHU connects: tapping it restarts projection
         # and would otherwise drop the DHU connection mid-test.
         accept_android_auto_onboarding(ui)

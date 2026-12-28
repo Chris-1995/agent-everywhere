@@ -304,7 +304,8 @@ The driver provisions Android Auto through its settings UI with `uiautomator dum
 developer mode (Version tapped ten times), Unknown sources, Start head unit server
 (port 5277) and the notification listener grant. It connects the DHU headless under
 Xvfb with SDL software rendering (`desktop-head-unit --headless`) through
-`adb emu redir add tcp:5277:5277`, accepts the first-connect onboarding on the emulator
+`adb forward tcp:5277 tcp:5277` (re-asserted before each DHU attempt, after removing any
+leftover `adb emu redir`), accepts the first-connect onboarding on the emulator
 screen, opens the Android Auto app grid and taps Agent Everywhere (pinned Android Auto
 18.2, 720p DHU layout), and asserts that the car screen requests
 `GET /sessions?limit=10&history=5` from the fake bridge. Accepting onboarding can drop
@@ -339,7 +340,9 @@ sessions without the tailnet bridge. The car fake answers from the same shared f
 Limits: the APKMirror step can break when the mirror changes or blocks requests; its
 Android Auto version is pinned so the UI automation and DHU layout stay fixed. The job
 accepts Android Auto's onboarding terms on the throwaway emulator only. The DHU
-connection itself is the flaky part: its TLS handshake can time out on every attempt
-while the head unit server listens, so a red `car-e2e` is re-run before it is attributed
-to a change. A physical phone remains the check for MIUI/HyperOS memory management, real
+connection itself was the flaky part: with the QEMU console redirect (`adb emu redir`)
+its TLS handshake could time out on every attempt while the head unit server listened,
+because QEMU sometimes accepted the host connection without forwarding it to the guest.
+The driver now forwards port 5277 through `adb forward` (through adbd, like the manual
+steps) and re-asserts it before each DHU attempt. A physical phone remains the check for MIUI/HyperOS memory management, real
 head units and Play signing.
