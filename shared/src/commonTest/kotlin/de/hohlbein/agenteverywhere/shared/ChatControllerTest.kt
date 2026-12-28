@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -23,6 +24,7 @@ private class ChatControllerFakeClient(
     val said = mutableListOf<String>()
     val switched = mutableListOf<ModelRef>()
     var historyCalls = 0
+    var onSayProgress: ((String, (String) -> Unit, (ToolActivity?) -> Unit) -> Reply)? = null
 
     override fun sessions(limit: Int): List<Session> = emptyList()
 
@@ -53,6 +55,7 @@ private class ChatControllerFakeClient(
         onActivity: (ToolActivity?) -> Unit,
     ): Reply {
         said += text
+        onSayProgress?.let { return it(text, onPartial, onActivity) }
         return sayResult(text)
     }
 
@@ -308,6 +311,84 @@ class ChatControllerTest {
         assertFalse(controller.state.unreachable)
         assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
         assertTrue(answers.isEmpty())
+    }
+
+    @Test
+    fun sendReportsWaitingWhileInFlightAndKeepsHistoryOnFailure() = runBlocking {
+        val client = ChatControllerFakeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val gate = CompletableDeferred<Unit>()
+        client.onSayProgress = { _, _, _ ->
+            gate.await()
+            throw BridgeResponseException(502, "turn failed")
+        }
+        val controller = ChatController(client, "ses_one", this)
+        controller.load()
+        awaitControllerUntil { controller.state.loaded && !controller.state.reloading }
+        var handled: Boolean? = null
+
+        controller.send("Please retry this") { handled = it }
+        awaitControllerUntil { controller.state.waiting }
+
+        assertTrue(controller.state.waiting)
+        assertNull(controller.state.error)
+        assertNull(handled)
+        assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+
+        gate.complete(Unit)
+        awaitControllerUntil { handled != null }
+
+        assertEquals(true, handled)
+        assertFalse(controller.state.waiting)
+        assertEquals("turn failed", controller.state.error)
+        assertFalse(controller.state.unreachable)
+        assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+    }
+
+    @Test
+    fun sendStreamsPartialAnswerBeforeTurnEnds() = runBlocking {
+        val client = ChatControllerFakeClient(
+            historyResult = { listOf(Message("user", "Hello", 1)) },
+        )
+        val firstPartial = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        client.onSayProgress = { text, onPartial, _ ->
+            onPartial("Checking")
+            firstPartial.await()
+            onPartial("Checking more")
+            finish.await()
+            Reply("Checking more done", Message("user", text, 2), 3)
+        }
+        val controller = ChatController(client, "ses_one", this)
+        controller.load()
+        awaitControllerUntil { controller.state.loaded && !controller.state.reloading }
+        var handled: Boolean? = null
+
+        controller.send("Question") { handled = it }
+        awaitControllerUntil { controller.state.partialAnswer == "Checking" }
+
+        assertTrue(controller.state.waiting)
+        assertNull(handled)
+        assertEquals("Checking", phoneChatUi(controller.state, "").messages.last().text)
+        assertEquals(listOf("Hello"), controller.state.messages!!.map { it.text })
+
+        firstPartial.complete(Unit)
+        awaitControllerUntil { controller.state.partialAnswer == "Checking more" }
+        assertTrue(controller.state.waiting)
+        assertNull(handled)
+        assertEquals("Checking more", phoneChatUi(controller.state, "").messages.last().text)
+
+        finish.complete(Unit)
+        awaitControllerUntil { handled != null }
+
+        assertEquals(true, handled)
+        assertFalse(controller.state.waiting)
+        assertEquals("", controller.state.partialAnswer)
+        assertEquals(
+            listOf("Hello", "Question", "Checking more done"),
+            controller.state.messages!!.map { it.text },
+        )
     }
 
     @Test
