@@ -21,13 +21,17 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `DecisionOption(id, label, hint)`; `DecisionPageState` (`Loading`, `Closed`, `Failed`,
   `Open`) maps card/selection/sending transitions and `Open.send` posts each selected
   question in card order (end flag only on the last call for `SEND_AND_END`).
-  `BridgeClient` interface (`sessions(limit)`,
-  `createSession(title = "", channel, device, agent)` returning the new session id,
-  `history(sessionId, limit)`, `say(sessionId, text)`, `sayAudio(sessionId, pcm16Mono16k)`,
-  `sessionsWithMessages(limit, historyLimit)`, `card(sessionId)`,
-  `decision(sessionId, questionId, optionId, end)`) and `DEFAULT_BRIDGE_URL`
+  Bridge capabilities are split into role interfaces in `BridgeClient.kt` with no
+  silent empty defaults: `SessionCreateApi` (`createSession(...)`), `ServerSessionsApi`
+  (`serverSessions(limit, offset, historyLimit)`), `SessionListApi` (`sessions`,
+  `sessionsWithMessages`), `SessionDeleteApi`, `SayApi` (`say`, `sayAudio`), `ChatHistoryApi`
+  (`history`, `historyHash`, `historyUpdate`, `historyPage`, `pendingTurn`),
+  `ChatApi`, `DecisionApi`, `CarPageApi`, `SessionTreeApi`, `PageApi`, `ModelApi`,
+  `ChannelApi`, and the combined `BridgeClient` for screens sharing one HTTP client.
+  `DEFAULT_BRIDGE_URL` is
   `https://opencode-server.tail310833.ts.net:8445`. `sendReply(client, sessionId, text)`
-  is the one shared send path used by `ChatState` and the notification reply service.
+  is the one shared send path used by `ChatState` and the notification reply service
+  and takes `SayApi`.
   `PhoneSessionsState` (`sessions`, `loading`, `loadError`, `creating`, `createError`,
   `loaded`, `unreachable`, `pendingDeleteId`) drives the phone list and new-session flow:
   a fresh install or second device starts with an empty list and no automatic creation
@@ -82,7 +86,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `GET /sessions?limit=N&history=K` (`sessionsWithMessages`), which parses the
   per-session `messages` array and falls back to per-session `history` calls when an
   older bridge answers without any `messages` field (empty list on error).
-  `BridgeClient.syncChannel(sessionId, channel)` updates the channel card on
+  `ChannelApi.syncChannel(sessionId, channel)` updates the channel card on
   `ioDispatcher` and ignores failures; phone chat, phone decision and the car chat and
   decision screens call it when they open a session.
 - `androidMain` keeps the Android-only pieces: `SessionIcons.kt`, `StatusIcons.kt` and
@@ -149,7 +153,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Chat: shared `ChatState` (plain class in `shared/commonMain`) holds `messages`, `waiting`,
   `error`, `loading`, loads `history(session.id, limit = historyLimit)` (default
   `CHAT_HISTORY_LIMIT = 100`, cached older pages kept), and sends through
-  `BridgeClient.say` on `ioDispatcher`; `ChatScreen` is a thin wrapper that owns a
+  `SayApi` on `ioDispatcher`; `ChatScreen` is a thin wrapper that owns a
   `ChatState`, launches on `Dispatchers.Main` and calls `invalidate()` on load
   completion and through the change callback around a send. `send` sets `waiting` and
   calls the callback before `say` (activity row while the turn runs), appends
@@ -169,7 +173,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
   error, waiting/invalidate order, unchanged say text, the second-reply guard, the answer
   time and the bounded five-message list; `ChatTemplateTest.kt` covers the template
   states and `chatCallback` pass-through.
-- Shared send: `BridgeClient.say(sessionId, text): Reply` (`Reply(answer, user: Message,
+- Shared send: `SayApi.say(sessionId, text): Reply` (`Reply(answer, user: Message,
   time)`) is `POST /sessions/<id>/say` with `{"text": text}` unchanged; `HttpBridgeClient`
   parses `answer`, `time` and `user`, polls `/sessions/<id>/turn?turn=<id>` on a 202
   `pending` reply, uses the 30 s read timeout and turns a non-2xx `error` field into the
@@ -477,9 +481,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   updates, older-page loading and pending changes); `ChatHistoryScreen` subscribes and
   invalidates on shared-state changes plus removes the listener on destroy, so a reload
   triggered by `ChatScreen` updates an open history screen.
-- Phone streamed preview (#106, 2026-12-20): `BridgeClient.say(sessionId, text, onPartial)`
-  is an overload whose interface default delegates to the old `say`, so existing fakes and
-  notification replies keep working; `sendReply` takes the optional callback.
+- Phone streamed preview (#106, 2026-12-20): `SayApi.say(sessionId, text, onPartial)` and
+  the four-argument activity overload keep callers simple via delegates; `sendReply`
+  takes the optional callback.
   `HttpBridgeClient` reports the pending turn's `partial` field from the initial pending
   response and every `/turn` poll, calls `onPartial("")` before retrying a transport error
   (so a reconnect does not leave a stale preview), and leaves the final 200 reply shape
@@ -746,8 +750,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `http`/`https` scheme and host (for example `https://`) and unknown channel fall
   back to defaults. `DesktopSettingsStore.save` returns `Result<Unit>`; the settings
   screen shows `saveError` and stays open when saving fails. `createSession` gets the chosen channel and `device = "desktop"`,
-  and opening a session calls `BridgeClient.setChannel` (`POST /sessions/<id>/channel`;
-  default no-op for clients that do not need it). The bridge preserves a stored
+  and opening a session calls `ChannelApi.setChannel` (`POST /sessions/<id>/channel`).
+  The bridge preserves a stored
   `device` and `feature` when a channel update omits those keys (`bridge.py`
   `set_channel`), so reopening a session does not clear them. Saving a new bridge URL
   recreates the client and reloads.
@@ -980,7 +984,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
 ## Phone/desktop model picker (#138, 2026-12-22)
 
 - `Models.kt` adds `ModelInfo(id, providerID, name, variants, enabled)` and
-  `ModelRef(id, providerID, variant)`; `BridgeClient` adds defaulted `models()`,
+  `ModelRef(id, providerID, variant)`; `ModelApi` declares `models()`,
   `sessionModel(sessionId)` and `switchModel(sessionId, model)`; `HttpBridgeClient` calls
   `GET /models`, `GET /sessions/<id>/model` and `POST /sessions/<id>/model`
   (`{"model":{"id","providerID","variant"}}`, omitting `variant` for `"default"`).
@@ -1044,8 +1048,9 @@ Application ID: `de.hohlbein.agenteverywhere`.
   the latest page URL when an update carries only `pages`.
 - `commonMain/AddExisting.kt` holds `AddExistingState` (visible rows filtered by
   case-insensitive title, `empty`), `filterSessionsByTitle` and `AddExistingFlow`:
-  `serverSessions(limit, offset, historyLimit)` default on `BridgeClient` requests the
-  prefix through `sessionsWithMessages` and drops earlier pages; pages are 20 rows, sorted
+  `serverSessions(limit, offset, historyLimit)` in `ServerSessionsApi` asks
+  `HttpBridgeClient` to request the prefix through `sessionsWithMessages` and drop
+  earlier pages; pages are 20 rows, sorted
   newest first, prefetch at 5 from the end, `loadMore`, `retry` (first page or failed
   next page) and errors that keep loaded rows. `AeAddExistingDialog` renders the search,
   list, loading/empty/error states and rows with kind icon, title, preview and updated
@@ -1124,7 +1129,7 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - Car Lavish page templates (#143): shared `CarPage.kt` models the bridge page
   (`CarPage`, `CarPageBlock.Text/Rows/Radio/Buttons/Input/Image`, `CarPageRow`,
   `CarPageOption`, `CarPageButton`, `CAR_PAGE_PHONE_HINT`), `CarPageState` loads and
-  forwards interactions (`BridgeClient.carPage` / `interactCarPage`, implemented by
+  forwards interactions (`CarPageApi.carPage` / `interactCarPage`, implemented by
   `HttpBridgeClient` on `/sessions/<id>/car-page` and `/sessions/<id>/page/interaction`).
   Car `CarPageTemplate.kt` renders `ListTemplate` (API 7 default), `SectionedItemTemplate`
   when host API >= 8 and the page has radio groups, `PaneTemplate` for short
@@ -1306,6 +1311,29 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` and `WAKE_LOCK`; `POST_NOTIFICATIONS` keeps its
   existing missing-only request in `MainActivity`.
 
+
+## Shared BridgeClient role split (#208, 2026-12-27)
+
+- `shared/commonMain/.../BridgeClient.kt` splits the old 21-method `BridgeClient`
+  interface into role interfaces with abstract capabilities (no default method returns
+  `null`, an empty list or a no-op): `SessionCreateApi`, `ServerSessionsApi`,
+  `SessionListApi`, `SessionDeleteApi`, `SayApi`, `ChatHistoryApi`, `ChatApi`,
+  `DecisionApi`, `CarPageApi`, `SessionTreeApi`, `PageApi`, `ModelApi` and `ChannelApi`.
+  `BridgeClient` remains only as the combined interface for screens that share one
+  HTTP client. `SayApi` keeps delegating `say(sessionId, text)` /
+  `say(sessionId, text, onPartial)` overloads that call the four-argument method, plus
+  `sayAudio` (default throws `UnsupportedOperationException`).
+- Consumers take the narrowest role they call: `ChatState(client: ChatApi)`,
+  `SessionsFlow(client: SessionListApi)`, `AddExistingFlow(client: ServerSessionsApi)`,
+  `ModelPickerFlow(client: ModelApi)`, `DecisionPageFlow`/`DecisionState(client:
+  DecisionApi)`, `CarPageState(client: CarPageApi)`, `AeSessionTreeScreen(client:
+  SessionTreeApi)`, `createCarSession(client: SessionCreateApi)`,
+  `sendReply(client: SayApi)` and `syncChannel` on `ChannelApi`.
+- `HttpBridgeClient` implements all roles without HTTP changes; `serverSessions` keeps
+  its old prefix-slicing behavior through `sessionsWithMessages` now that the interface
+  default is gone.
+- Test fakes implement one role each (11 fakes shrunk from full `BridgeClient` to the
+  role their subject uses).
 ## Chat controller (#213, 2026-12-27)
 
 - `commonMain/ChatController.kt` composes `ChatState` with `ModelPickerFlow` for one

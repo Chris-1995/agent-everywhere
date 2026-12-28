@@ -39,6 +39,11 @@ class HttpBridgeClient(
         }
     }
 
+    override fun serverSessions(limit: Int, offset: Int, historyLimit: Int): List<Session> =
+        sessionsWithMessages(limit = offset + limit, historyLimit = historyLimit)
+            .drop(offset)
+            .take(limit)
+
     private fun parseSessions(array: JSONArray): List<Session> =
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
@@ -221,11 +226,7 @@ class HttpBridgeClient(
         return PendingTurn(parseToolActivity(response.optJSONObject("activity")))
     }
 
-    override fun say(sessionId: String, text: String): Reply =
-        say(sessionId, text) {}
 
-    override fun say(sessionId: String, text: String, onPartial: (String) -> Unit): Reply =
-        say(sessionId, text, onPartial) {}
 
     override fun say(
         sessionId: String,
@@ -239,8 +240,7 @@ class HttpBridgeClient(
         return finishTurn(sessionId, response, text, onPartial, onActivity)
     }
 
-    override fun sayAudio(sessionId: String, pcm16Mono16k: ByteArray): Reply =
-        sayAudio(sessionId, pcm16Mono16k, {}, {})
+
 
     override fun sayAudio(
         sessionId: String,

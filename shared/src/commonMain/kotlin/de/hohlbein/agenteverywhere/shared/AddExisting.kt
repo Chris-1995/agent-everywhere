@@ -42,7 +42,7 @@ fun filterSessionsByTitle(sessions: List<Session>, query: String): List<Session>
  * [ADD_EXISTING_PAGE_SIZE] rows; the UI asks for the next page when the list nears its end.
  */
 class AddExistingFlow(
-    private val client: BridgeClient,
+    private val client: ServerSessionsApi,
     private val scope: CoroutineScope,
     private val pageSize: Int = ADD_EXISTING_PAGE_SIZE,
     private val onState: (AddExistingState) -> Unit = {},

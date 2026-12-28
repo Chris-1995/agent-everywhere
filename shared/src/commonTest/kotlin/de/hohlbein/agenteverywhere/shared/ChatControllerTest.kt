@@ -9,40 +9,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
-private class ChatControllerFakeClient(
+private class ChatControllerChatFake(
     var historyResult: () -> List<Message> = { emptyList() },
     var sayResult: (String) -> Reply = { Reply("Answer", Message("user", it, 2), 3) },
     var historyPageResult: (String?) -> HistoryPage? = { null },
     var pendingTurnResult: () -> PendingTurn? = { null },
-    var modelsResult: () -> List<ModelInfo> = { emptyList() },
-    var sessionModelResult: () -> ModelRef? = { null },
-    var switchResult: (ModelRef) -> ModelRef = { it },
-) : BridgeClient {
+) : ChatApi {
     val said = mutableListOf<String>()
-    val switched = mutableListOf<ModelRef>()
     var historyCalls = 0
-
-    override fun sessions(limit: Int): List<Session> = emptyList()
-
-    override fun createSession(
-        title: String,
-        channel: String?,
-        device: String?,
-        agent: String,
-    ): String = "ses_new"
 
     override fun history(sessionId: String, limit: Int): List<Message> {
         historyCalls++
         return historyResult()
     }
 
+    override fun historyHash(sessionId: String): String? = null
+
+    override fun historyUpdate(sessionId: String, after: String?, limit: Int): HistoryUpdate? = null
+
     override fun historyPage(sessionId: String, before: String?, limit: Int): HistoryPage? =
         historyPageResult(before)
 
     override fun pendingTurn(sessionId: String): PendingTurn? = pendingTurnResult()
-
-    override fun say(sessionId: String, text: String): Reply =
-        say(sessionId, text, {}, {})
 
     override fun say(
         sessionId: String,
@@ -54,16 +42,20 @@ private class ChatControllerFakeClient(
         return sayResult(text)
     }
 
-    override fun card(sessionId: String): DecisionCard? = null
-
-    override fun decision(
+    override fun sayAudio(
         sessionId: String,
-        questionId: String,
-        optionId: String,
-        end: Boolean,
-    ): DecisionCard? = null
+        pcm16Mono16k: ByteArray,
+        onPartial: (String) -> Unit,
+        onActivity: (ToolActivity?) -> Unit,
+    ): Reply = error("unused")
+}
 
-    override fun deleteSession(sessionId: String): Boolean = true
+private class ChatControllerModelFake(
+    var modelsResult: () -> List<ModelInfo> = { emptyList() },
+    var sessionModelResult: () -> ModelRef? = { null },
+    var switchResult: (ModelRef) -> ModelRef = { it },
+) : ModelApi {
+    val switched = mutableListOf<ModelRef>()
 
     override fun models(): List<ModelInfo> = modelsResult()
 
@@ -84,10 +76,10 @@ private suspend fun awaitControllerUntil(condition: () -> Boolean) {
 class ChatControllerTest {
     @Test
     fun loadFillsChatStateNotifiesListenersAndIgnoresASecondLoad() = runBlocking {
-        val client = ChatControllerFakeClient(
+        val client = ChatControllerChatFake(
             historyResult = { listOf(Message("user", "Hello", 1)) },
         )
-        val controller = ChatController(client, "ses_one", this)
+        val controller = ChatController(client, ChatControllerModelFake(), "ses_one", this)
         var changes = 0
         controller.addOnChangeListener { changes++ }
 
@@ -104,11 +96,11 @@ class ChatControllerTest {
     @Test
     fun pendingTurnShowsActivityAndRefreshReloadsWhenItEnds() = runBlocking {
         val shell = ToolActivity("shell", "Shell", "running", "pytest -q")
-        val client = ChatControllerFakeClient(
+        val client = ChatControllerChatFake(
             historyResult = { listOf(Message("user", "Hello", 1)) },
             pendingTurnResult = { PendingTurn(shell) },
         )
-        val controller = ChatController(client, "ses_one", this)
+        val controller = ChatController(client, ChatControllerModelFake(), "ses_one", this)
 
         controller.load()
         awaitControllerUntil { controller.state.loaded && controller.state.pendingElsewhere }
@@ -139,13 +131,13 @@ class ChatControllerTest {
     @Test
     fun reconnectAfterOfflineReloadsTheChat() = runBlocking {
         var offline = true
-        val client = ChatControllerFakeClient(
+        val client = ChatControllerChatFake(
             historyResult = {
                 if (offline) throw IllegalStateException("Bridge down")
                 listOf(Message("user", "Hello", 1))
             },
         )
-        val controller = ChatController(client, "ses_one", this)
+        val controller = ChatController(client, ChatControllerModelFake(), "ses_one", this)
         controller.onVpnChanged(true)
 
         controller.load()
@@ -175,13 +167,14 @@ class ChatControllerTest {
         val button = parseMarkdown(markdown)
             .filterIsInstance<MarkdownBlock.Interactive>().single().items
             .filterIsInstance<MarkdownInteractiveItem.Button>().single()
-        val client = ChatControllerFakeClient(
+        val client = ChatControllerChatFake(
             historyResult = { listOf(Message("user", "Hello", 1)) },
             sayResult = { Reply("Done", Message("user", it, 2), 3) },
         )
         val answers = mutableListOf<Message>()
         val controller = ChatController(
-            client = client,
+            chat = client,
+            models = ChatControllerModelFake(),
             sessionId = "ses_one",
             scope = this,
             onAssistantAnswer = { answers += it },
@@ -209,7 +202,8 @@ class ChatControllerTest {
 
         val hostedEvents = mutableListOf<MarkdownControlEvent>()
         val hosted = ChatController(
-            client = client,
+            chat = client,
+            models = ChatControllerModelFake(),
             sessionId = "ses_two",
             scope = this,
             onControlEvent = { hostedEvents += it },
@@ -222,13 +216,14 @@ class ChatControllerTest {
 
     @Test
     fun failedSendKeepsHistoryAndReportsTheErrorWithoutAnAnswer() = runBlocking {
-        val client = ChatControllerFakeClient(
+        val client = ChatControllerChatFake(
             historyResult = { listOf(Message("user", "Hello", 1)) },
             sayResult = { throw BridgeResponseException(502, "turn failed") },
         )
         val answers = mutableListOf<Message>()
         val controller = ChatController(
-            client = client,
+            chat = client,
+            models = ChatControllerModelFake(),
             sessionId = "ses_one",
             scope = this,
             onAssistantAnswer = { answers += it },
@@ -256,14 +251,16 @@ class ChatControllerTest {
             name = "Claude Sonnet",
             variants = listOf("high"),
         )
-        val client = ChatControllerFakeClient(
+        val client = ChatControllerChatFake()
+        val modelClient = ChatControllerModelFake(
             modelsResult = { listOf(chosen) },
             sessionModelResult = { ModelRef("glm-5.3-fast", "opencode-go", "default") },
             switchResult = { it.copy(variant = "high") },
         )
         val recents = InMemoryModelRecentsStore()
         val controller = ChatController(
-            client = client,
+            chat = client,
+            models = modelClient,
             sessionId = "ses_one",
             scope = this,
             modelRecents = recents,
@@ -285,7 +282,7 @@ class ChatControllerTest {
 
         assertEquals(true, switched)
         val expected = ModelRef("claude-sonnet", "anthropic", "high")
-        assertEquals(listOf(expected), client.switched)
+        assertEquals(listOf(expected), modelClient.switched)
         assertEquals(expected, controller.modelState.current)
         assertEquals(controller.modelState.recent, recents.load())
         assertTrue(changes > 0)
@@ -293,13 +290,13 @@ class ChatControllerTest {
 
     @Test
     fun loadOlderPrependsTheOlderPageAndReportsTheResult() = runBlocking {
-        val client = ChatControllerFakeClient(
+        val client = ChatControllerChatFake(
             historyResult = { listOf(Message("user", "Two", 2)) },
             historyPageResult = {
                 HistoryPage(listOf(Message("user", "One", 1)), next = null, hasMore = false)
             },
         )
-        val controller = ChatController(client, "ses_one", this)
+        val controller = ChatController(client, ChatControllerModelFake(), "ses_one", this)
         controller.load()
         awaitControllerUntil { controller.state.loaded && !controller.state.reloading }
         var loaded: Boolean? = null
@@ -313,10 +310,10 @@ class ChatControllerTest {
 
     @Test
     fun removedListenersStopReceivingChanges() = runBlocking {
-        val client = ChatControllerFakeClient(
+        val client = ChatControllerChatFake(
             historyResult = { listOf(Message("user", "Hello", 1)) },
         )
-        val controller = ChatController(client, "ses_one", this)
+        val controller = ChatController(client, ChatControllerModelFake(), "ses_one", this)
         var changes = 0
         val listener: () -> Unit = { changes++ }
         controller.addOnChangeListener(listener)
