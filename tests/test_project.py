@@ -25,12 +25,17 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parents[1]
 
 
+_BRIDGE_MODULE = None
+
+
 def _load_bridge(state: Path):
-    os.environ["AGENT_EVERYWHERE_STATE"] = str(state)
-    spec = importlib.util.spec_from_file_location("bridge", ROOT / "bridge.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """A fresh Bridge over `state`; the module itself loads once."""
+    global _BRIDGE_MODULE
+    if _BRIDGE_MODULE is None:
+        spec = importlib.util.spec_from_file_location("bridge", ROOT / "bridge.py")
+        _BRIDGE_MODULE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_BRIDGE_MODULE)
+    return _BRIDGE_MODULE.Bridge(Path(state))
 
 
 class ChannelProfileTest(unittest.TestCase):
@@ -1106,7 +1111,8 @@ class BridgeHttpTest(unittest.TestCase):
             def log_message(self, fmt, *args):
                 pass
 
-        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.server = self.bridge.ThreadingHTTPServer(
+            ("127.0.0.1", 0), QuietHandler, bridge=self.bridge)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -4108,10 +4114,10 @@ class BridgeHttpTest(unittest.TestCase):
     def test_deleting_session_with_pending_turn_keeps_pages_gone(self):
         sid = "ses_x"
         url = "https://example.test:4387/session/deleted"
-        page_scope = self.bridge.SESSION_PAGES.scope(sid)
+        generation = self.bridge._page_generation(sid)
 
-        self.bridge.SESSION_PAGES.delete(sid)
-        page_scope.remember_urls([url], 2000)
+        self.bridge._delete_pages(sid)
+        self.bridge.remember_pages(sid, [url], 2000, generation)
 
         self.assertEqual(self.bridge.get_pages(sid), [])
         self.assertFalse((Path(self.tmp.name) / "pages" / "ses_x.json").exists())
@@ -4305,7 +4311,8 @@ class ModelApiTest(unittest.TestCase):
             def log_message(self, fmt, *args):
                 pass
 
-        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.server = self.bridge.ThreadingHTTPServer(
+            ("127.0.0.1", 0), QuietHandler, bridge=self.bridge)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -4961,6 +4968,124 @@ class DeploymentConfigTest(unittest.TestCase):
         )
 
 
+class BridgeUseCaseTest(unittest.TestCase):
+    """The Bridge use cases run synchronously, without a server or threads."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bridge = _load_bridge(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_instances_do_not_share_state(self):
+        other = _load_bridge(Path(self.tmp.name) / "other")
+        self.bridge.set_channel("ses_x", {"channel": "car"})
+        self.bridge.set_card("ses_x", {"title": "T", "questions": []})
+
+        self.assertEqual(other.get_channel("ses_x"), {})
+        self.assertIsNone(other.get_card("ses_x"))
+        self.assertIsNot(self.bridge._HISTORY_CACHE, other._HISTORY_CACHE)
+
+    def test_pages_use_case_stores_and_validates(self):
+        url = "https://example.test:4387/session/abc"
+        status, body = self.bridge.pages("ses_x", {"url": url, "title": "Plan"})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["page"], url)
+        self.assertEqual(body["pages"][0]["url"], url)
+        self.assertEqual(body["pages"][0]["title"], "Plan")
+        self.assertEqual(
+            self.bridge.pages("ses_x", {"url": "https://example.test/nope"})[0], 400)
+
+    def test_delete_clears_channel_card_turn_page_and_cache(self):
+        sid = "ses_x"
+        self.bridge.set_channel(sid, {"channel": "car"})
+        self.bridge.set_card(sid, {"title": "T", "questions": []})
+        self.bridge.set_turn(sid, {"id": "turn_1", "state": "done", "answer": "hi"})
+        self.bridge.pages(sid, {"url": "https://example.test:4387/session/abc"})
+        self.bridge._HISTORY_CACHE[sid] = ((1, 1), [], False)
+        self.bridge._TITLE_STATE[sid] = {"pending": True}
+        generation = self.bridge._PAGE_GEN.get(sid, 0)
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            status, body = self.bridge.delete(sid)
+
+        self.assertEqual((status, body), (200, {"deleted": True}))
+        for path in (self.bridge._meta_path(sid), self.bridge._card_path(sid),
+                     self.bridge._turn_path(sid), self.bridge._page_path(sid)):
+            self.assertFalse(path.exists(), path)
+        self.assertNotIn(sid, self.bridge._HISTORY_CACHE)
+        self.assertNotIn(sid, self.bridge._TITLE_STATE)
+        self.assertGreater(self.bridge._PAGE_GEN.get(sid, 0), generation)
+
+    def test_history_delta_reports_unchanged_and_reset(self):
+        # opencode returns newest first; the window hash is over oldest first.
+        raw = [
+            {"id": "m2", "type": "assistant", "time": {"created": 2},
+             "content": [{"type": "text", "text": "hello"}]},
+            {"id": "m1", "type": "user", "text": "hi", "time": {"created": 1}},
+        ]
+
+        def run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": raw}), "")
+
+        current = self.bridge.history_window_hash(list(reversed(raw)))
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            status, body = self.bridge.history_delta("ses_x", current, 10)
+            self.assertEqual(
+                (status, body["changed"], body["messages"]), (200, False, []))
+            status, body = self.bridge.history_delta("ses_x", "", 10)
+
+        self.assertEqual(status, 200)
+        self.assertTrue(body["changed"])
+        self.assertTrue(body["reset"])
+        self.assertEqual([m["text"] for m in body["messages"]], ["hi", "hello"])
+
+    def test_say_returns_a_pending_turn_without_the_server(self):
+        def run(cmd, **kwargs):
+            if cmd[3].endswith("/prompt"):
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {
+                    "id": "msg_u", "text": "hello", "time": {"created": 1000}}}), "")
+            raise AssertionError(f"unexpected opencode call: {cmd}")
+
+        self.bridge.TURN_GRACE = 0
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run), \
+                unittest.mock.patch.object(self.bridge, "start_turn_monitor"):
+            status, body = self.bridge.say("ses_x", {"text": "hello"})
+
+        self.assertEqual(status, 202)
+        self.assertTrue(body["pending"])
+        self.assertEqual(body["user"], {"text": "hello", "time": 1000})
+
+    def test_decision_posts_once_and_rejects_conflict(self):
+        self.bridge.card("ses_x", {"title": "T", "questions": [
+            {"id": "q1", "label": "Which?", "options": [
+                {"id": "a", "label": "A"}, {"id": "b", "label": "B"}]}]})
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"data": {"id": "msg_u"}}), "")
+
+        with unittest.mock.patch.object(self.bridge.subprocess, "run", side_effect=run):
+            status, body = self.bridge.decision(
+                "ses_x", {"question": "q1", "option": "a"})
+            self.assertEqual((status, body["answers"]), (200, {"q1": "a"}))
+            self.assertEqual(len(seen), 1)
+            status, _ = self.bridge.decision(
+                "ses_x", {"question": "q1", "option": "a"})
+            self.assertEqual(status, 200)
+            self.assertEqual(len(seen), 1)
+            status, _ = self.bridge.decision(
+                "ses_x", {"question": "q1", "option": "b"})
+            self.assertEqual(status, 409)
+
+
 class KnowledgeSearchTest(unittest.TestCase):
     def _server(self, name: str):
         spec = importlib.util.spec_from_file_location(
@@ -5201,6 +5326,37 @@ class SessionTreeApiTest(unittest.TestCase):
         self.assertEqual([s["id"] for s in first], [s["id"] for s in second])
         self.assertEqual(second[0]["children_running"], 1)
 
+    def test_list_snapshot_expires_after_ttl(self):
+        calls = []
+        raw = [{"id": "ses_x", "title": "Run", "agent": "general",
+                "time": {"updated": 100}}]
+
+        def fake_api(method, path, body=None, timeout=5):
+            calls.append(path)
+            if path.split("?")[0] == "/api/session":
+                return 200, {"data": raw}
+            if "/message" in path:
+                return 200, {"data": []}
+            raise AssertionError(f"unexpected opencode call: {path}")
+
+        self.bridge._api = fake_api
+        self.bridge.list_sessions(limit=20)
+        self.bridge.session_overview(limit=20, history_limit=1)
+        list_calls = [
+            p for p in calls if p.split("?")[0] == "/api/session"
+        ]
+        self.assertEqual(len(list_calls), 1)
+
+        with self.bridge._SESSION_SNAPSHOT_LOCK:
+            stamp, cached = self.bridge._SESSION_SNAPSHOT
+            self.bridge._SESSION_SNAPSHOT = (
+                stamp - self.bridge.SESSION_SNAPSHOT_TTL - 1, cached)
+        self.bridge.session_overview(limit=20, history_limit=1)
+        list_calls = [
+            p for p in calls if p.split("?")[0] == "/api/session"
+        ]
+        self.assertEqual(len(list_calls), 2)
+
     def test_session_tool_calls_keeps_only_active_or_long_shell_calls(self):
         # opencode returns desc when latest=True; session_history reverses to oldest-first.
         messages_desc = {"data": [
@@ -5248,7 +5404,8 @@ class SessionDetailRouteTest(unittest.TestCase):
             def log_message(self, fmt, *args):
                 pass
 
-        self.server = self.bridge.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        self.server = self.bridge.ThreadingHTTPServer(
+            ("127.0.0.1", 0), QuietHandler, bridge=self.bridge)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()

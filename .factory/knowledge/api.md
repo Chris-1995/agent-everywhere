@@ -318,6 +318,19 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   the parent skips the immediate ON_START reload so the submitted value is not
   overwritten by the old artifact HTML.
 
+## Bridge object and tests
+
+`bridge.py` keeps its state in a `Bridge` object: the injected state directory
+(default `AGENT_EVERYWHERE_STATE`), the `meta/`, `cards/`, `turns/` and `pages/` paths,
+the history, title and model caches and the per-session locks. HTTP routes map onto
+methods (`history_delta`, `say`, `decision`, `pages`, `delete`, `turn`, `card`, ...);
+`Handler` only parses the path and sends status and JSON. `ThreadingHTTPServer` carries
+the `Bridge` for its handlers (`bridge=` argument). A test builds `Bridge(tmp_path)` and
+calls the use cases synchronously, with no server thread and no module reload; the
+`_load_bridge` helper in `tests/test_project.py` returns a fresh `Bridge` over a temp
+dir and imports the module once. Module-level names such as `get_pages` or
+`_HISTORY_CACHE` are forwarded to one default instance by the module `__getattr__`.
+
 - Voice messages (#166): `POST /sessions/<id>/audio` takes raw 16 kHz mono signed-16-bit
   little-endian PCM (`audio/l16`), WAV (`audio/wav`) or multipart, capped at
   `AUDIO_MAX_BYTES` (16 MB). It wraps and splits the PCM with `wave`
@@ -327,7 +340,7 @@ Exposure: inside the tailnet at `https://opencode-server.tail310833.ts.net:8445`
   model `opencode-go/mimo-v2.6-flash` (`AUDIO_MODEL`), an `input_audio` part
   (`format: wav`), the German transcription instruction and the Go-required
   `x-opencode-session` header. The joined transcript runs through the same turn pipeline
-  as `/say` (`_say_locked`), so the response and turn polling are identical. The key comes
+  as `/say` (`Bridge._say_locked`), so the response and turn polling are identical. The key comes
   from `OPENCODE_GO_API_KEY` or the opencode SQLite credential `opencode-go`
   (`~/.local/share/opencode/opencode.db`); the service unit reads
   `/etc/agent-everywhere.env` optionally (`EnvironmentFile=-`). Audio is never written to
