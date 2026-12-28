@@ -398,6 +398,7 @@ class PhoneE2ETest {
             "long code line is wider than the code viewport",
             codeLayout.size.width > codeScroll.size.width,
         )
+        waitForWindowFocus()
         onNodeWithText("Copy").performScrollTo().assertIsDisplayed().performClick()
         waitForText("Copied")
         val clipboard = ApplicationProvider.getApplicationContext<Context>()
@@ -582,6 +583,7 @@ class PhoneE2ETest {
     fun aboutDialog_showsVersionAndCopiesTheLine() {
         server.addSession(FakeSession(id = "about-1", title = "About session"))
         launchActivity(vpnConnected = true)
+        waitForWindowFocus()
         waitForTag("session_row_about-1")
         onNodeWithTag("sessions_list").performScrollToNode(hasTestTag("sessions_about"))
         onNodeWithTag("sessions_about").performClick()
@@ -1681,20 +1683,55 @@ class PhoneE2ETest {
             scenario?.close()
             scenario = ActivityScenario.launch(intent)
         }
-        waitForWindowFocus()
     }
 
-    // Compose semantics clicks work before the activity window has focus, but clipboard
-    // and IME actions are refused until it does. Wait for the launch transition to settle.
+    // Compose semantics actions work before the activity window has focus, but Android
+    // denies clipboard access until it does, so only clipboard tests wait for it. A system
+    // dialog left over from boot (for example a launcher ANR dialog) can keep focus away
+    // from every activity in the run; dismiss system dialogs once and log the window state
+    // before giving up.
     private fun waitForWindowFocus() {
-        compose.waitUntil(timeoutMillis = 15_000) {
-            var focused = false
-            try {
-                scenario?.onActivity { activity -> focused = activity.hasWindowFocus() }
-            } catch (_: Exception) {
+        if (waitForWindowFocusOnce(5_000)) return
+        Log.i("E2E", "no app window focus after 5 s: ${windowFocusState()}")
+        shellCommand("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+        if (waitForWindowFocusOnce(10_000)) return
+        val state = windowFocusState()
+        Log.i("E2E", "window focus still missing: $state")
+        throw AssertionError("activity window did not gain input focus: $state")
+    }
+
+    private fun waitForWindowFocusOnce(timeoutMs: Long): Boolean =
+        try {
+            compose.waitUntil(timeoutMillis = timeoutMs) {
+                var focused = false
+                try {
+                    scenario?.onActivity { activity -> focused = activity.hasWindowFocus() }
+                } catch (_: Exception) {
+                }
+                focused
             }
-            focused
+            true
+        } catch (_: ComposeTimeoutException) {
+            false
         }
+
+    private fun windowFocusState(): String {
+        var activityState = "no activity scenario"
+        try {
+            scenario?.onActivity { activity ->
+                activityState = "hasWindowFocus=${activity.hasWindowFocus()} " +
+                    "decorHasWindowFocus=${activity.window?.decorView?.hasWindowFocus()} " +
+                    "isFinishing=${activity.isFinishing} isDestroyed=${activity.isDestroyed}"
+            }
+        } catch (error: Exception) {
+            activityState = "activity state failed: $error"
+        }
+        val focus = runCatching {
+            shellCommand("dumpsys window windows").lineSequence()
+                .filter { "mCurrentFocus" in it || "mFocusedApp" in it }
+                .joinToString(" | ")
+        }.getOrElse { "focus query failed: $it" }
+        return "$activityState; $focus"
     }
 
     private fun setFontScale(scale: Float) {

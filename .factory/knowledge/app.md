@@ -675,8 +675,12 @@ Application ID: `de.hohlbein.agenteverywhere`.
   `SemanticsProperties.TextSelectionRange` and Send enabled. Android 10+ denies clipboard
   reads without input focus, so `.github/scripts/emulator-e2e.sh` sets
   `hide_error_dialogs 1` and broadcasts `CLOSE_SYSTEM_DIALOGS` to clear the boot-time
-  launcher ANR dialog. The IME's own paste gesture stays a manual emulator/phone check in
-  `docs/testing.md`.
+  launcher ANR dialog. `launchActivity` itself does not wait for window focus (Compose
+  semantics clicks and text input work without it); only the clipboard tests call
+  `waitForWindowFocus`, which retries after a `CLOSE_SYSTEM_DIALOGS` broadcast and logs
+  `dumpsys window` focus lines before failing, so a stale system dialog does not fail
+  every test in the run. The IME's own paste gesture stays a manual emulator/phone check
+  in `docs/testing.md`.
 - Phone notifications (#52): `PhoneChatScreen` posts the answer notification through the
   shared car helper with the session kind; tapping it launches `MainActivity` with
   `session_id`, `session_title` and `session_kind`, which opens
@@ -1729,4 +1733,8 @@ Application ID: `de.hohlbein.agenteverywhere`.
   provisional-history cases; `ChatCacheTest` covers bridge-id merge and no-id cache
   migration to id-bearing incoming; `PhoneChatUiTest` covers delivered/failed markers;
   car `ChatTemplateTest` covers the four states in chat and history rows;
-  `PhoneE2ETest` asserts the state tags around a gated send.
+  `PhoneE2ETest` asserts the state tags around a gated send; that test releases the
+  fake bridge's gate while the chat is still open so the delivered transition is
+  observed before navigating away (leaving the screen cancels its in-flight send jobs),
+  and the fake keeps the inbox rows after the say so the history reopen check still sees
+  the pending list.
