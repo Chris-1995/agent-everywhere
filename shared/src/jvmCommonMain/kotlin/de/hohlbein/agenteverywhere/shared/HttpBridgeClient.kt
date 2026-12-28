@@ -4,8 +4,6 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import org.json.JSONException
-import org.json.JSONObject
 
 private const val TURN_POLL_MS = 1_000L
 private const val TURN_POLL_RETRIES = 10
@@ -135,7 +133,7 @@ class HttpBridgeClient(
     /** Same turn-polling contract as /say: 202 pending means poll /turn. */
     private fun finishTurn(
         sessionId: String,
-        response: JSONObject,
+        response: Any,
         fallbackText: String,
         onPartial: (String) -> Unit,
         onActivity: (ToolActivity?) -> Unit,
@@ -151,7 +149,7 @@ class HttpBridgeClient(
         }
         var shown = ""
         var shownActivity: ToolActivity? = null
-        fun update(raw: JSONObject) {
+        fun update(raw: Any) {
             val partial = BridgeProtocolCodec.decodePartialText(raw)
             if (partial != shown) {
                 shown = partial
@@ -276,9 +274,9 @@ class HttpBridgeClient(
             ?: throw BridgeResponseException(200, "bridge response has no model")
     }
 
-    private fun parseObject(raw: String): JSONObject = try {
+    private fun parseObject(raw: String): Any = try {
         BridgeProtocolCodec.parseObject(raw)
-    } catch (e: JSONException) {
+    } catch (e: RuntimeException) {
         throw BridgeResponseException(200, "bridge returned invalid JSON")
     }
 

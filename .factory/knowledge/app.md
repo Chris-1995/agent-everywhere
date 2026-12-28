@@ -1252,9 +1252,10 @@ Application ID: `de.hohlbein.agenteverywhere`.
 - `HttpBridgeClient` encodes every request body and decodes tool calls, session
   detail/tree, model refs and error bodies through `BridgeProtocolCodec`; no
   `org.json` model building remains outside `BridgeProtocolCodec` in shared main code.
-- `FileChatCacheStore`, `FileChatListStore` and `FileModelRecentsStore` use the
-  codec; a corrupt or structurally invalid file still falls back to null (cache) or
-  an empty list (chat list, recents) as before.
+- `FileChatCacheStore`, `FileChatListStore`, `FileModelRecentsStore` and
+  `FileAnswerSeenStore` use the codec; a corrupt or structurally invalid file still
+  falls back to null (cache), an empty list (chat list, recents) or a default
+  `AnswerSeen` (seen store) as before.
 - `HttpBridgeClientTest` includes fixture-backed codec tests that need no HTTP server;
   `FileChatListStoreTest` covers structurally corrupt list files.
 
