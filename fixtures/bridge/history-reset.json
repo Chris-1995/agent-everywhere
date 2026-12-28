@@ -1,0 +1,18 @@
+{
+  "changed": true,
+  "hash": "hash-reset",
+  "reset": true,
+  "messages": [
+    {
+      "role": "assistant",
+      "text": "Review ready: https://opencode-server.tail310833.ts.net:4387/session/recent",
+      "time": 5000,
+      "page": "https://opencode-server.tail310833.ts.net:4387/session/recent"
+    },
+    {
+      "role": "user",
+      "text": "Thanks",
+      "time": 6000
+    }
+  ]
+}

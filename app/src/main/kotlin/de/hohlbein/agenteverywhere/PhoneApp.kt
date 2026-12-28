@@ -42,6 +42,8 @@ fun PhoneApp(
 ) {
     var state by remember { mutableStateOf(PhoneSessionsState()) }
     var openSession by remember { mutableStateOf(initialSession) }
+    val batteryExempt = rememberBatteryOptimizationIgnored()
+    var batteryDialogOpen by remember { mutableStateOf(false) }
     var treeSession by remember { mutableStateOf<Session?>(null) }
     var treeCall by remember { mutableStateOf<SessionToolCall?>(null) }
     val versionInfo = remember {
@@ -149,6 +151,9 @@ fun PhoneApp(
             onSelectCall = { treeCall = it },
         )
     } else {
+        if (batteryDialogOpen) {
+            BatteryExemptionDialog(onDismiss = { batteryDialogOpen = false })
+        }
         PullToRefreshBox(
             isRefreshing = state.loading,
             onRefresh = { flow.load() },
@@ -174,6 +179,11 @@ fun PhoneApp(
                 onRequestDelete = { flow.requestDelete(it.id) },
                 onConfirmDelete = { flow.confirmDelete() },
                 onCancelDelete = { flow.cancelDelete() },
+                banner = {
+                    if (!batteryExempt) {
+                        BatteryExemptionBanner(onClick = { batteryDialogOpen = true })
+                    }
+                },
             )
         }
     }
