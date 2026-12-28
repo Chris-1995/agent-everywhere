@@ -280,16 +280,13 @@ class ChatState(
             // Only follow-up sends (queued/steered while a turn was already running) live in
             // the bridge inbox. The original turn-owner send is not an inbox item; mapping it
             // to a cancelled inbox row would suppress that turn's real result.
-            val sameTextPending = pending.filter { it.text == item.text }
-            val indexInPending = sameTextPending.indexOfFirst { it.id == itemId }
             val sameTextSends = activeSends.filter {
                 it.followUp && it.text == item.text && it.seq !in cancelledSendSeqs
             }
-            // Map by position. When counts diverge a follow-up may not have appeared in the
-            // inbox yet, but the cancelled inbox item still belongs to one local follow-up;
-            // suppressing the matching slot keeps the server-cancelled prompt from being
-            // appended when its HTTP request completes.
-            sameTextSends.getOrNull(indexInPending)?.let { cancelledSendSeqs += it.seq }
+            // Suppress only when the local follow-up is unambiguous. Same text can be sent
+            // more than once and inbox/local order can diverge; a wrong position match would
+            // hide the wrong answer. When ambiguous, leave the completed result visible.
+            if (sameTextSends.size == 1) cancelledSendSeqs += sameTextSends.single().seq
         }
         pending = pending.filterNot { it.id == itemId }
         notifyChanged()

@@ -154,38 +154,28 @@ class ChatScreen(
 
     private fun reply(text: String) {
         scope.launch {
-            var attempts = 0
-            while (true) {
-                val handled = state.send(text, ::invalidate)
-                followPendingTurn()
-                if (handled && state.error == null) {
-                    state.messages?.lastOrNull()
-                        ?.takeIf { it.role == "assistant" }
-                        ?.let {
-                            postAnswerNotification(
-                                carContext,
-                                session.id,
-                                sessionTitle(session.title),
-                                it,
-                                session.kind,
-                            )
-                        }
-                    return@launch
-                }
-                if (!handled && state.error == null && attempts < 20) {
-                    // Turn lock conflict: keep trying, never report as a send failure.
-                    attempts++
-                    delay(500)
-                    continue
-                }
-                if (!handled) {
-                    CarToast.makeText(
-                        carContext,
-                        state.error ?: "Message not sent. Try again.",
-                        CarToast.LENGTH_SHORT,
-                    ).show()
-                }
+            val handled = state.send(text, ::invalidate)
+            followPendingTurn()
+            if (handled && state.error == null) {
+                state.messages?.lastOrNull()
+                    ?.takeIf { it.role == "assistant" }
+                    ?.let {
+                        postAnswerNotification(
+                            carContext,
+                            session.id,
+                            sessionTitle(session.title),
+                            it,
+                            session.kind,
+                        )
+                    }
                 return@launch
+            }
+            if (!handled) {
+                CarToast.makeText(
+                    carContext,
+                    state.error ?: "Message not sent. Try again.",
+                    CarToast.LENGTH_SHORT,
+                ).show()
             }
         }
     }
@@ -395,9 +385,9 @@ class ChatScreen(
                     )
                 }
                 AudioSendResult.REFUSED -> {
-                    // A turn started elsewhere while recording; keep the PCM retryable.
+                    // Not ready to send (history not loaded or empty audio); keep the PCM.
                     voice.failed(
-                        state.error ?: "A turn is already running",
+                        state.error ?: "Message not ready. Try again.",
                         keepForRetry = true,
                     )
                 }
