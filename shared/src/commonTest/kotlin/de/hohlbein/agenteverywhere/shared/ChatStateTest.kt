@@ -2865,4 +2865,48 @@ class ChatStateTest {
         assertTrue(reconciled.none { it.state == MessageState.Queued })
         assertEquals(1, reconciled.count { it.id == "m1" })
     }
+
+    @Test
+    fun loadOlderKeepsAQueuedOrphanInPlaceBeforeACompletedTurn() = runBlocking {
+        val hello = Message("user", "Hello", 1)
+        val older = Message("user", "Older", 0)
+        var attempts = 0
+        val client = ChatFakeBridgeClient(
+            historyResult = { listOf(hello) },
+            historyPageResult = {
+                HistoryPage(listOf(older, hello), next = null, hasMore = false)
+            },
+        )
+        client.onSayAccepted = { text, onAccepted ->
+            val trimmed = text.trim()
+            if (attempts == 0) onAccepted(Message("user", trimmed, 10, id = "m1"))
+            else onAccepted(Message("user", trimmed, 20, id = "m2"))
+        }
+        client.sayResult = { text ->
+            attempts++
+            if (attempts == 1) {
+                throw BridgeResponseException(502, "turn poll failed")
+            }
+            Reply("Answer B", Message("user", text.trim(), 20, id = "m2"), 30)
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        state.send("Message A")
+        state.send("Message B")
+        assertEquals(
+            listOf("Hello", "Message A", "Message B", "Answer B"),
+            state.messages!!.map { it.text },
+        )
+
+        assertTrue(state.loadOlder())
+
+        val messages = state.messages!!
+        assertEquals(
+            listOf("Older", "Hello", "Message A", "Message B", "Answer B"),
+            messages.map { it.text },
+        )
+        assertEquals(MessageState.Queued, messages.first { it.id == "m1" }.state)
+        assertEquals(MessageState.Delivered, messages.first { it.id == "m2" }.state)
+    }
 }

@@ -162,7 +162,7 @@ class ChatState(
             val synced = HistorySync.apply(update, currentCache().copy(messages = confirmed))
             val incoming = update.messages.filter { it.text.isNotBlank() }
             // History is authoritative for matched messages; unaccepted failed sends go away.
-            messages = synced.messages + remainingOptimistic(current, incoming, confirmed)
+            messages = mergeOptimistic(current, synced.messages, incoming, confirmed)
             historyHash = synced.cache.hash
             olderNext = synced.cache.olderNext
             olderExhausted = synced.cache.olderExhausted
@@ -221,7 +221,7 @@ class ChatState(
                 val withOlder = mergeOlderMessages(latestConfirmed, page.older)
                 val mergedConfirmed = mergeChatMessages(withOlder, page.newer)
                 val incoming = (page.older + page.newer).filter { it.text.isNotBlank() }
-                messages = mergedConfirmed + remainingOptimistic(latest, incoming, latestConfirmed)
+                messages = mergeOptimistic(latest, mergedConfirmed, incoming, latestConfirmed)
                 val more = page.hasMore && page.next != null
                 olderNext = if (more) page.next else null
                 hasMoreOlder = more
@@ -354,17 +354,27 @@ class ChatState(
             // Suppress only when the local follow-up is unambiguous. Same text can be sent
             // more than once and inbox/local order can diverge; a wrong position match would
             // hide the wrong answer. When ambiguous, leave the completed result visible.
-            if (sameTextSends.size == 1) {
-                cancelledSendSeqs += sameTextSends.single().seq
-            } else if (sameTextSends.isEmpty() && onlyPending) {
+            val cancelledSeq = when {
+                sameTextSends.size == 1 -> sameTextSends.single().seq
                 // An audio follow-up has no local transcript to compare; without a reply id
                 // (older bridge) match it only when it is the sole pending row.
-                val audioSends = activeSends.filter {
-                    it.followUp && it.audio && it.seq !in cancelledSendSeqs
-                }
-                if (audioSends.size == 1) cancelledSendSeqs += audioSends.single().seq
+                sameTextSends.isEmpty() && onlyPending ->
+                    activeSends.filter {
+                        it.followUp && it.audio && it.seq !in cancelledSendSeqs
+                    }.singleOrNull()?.seq
+                else -> null
+            }
+            if (cancelledSeq != null) {
+                cancelledSendSeqs += cancelledSeq
+                // The cancelled prompt must not stay visible as a sending bubble.
+                removeOptimistic(optimisticId(cancelledSeq))
             }
         }
+        // A queued bubble whose prompt was cancelled from the inbox goes away too.
+        val cancelledOrphanIds = messages.orEmpty()
+            .filter { isOptimistic(it) && it.id == itemId }
+            .mapNotNull { it.localId }
+        cancelledOrphanIds.forEach(::removeOptimistic)
         pending = pending.filterNot { it.id == itemId }
         notifyChanged()
         refreshInbox()
@@ -697,6 +707,43 @@ class ChatState(
 
     private fun isOptimistic(message: Message): Boolean =
         message.state != null && message.state != MessageState.Delivered
+
+    /**
+     * Rebuilds the list from [mergedConfirmed] and the optimistic bubbles history still
+     * has not matched, keeping each one in its previous slot relative to the confirmed
+     * messages instead of moving it to the tail.
+     */
+    private fun mergeOptimistic(
+        previous: List<Message>,
+        mergedConfirmed: List<Message>,
+        incoming: List<Message>,
+        confirmed: List<Message>,
+    ): List<Message> {
+        val kept = remainingOptimistic(previous, incoming, confirmed)
+        if (kept.isEmpty()) return mergedConfirmed
+        val keptIds = kept.mapNotNull { it.localId }.toSet()
+        val placed = previous.filter { message ->
+            val localId = message.localId
+            localId != null && localId in keptIds
+        }
+        if (placed.size != kept.size) return mergedConfirmed + kept
+        val anchors = mutableMapOf<String, Message?>()
+        var nextConfirmed: Message? = null
+        for (message in previous.asReversed()) {
+            if (isOptimistic(message)) {
+                message.localId?.let { anchors[it] = nextConfirmed }
+            } else {
+                nextConfirmed = message
+            }
+        }
+        val result = mergedConfirmed.toMutableList()
+        for (optimistic in placed) {
+            val anchor = optimistic.localId?.let { anchors[it] }
+            val index = if (anchor == null) -1 else result.indexOfFirst { sameMessage(anchor, it) }
+            if (index >= 0) result.add(index, optimistic) else result.add(optimistic)
+        }
+        return result
+    }
 
     private fun remainingOptimistic(
         current: List<Message>,
