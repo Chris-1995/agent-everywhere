@@ -491,7 +491,8 @@ class ChatState(
             sending--
             if (sending == 0) {
                 partialAnswer = ""
-                activity = null
+                // A failed send re-applies the remote turn's activity; keep it visible.
+                if (!pendingElsewhere) activity = null
                 cancelledInboxIds.clear()
             }
             changed()

@@ -9,6 +9,8 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 
 private class ChatFakeBridgeClient(
     var historyResult: () -> List<Message> = { emptyList() },
@@ -94,6 +96,12 @@ private class ChatFakeBridgeClient(
         audioSent += pcm16Mono16k
         onAudioProgress?.let { return it(pcm16Mono16k, onPartial, onActivity) }
         return audioResult(pcm16Mono16k)
+    }
+}
+
+private suspend fun awaitChatTest(condition: () -> Boolean) {
+    withTimeout(5_000) {
+        while (!condition()) yield()
     }
 }
 
@@ -210,7 +218,7 @@ class ChatStateTest {
             waitingDuringSay = waitingDuringSay || state.waiting
             if (!nested) {
                 nested = true
-                secondReply = runBlocking { state.send("second") }
+                secondReply = runBlocking { withTimeout(5_000) { state.send("second") } }
             }
         }
 
@@ -296,6 +304,7 @@ class ChatStateTest {
     fun cancelPendingDoesNotSuppressRunningTurnResult() = runBlocking {
         val firstGate = CompletableDeferred<Reply>()
         val secondGate = CompletableDeferred<Reply>()
+        val firstEntered = CompletableDeferred<Unit>()
         var calls = 0
         val inboxItems = mutableListOf<PendingMessage>()
         val client = ChatFakeBridgeClient(
@@ -305,15 +314,18 @@ class ChatStateTest {
         )
         client.onProgressActivity = { _, _, _ ->
             calls++
-            runBlocking { if (calls == 1) firstGate.await() else secondGate.await() }
+            val call = calls
+            if (call == 1) firstEntered.complete(Unit)
+            runBlocking { withTimeout(5_000) { if (call == 1) firstGate.await() else secondGate.await() } }
         }
         val state = ChatState(client, "ses_one")
         state.load()
 
         val first = launch { state.send("deploy") }
-        while (client.said.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 1 }
+        withTimeout(5_000) { firstEntered.await() }
         val second = launch { state.send("deploy") }
-        while (client.said.size < 2) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 2 }
 
         // The follow-up is the only inbox item (the running turn is not in inbox).
         inboxItems += PendingMessage("msg_2", "deploy")
@@ -349,15 +361,15 @@ class ChatStateTest {
             cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
         )
         client.onProgressActivity = { text, _, _ ->
-            runBlocking { if (text == "deploy") firstGate.await() else secondGate.await() }
+            runBlocking { withTimeout(5_000) { if (text == "deploy") firstGate.await() else secondGate.await() } }
         }
         val state = ChatState(client, "ses_one")
         state.load()
 
         val first = launch { state.send("deploy") }
-        while (client.said.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 1 }
         val second = launch { state.send("hello ") }
-        while (client.said.size < 2) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 2 }
 
         // The bridge trims the prompt before opencode puts it in the inbox.
         inboxItems += PendingMessage("msg_2", "hello")
@@ -386,18 +398,18 @@ class ChatStateTest {
             cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
         )
         client.onProgressActivity = { _, _, _ ->
-            runBlocking { firstGate.await() }
+            runBlocking { withTimeout(5_000) { firstGate.await() } }
         }
         client.onAudioProgress = { _, _, _ ->
-            runBlocking { audioGate.await() }
+            runBlocking { withTimeout(5_000) { audioGate.await() } }
         }
         val state = ChatState(client, "ses_one")
         state.load()
 
         val first = launch { state.send("deploy") }
-        while (client.said.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 1 }
         val audio = launch { state.sendAudio(byteArrayOf(1, 2, 3, 4)) }
-        while (client.audioSent.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.audioSent.size >= 1 }
 
         // The audio follow-up has no local transcript; its inbox row carries the transcript.
         inboxItems += PendingMessage("msg_voice", "weather tomorrow")
@@ -426,14 +438,14 @@ class ChatStateTest {
             cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
         )
         client.onProgressActivity = { _, _, _ ->
-            runBlocking { gate.await() }
+            runBlocking { withTimeout(5_000) { gate.await() } }
         }
         val state = ChatState(client, "ses_one")
         state.load()
         assertTrue(state.pendingElsewhere)
 
         val send = launch { state.send("deploy") }
-        while (client.said.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 1 }
         inboxItems += PendingMessage("msg_u2", "deploy")
         state.refreshInbox()
         assertTrue(state.cancelPending("msg_u2"))
@@ -457,14 +469,14 @@ class ChatStateTest {
             cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
         )
         client.onProgressActivity = { _, _, _ ->
-            runBlocking { gate.await() }
+            runBlocking { withTimeout(5_000) { gate.await() } }
         }
         val state = ChatState(client, "ses_one")
         state.load()
         assertTrue(state.pendingElsewhere)
 
         val send = launch { state.send("deploy") }
-        while (client.said.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 1 }
         inboxItems += PendingMessage("msg_u2", "deploy")
         state.refreshInbox()
         assertTrue(state.cancelPending("msg_u2"))
@@ -486,13 +498,13 @@ class ChatStateTest {
             cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
         )
         client.onAudioProgress = { _, _, _ ->
-            runBlocking { audioGate.await() }
+            runBlocking { withTimeout(5_000) { audioGate.await() } }
         }
         val state = ChatState(client, "ses_one")
         state.load()
 
         val audio = launch { state.sendAudio(byteArrayOf(1, 2, 3, 4)) }
-        while (client.audioSent.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.audioSent.size >= 1 }
         // A pending text row from another device; the voice row has not appeared yet.
         inboxItems += PendingMessage("msg_other", "from phone")
         state.refreshInbox()
@@ -525,13 +537,13 @@ class ChatStateTest {
             cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
         )
         client.onAudioProgress = { _, _, _ ->
-            runBlocking { audioGate.await() }
+            runBlocking { withTimeout(5_000) { audioGate.await() } }
         }
         val state = ChatState(client, "ses_one")
         state.load()
 
         val audio = launch { state.sendAudio(byteArrayOf(1, 2, 3, 4)) }
-        while (client.audioSent.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.audioSent.size >= 1 }
         inboxItems += listOf(
             PendingMessage("msg_other", "from phone"),
             PendingMessage("msg_voice", "weather tomorrow"),
@@ -660,7 +672,7 @@ class ChatStateTest {
         client.historyResult = { listOf(Message("user", "Hello", 1)) }
         state.load()
         var nested: AudioSendResult? = null
-        client.onSay = { nested = runBlocking { state.sendAudio(pcm) } }
+        client.onSay = { nested = runBlocking { withTimeout(5_000) { state.sendAudio(pcm) } } }
 
         assertTrue(state.send("typed"))
         assertEquals(AudioSendResult.SENT, nested)
@@ -1446,15 +1458,15 @@ class ChatStateTest {
             historyResult = { error("history must not be fetched after a hash match") },
         )
         client.onProgressActivity = { text, _, _ ->
-            runBlocking { if (text == "one") firstGate.await() else secondGate.await() }
+            runBlocking { withTimeout(5_000) { if (text == "one") firstGate.await() else secondGate.await() } }
         }
         val state = ChatState(client, "ses_one", store)
         assertEquals(listOf(hello), state.messages)
 
         val first = launch { state.send("one") }
-        while (client.said.size < 1) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 1 }
         val second = launch { state.send("two") }
-        while (client.said.size < 2) kotlinx.coroutines.yield()
+        awaitChatTest { client.said.size >= 2 }
 
         // The follow-up poll returns first but stays behind its earlier send.
         secondGate.complete(Reply("Combined answer", secondArrival, 2050))
@@ -1686,7 +1698,7 @@ class ChatStateTest {
             historyResult = { listOf(Message("user", "Hello", 1)) },
             historyPageResult = {
                 started.complete(Unit)
-                runBlocking { release.await() }
+                runBlocking { withTimeout(5_000) { release.await() } }
                 HistoryPage(listOf(Message("user", "Older", 0)), next = null, hasMore = false)
             },
         )
@@ -1695,7 +1707,7 @@ class ChatStateTest {
         assertTrue(state.hasMoreOlder)
 
         val job = launch { state.loadOlder() }
-        started.await()
+        withTimeout(5_000) { started.await() }
         assertTrue(state.loadingOlder)
         job.cancel()
         release.complete(Unit)
@@ -1775,7 +1787,7 @@ class ChatStateTest {
         val state = ChatState(client, "ses_one", historyLimit = 2)
         state.load()
         client.historyPageResult = {
-            runBlocking { state.send("Question") }
+            runBlocking { withTimeout(5_000) { state.send("Question") } }
             HistoryPage(listOf(older), next = null, hasMore = false)
         }
 

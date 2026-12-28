@@ -63,7 +63,11 @@ Application ID: `de.hohlbein.agenteverywhere`.
   send order, not HTTP completion order, and a sent user message keeps
   `Message.provisional` (persisted in the chat cache) because a steered response carries
   the inbox arrival time; `HistorySync` matches it to the delivered history message by
-  role/text/time and drops the stale cached copy on reopen. `PhoneChat.kt` maps that state for the phone
+  role/text/time and drops the stale cached copy on reopen. The activity box is cleared
+  only when no local send and no remote pending turn remain, so a failed send keeps a
+  running remote turn visible. Gate waits in `ChatStateTest` are bounded (5 s) and the
+  two-send gate test waits for the first callback before starting the second, so a
+  failing assertion cannot hang `:shared:testDebugUnitTest`. `PhoneChat.kt` maps that state for the phone
   (`phoneChatUi`, hiding the
   error row when unreachable) and holds `PageOverlayState` for the page overlay host.
   Shared code runs bridge calls on `ioDispatcher`
