@@ -449,6 +449,7 @@ class ChatState(
                         activity = update.activity
                         changed()
                     }
+                    is SendUpdate.Accepted -> {}
                 }
             }
             reply.await()
