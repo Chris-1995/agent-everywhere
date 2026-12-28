@@ -815,6 +815,56 @@ ADD_EXISTING_ROW_Y = 199
 LIST_ROW_STEP = 58
 
 
+def _cleanup_stray_sessions() -> None:
+    # A stray New-session tap creates a server session and adds it locally.
+    # Remove any local entry not in the seeded fake-bridge set so paging stays stable.
+    seeded = {f"ses_car_{i}" for i in range(1, 22)}
+    raw = read_local_chat_list()
+    if not raw:
+        return
+    try:
+        items = json.loads(raw)
+    except Exception:
+        return
+    kept = [it for it in items if it.get("id") in seeded]
+    if len(kept) == len(items):
+        return
+    payload = json.dumps(kept, ensure_ascii=False)
+    subprocess.run(
+        ["adb", "shell", "run-as", APP_PACKAGE, "sh", "-c", f"cat > {LOCAL_LIST_PATH}"],
+        input=payload,
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    log(f"removed stray local sessions after wrong tap ({len(items) - len(kept)})")
+
+
+def _reopen_session_list_on_dhu(dhu: Dhu, requests_log: Path) -> None:
+    """Reopen Agent Everywhere from the DHU launcher after a wrong root navigation."""
+    dhu.send("keycode home")
+    time.sleep(1.5)
+    dhu.send("tap 40 678")
+    time.sleep(1.5)
+    for step in range(ROTARY_STEPS):
+        before = log_offset(requests_log)
+        dhu.send("dpad rotate right")
+        time.sleep(0.4)
+        dhu.send("dpad click")
+        time.sleep(1.2)
+        if wait_new_request_contains(requests_log, before, "GET /sessions", 2.5):
+            log(f"Agent Everywhere reopened after wrong navigation at step {step}")
+            return
+        dhu.send("keycode back")
+        time.sleep(0.8)
+        if step % 10 == 9:
+            dhu.send("keycode home")
+            time.sleep(1.2)
+            dhu.send("tap 40 678")
+            time.sleep(1.2)
+    raise RuntimeError("could not reopen Agent Everywhere after wrong page navigation")
+
+
 def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
     """Tap the Add Existing row and wait for the search picker's server lookup.
 
@@ -830,30 +880,6 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
             dhu.send("keycode back")
             wait_new_app_log("sessionsList page=1", before_list, timeout=15)
         time.sleep(0.8)
-
-    def _cleanup_stray_sessions() -> None:
-        # A stray New-session tap creates a server session and adds it locally.
-        # Remove any local entry not in the seeded fake-bridge set so paging stays stable.
-        seeded = {f"ses_car_{i}" for i in range(1, 22)}
-        raw = read_local_chat_list()
-        if not raw:
-            return
-        try:
-            items = json.loads(raw)
-        except Exception:
-            return
-        kept = [it for it in items if it.get("id") in seeded]
-        if len(kept) == len(items):
-            return
-        payload = json.dumps(kept, ensure_ascii=False)
-        subprocess.run(
-            ["adb", "shell", "run-as", APP_PACKAGE, "sh", "-c", f"cat > {LOCAL_LIST_PATH}"],
-            input=payload,
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-        log(f"removed stray local sessions after wrong tap ({len(items) - len(kept)})")
 
     # Try likely Add Existing positions first (below New session), then scan wider.
     candidates = [230, 250, 210, 270, 290, 199, 257, 315, 180, 320]
@@ -902,10 +928,14 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
                 _cleanup_stray_sessions()
             continue
         if paged:
-            # Tapped More; Add Existing is still on the next page, but stay simple:
-            # reload by going back is not possible at root. Keep scanning.
-            log("paging happened while scanning for Add Existing; continuing")
-            time.sleep(0.5)
+            # Tapped More on page 1 and landed on page 2; the root screen cannot go
+            # back, so leave the car app and reopen it to recover a known page-1 state.
+            log("paging happened while scanning for Add Existing; recovering to page 1")
+            dhu.send("keycode back")
+            time.sleep(1.0)
+            _reopen_session_list_on_dhu(dhu, requests_log)
+            wait_app_log("sessionsList page=1", timeout=20)
+            time.sleep(1.0)
             continue
 
     # Rotary fallback: reset focus and walk down until Add Existing opens.
@@ -914,6 +944,7 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
         screens = app_log_count("addExistingScreen")
         before_list = app_log_count("sessionsList page=1")
         before_delete = app_log_count("deleteConfirm=")
+        before_page2 = app_log_count("sessionsPage=2")
         if not dhu.send("tap 500 70"):
             raise RuntimeError("DHU stopped while resetting rotary focus")
         time.sleep(0.4)
@@ -925,6 +956,7 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
         deadline = time.time() + 5
         picker_opened = False
         wrong_screen = False
+        paged = False
         created_session = False
         while time.time() < deadline:
             if app_log_count("addExistingScreen") > screens:
@@ -932,6 +964,9 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
                 break
             if app_log_count("deleteConfirm=") > before_delete:
                 wrong_screen = True
+                break
+            if app_log_count("sessionsPage=2") > before_page2:
+                paged = True
                 break
             new_text = request_log_since(requests_log, before)
             if "POST /sessions" in new_text:
@@ -953,6 +988,18 @@ def open_add_existing(dhu: Dhu, requests_log: Path) -> None:
             _back_to_list(before_list)
             if created_session:
                 _cleanup_stray_sessions()
+            continue
+        if paged:
+            log("paging happened while scanning for Add Existing; recovering to page 1")
+            before_reopen = app_log_count("sessionsList page=1")
+            dhu.send("keycode back")
+            time.sleep(1.0)
+            _reopen_session_list_on_dhu(dhu, requests_log)
+            line = wait_new_app_log("sessionsList page=1", before_reopen, timeout=20)
+            if line is None:
+                raise RuntimeError("car session list did not reload after recovering from wrong page")
+            time.sleep(1.0)
+            continue
     raise RuntimeError("Add Existing row did not open from the car session list")
 
 
@@ -1023,12 +1070,15 @@ def open_next_session_page(dhu: Dhu, requests_log: Path) -> None:
             continue
         new_text = request_log_since(requests_log, before)
         if new_text.strip():
+            created_session = "POST /sessions" in new_text
             returned = wait_new_app_log("sessionsList page=1", before_list, timeout=2)
             if returned is None:
                 dhu.send("keycode back")
                 returned = wait_new_app_log("sessionsList page=1", before_list, timeout=15)
             if returned is None:
                 raise RuntimeError("car session list did not reload after a wrong paging click")
+            if created_session:
+                _cleanup_stray_sessions()
             time.sleep(0.8)
             continue
     # Rotary fallback for hosts where touch taps do not reach the selection listener.
