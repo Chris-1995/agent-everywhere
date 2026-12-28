@@ -74,9 +74,10 @@ class ChatState(
         private set
     var pendingElsewhere: Boolean = false
         private set
-    // Sends whose inbox prompt was cancelled/edited while the request was still in flight.
-    // Tracked by local send sequence so same-text sends don't share one cancellation token.
-    private data class ActiveSend(val seq: Long, val text: String)
+    // Follow-up sends whose inbox prompt was cancelled/edited while the HTTP request
+    // was still in flight. Only follow-ups (sent while another send owned the turn) can
+    // appear in the bridge inbox; the turn-owner send must never be suppressed.
+    private data class ActiveSend(val seq: Long, val text: String, val followUp: Boolean)
     private var sendSeqCounter = 0L
     private val activeSends = mutableListOf<ActiveSend>()
     private val cancelledSendSeqs = mutableSetOf<Long>()
@@ -276,15 +277,19 @@ class ChatState(
         result.exceptionOrNull()?.let { error = it.message ?: FALLBACK_ERROR }
         if (!result.getOrDefault(false)) return false
         if (item != null) {
-            // Match by position among same-text items so cancelling one of two identical
-            // pending sends suppresses that send, not whichever finishes first.
+            // Only follow-up sends (queued/steered while a turn was already running) live in
+            // the bridge inbox. The original turn-owner send is not an inbox item; mapping it
+            // to a cancelled inbox row would suppress that turn's real result.
             val sameTextPending = pending.filter { it.text == item.text }
             val indexInPending = sameTextPending.indexOfFirst { it.id == itemId }
-            val sameTextSends = activeSends.filter { it.text == item.text && it.seq !in cancelledSendSeqs }
+            val sameTextSends = activeSends.filter {
+                it.followUp && it.text == item.text && it.seq !in cancelledSendSeqs
+            }
             sameTextSends.getOrNull(indexInPending)?.let { cancelledSendSeqs += it.seq }
         }
         pending = pending.filterNot { it.id == itemId }
         notifyChanged()
+        refreshInbox()
         return true
     }
 
@@ -349,7 +354,7 @@ class ChatState(
             notifyChanged()
         }
         val seq = ++sendSeqCounter
-        activeSends += ActiveSend(seq, sentText)
+        activeSends += ActiveSend(seq, sentText, followUp = sending > 0)
         sending++
         if (sending == 1) {
             partialAnswer = ""

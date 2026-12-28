@@ -294,7 +294,8 @@ class ChatStateTest {
     fun pendingInboxIsListedCancelledAndKeptAcrossReopen() = runBlocking {
         val one = PendingMessage("msg_1", "first")
         val two = PendingMessage("msg_2", "second", delivery = "queue")
-        val client = ChatFakeBridgeClient(inboxResult = { listOf(one, two) })
+        val inboxItems = mutableListOf(one, two)
+        val client = ChatFakeBridgeClient(inboxResult = { inboxItems.toList() })
         val state = ChatState(client, "ses_one")
 
         state.refreshInbox()
@@ -305,11 +306,62 @@ class ChatStateTest {
         reopened.refreshInbox()
         assertEquals(listOf(one, two), reopened.pending)
 
-        client.cancelResult = { it != "msg_2" }
+        client.cancelResult = { id ->
+            if (id == "msg_2") false else {
+                inboxItems.removeAll { it.id == id }
+                true
+            }
+        }
         assertTrue(reopened.cancelPending("msg_1"))
         assertFalse(reopened.cancelPending("msg_2"))
         assertEquals(listOf(two), reopened.pending)
         assertEquals(listOf("msg_1", "msg_2"), client.cancelled)
+    }
+
+    @Test
+    fun cancelPendingDoesNotSuppressRunningTurnResult() = runBlocking {
+        val firstGate = CompletableDeferred<Reply>()
+        val secondGate = CompletableDeferred<Reply>()
+        var calls = 0
+        val inboxItems = mutableListOf<PendingMessage>()
+        val client = ChatFakeBridgeClient(
+            historyResult = { emptyList<Message>() },
+            inboxResult = { inboxItems.toList() },
+            cancelResult = { id -> inboxItems.removeAll { it.id == id }; true },
+        )
+        client.onProgressActivity = { _, _, _ ->
+            calls++
+            if (calls == 1) firstGate.await() else secondGate.await()
+        }
+        val state = ChatState(client, "ses_one")
+        state.load()
+
+        val first = launch { state.send("deploy") }
+        while (client.said.size < 1) kotlinx.coroutines.yield()
+        val second = launch { state.send("deploy") }
+        while (client.said.size < 2) kotlinx.coroutines.yield()
+
+        // The follow-up is the only inbox item (the running turn is not in inbox).
+        inboxItems += PendingMessage("msg_2", "deploy")
+        state.refreshInbox()
+        assertEquals(1, state.pending.size)
+
+        // Cancel the inbox item (the follow-up). Must NOT suppress the running turn result.
+        assertTrue(state.cancelPending("msg_2"))
+
+        firstGate.complete(Reply("done", Message("user", "deploy", 1), 2))
+        first.join()
+
+        assertEquals(
+            listOf("deploy", "done"),
+            state.messages!!.map { it.text },
+            "cancelling a queued follow-up must not hide the running turn's result",
+        )
+
+        // The follow-up was cancelled; its late result must not be appended.
+        secondGate.complete(Reply("done-2", Message("user", "deploy", 3), 4))
+        second.join()
+        assertEquals(listOf("deploy", "done"), state.messages!!.map { it.text })
     }
 
     @Test
