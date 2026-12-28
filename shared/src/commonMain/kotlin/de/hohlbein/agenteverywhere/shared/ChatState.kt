@@ -330,16 +330,20 @@ class ChatState(
             notifyChanged()
         }
         sending++
-        partialAnswer = ""
-        activity = null
+        if (sending == 1) {
+            partialAnswer = ""
+            activity = null
+        }
         error = null
         changed()
         try {
             var result: Result<Reply>? = null
             var conflicts = 0
             while (true) {
-                partialAnswer = ""
-                activity = null
+                if (sending == 1) {
+                    partialAnswer = ""
+                    activity = null
+                }
                 val attempt = coroutineScope {
                     val updates = Channel<SendUpdate>(Channel.UNLIMITED)
                     val reply = async(ioDispatcher) {
@@ -373,7 +377,7 @@ class ChatState(
             val finalResult = result!!
             if (finalResult.isSuccess) {
                 val reply = finalResult.getOrThrow()
-                partialAnswer = ""
+                if (sending == 1) partialAnswer = ""
                 applyPending(null)
                 messages = appendSent(
                     messages.orEmpty(),
@@ -385,7 +389,7 @@ class ChatState(
                 unreachable = false
             } else {
                 val failure = finalResult.exceptionOrNull()!!
-                partialAnswer = ""
+                if (sending == 1) partialAnswer = ""
                 val conflict = failure.isTurnConflict()
                 // A 409 means the prompt was not accepted this moment; keep remote activity
                 // visible and let the caller restore the text without an error row.
@@ -405,6 +409,10 @@ class ChatState(
             return finalResult.isSuccess
         } finally {
             sending--
+            if (sending == 0) {
+                partialAnswer = ""
+                activity = null
+            }
             changed()
         }
     }
