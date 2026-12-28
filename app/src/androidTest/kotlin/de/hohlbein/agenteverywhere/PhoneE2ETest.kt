@@ -477,6 +477,7 @@ class PhoneE2ETest {
         server.sayGate?.countDown()
     }
 
+    @Test
     fun decision_selectsAnswers_andEndsCard() {
         server.addSession(
             FakeSession(id = "decision-1", title = "Choose the test setup", kind = "decision"),
